@@ -22,6 +22,8 @@ EVENTS = {
     "native": "Game manages its own input", "blocked": "Proton option may block Steam Input",
     "check": "Pre-launch check", "timeout": "Gamepad not ready at launch", "ready": "Gamepad ready at launch",
     "fallback": "Using a different shortcut", "paused": "Recovery paused",
+    "shortcut": "Steam shortcut detected", "lost_layout": "Steam returned to desktop",
+    "stuck": "Guide button layout stuck", "send_error": "Could not send Steam layout request",
 }
 FIELDS = {"layout", "pads", "valve", "devices", "unreadable", "steam", "enabled", "delay", "opt_in",
           "shortcut", "profile", "conflicts", "own", "overlay", "through_steam"}
@@ -88,15 +90,19 @@ class Timeline:
 
 
 def guidance(state: dict) -> str:
+    if state["profile"] == "native":
+        return "Native input selected. The app leaves Steam's layout alone for this game."
     if not state["enabled"]:
         return "Automatic layouts are off. Enable controller layouts in Settings to use Steam Input recovery."
     if state["unreadable"]:
         return "Linux detected a controller the app cannot read. Check device permissions and reconnect it."
     if not state["steam"]:
         return "Steam is offline. Start it if your controller needs Steam Input."
+    if state["preferred"] and state["preferred"] not in dict(state["options"]):
+        return "The chosen shortcut is missing. Select another layout before your next launch."
     if state["pads"]:
         return "A Steam gamepad exists. Check in-game input. Some games only see pads connected at startup."
-    if not state["own"]:
+    if not state["own"] and not state["preferred"]:
         return "No matching shortcut. Use Add to Steam in the game menu and choose the Gamepad template in Steam."
     if state["delay"] is not None:
         return f"No virtual pad yet. Checking again in about {state['delay']} seconds."
@@ -121,9 +127,14 @@ def report(state: dict) -> str:
 
     lines = [f"EZ Game Downloader {__version__} | Linux controller report v1", guidance(state), "",
              "Current state (device IDs are vendor:product, virtual pads are system-wide)"]
-    for key in ("running", "steam", "enabled", "overlay", "through_steam", "devices", "unreadable", "valve",
-                "pads", "own", "fallback", "opt_in", "layout", "delay"):
-        lines.append(f"{key.replace('_', ' ')} = {_value(key, state.get(key))}")
+    labels = {"running": "Game running", "profile": "Controller profile", "preferred": "Layout preferred",
+              "steam": "Steam running", "enabled": "Layout management enabled", "overlay": "App overlay enabled",
+              "through_steam": "Launch via Steam enabled", "devices": "Gamepad IDs", "unreadable": "Unreadable nodes",
+              "valve": "Valve hardware", "pads": "Steam virtual gamepads", "own": "Matching shortcuts",
+              "fallback": "Other shortcuts", "opt_in": "Steam Input opt-in mask", "layout": "Forced layout",
+              "delay": "Next retry in seconds"}
+    for key, label in labels.items():
+        lines.append(f"{label} = {_value(key, state.get(key))}")
     lines += ["", "Recent events for this game (UTC, oldest first)"]
     if not state["events"]:
         lines.append("No events yet. Start the game and reproduce the issue, then save a new report.")

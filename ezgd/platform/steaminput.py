@@ -256,7 +256,8 @@ class Forced:
     STUCK_CHORD_SECONDS = 1.5      # the Steam button let go, its chord layout still Steam's that long: left on
 
     def __init__(self, marker: Path, opener=None, root: Callable[[], Path | None] | None = None,
-                 steam_up: Callable[[], bool] | None = None):
+                 steam_up: Callable[[], bool] | None = None, trace: Callable | None = None):
+        self._trace = trace
         self.marker = marker
         self.games: dict[int, int] = {}            # forced: game → its layout (the last one's is Steam's now)
         self.watched: set[int] = set()             # every running game of the app (Steam's choices are logged)
@@ -431,6 +432,11 @@ class Forced:
         except Exception:
             return True
 
+    def _record(self, event):
+        eid = self._current()
+        if self._trace and eid is not None:
+            self._trace(eid, event, layout=self._appid)
+
     def _ask(self, appid: int) -> None:
         if not self._up():
             log.info("Steam is not running: the controller layout (app %s) is not asked for", appid)
@@ -438,6 +444,7 @@ class Forced:
         try:
             self._open(url(appid))
         except Exception:
+            self._record("send_error")
             log.exception("could not ask Steam for the controller layout (app %s)", appid)
 
     def _watch(self) -> None:
@@ -476,6 +483,7 @@ class Forced:
                     if self.games:
                         log.warning("Steam kept its Steam-button layout after the button was let go (the buttons "
                                     "would do nothing in the game) — asking for the game's layout again")
+                        self._record("stuck")
                         self._ask(self._appid)
                     else:
                         log.warning("Steam kept its Steam-button layout after the button was let go (the buttons "
@@ -490,6 +498,7 @@ class Forced:
             log.info("Steam lost the forced game layout while a game runs (Steam restarted?) — asking again")
             with self._lock:
                 if self.games:
+                    self._record("lost_layout")
                     self._ask(self._appid)
 
     def end(self, entry_id: int, desktop: bool = True) -> bool:

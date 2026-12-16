@@ -2187,7 +2187,8 @@ class LibraryPage(QWidget):
         if e.id in self.suspended:
             m.addAction("Resume the game", lambda: self._resume(e))
         elif e.id in self.running:
-            if self.env.get("linux") and self.actions.settings.get("steam_input_layout", True):
+            if (self.env.get("linux") and self.actions.settings.get("steam_input_layout", True)
+                    and e.controller_profile != "native"):
                 m.addAction("Reconnect controller", lambda: self.actions.reconnect_controller(e.id))
             m.addAction("Suspend (freeze) the game", lambda: self._suspend(e))
             m.addAction("It froze — stop it and keep what happened", lambda: self._froze(e))

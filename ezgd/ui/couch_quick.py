@@ -654,7 +654,8 @@ class QuickMenu(OwnAppId, QWidget):
             rows.append(self._friends_row())
             rows.append(Row("steamoverlay", "Steam overlay", "Steam's own over the game — its Steam button closes it",
                             action=self._steam_overlay))
-            if sys.platform.startswith("linux") and not sus and self.couch.actions.settings.get("steam_input_layout", True):
+            if (sys.platform.startswith("linux") and not sus and g.controller_profile != "native"
+                    and self.couch.actions.settings.get("steam_input_layout", True)):
                 rows.append(Row("reconnect", "Reconnect controller",
                                 self._pad_note or "Ask Steam for the gamepad layout again", action=self._retry_pad))
             if sys.platform.startswith("linux"):

@@ -456,6 +456,26 @@ What Steam does with a forced layout was measured on Steam itself (2026-10-27, r
   switched (a game still running keeps its layout); a Steam Controller no longer stays a gamepad on the desktop;
 * steam:// links reach Steam asynchronously, so the second link waits until Steam logged the first.
 
+**Send a controller report on Linux.** Start the game from the Library and reproduce the problem.
+In the app’s quick menu, choose **Save controller report**. If the controller or overlay stops responding,
+right-click the game in the desktop Library and open **Controller diagnostics**. The preview refreshes
+every two seconds. **Copy report** copies the preview for chat. **Save report** creates a new
+`EZGD-controller-*.txt` in Downloads. **Show in folder** helps you attach it to a message.
+Include the game, controller model, connection type and what you expected to happen in your message.
+
+The report contains the app version, controller type IDs, layout IDs, settings relevant to input, Steam
+status and up to 128 timestamped events for that game. The app keeps a small rolling log per game.
+It excludes titles, device names, serial numbers, button presses, paths, launch options and raw Steam
+or game logs. Nothing is sent automatically. The virtual gamepad count is system-wide. A detected pad
+does not prove the game received input.
+
+**Choose a profile for one game.** With the game closed, open **Controller diagnostics**, choose a
+profile and select **Save profile**. **Automatic** keeps the usual controller detection. **Steam gamepad**
+requests the selected shortcut’s layout, including for a third-party controller. Choose a Gamepad template
+and any custom bindings in Steam. **Native input** leaves layout changes to Steam and the game. The app
+will not override a disabled global controller layout setting. Before a direct launch that needs a virtual pad,
+the app requests the layout and checks briefly for a pad. Play continues if it is missing.
+
 **Reconnect a controller on Linux.** In a running game's Library menu choose **Reconnect controller**.
 The same action is available in the in-game quick menu (Shift+Tab with the app's overlay enabled).
 The app checks again after six seconds if a virtual gamepad disappears or never appears for a Valve controller,

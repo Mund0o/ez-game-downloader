@@ -450,7 +450,7 @@ class LibraryManager:
         except Exception:
             log.exception("save backups: no owner key")
         self.input_layout = steaminput.Forced(paths.data / "steam-input-forced",
-                                              root=lambda: self.steam_root())
+                                              root=lambda: self.steam_root(), trace=self.controller_log.record)
         if recover and self.input_layout.left_over() and steaminput.enabled():   # forced by an app that crashed
             log.info("handing Steam's controller layout back (left forced by the last session)")
             try:
@@ -1101,7 +1101,10 @@ class LibraryManager:
             hidden = next((label for var, label in self.HIDES_STEAM_INPUT
                            if str(env.get(var, "")).strip() not in ("", "0")
                            and proton.proton_supports(proton_dir, "PROTON_NO_STEAMINPUT")), "")
-        if not valve:
+        if e.controller_profile == "native":
+            out["why"] = "native profile selected"
+            return out
+        if not valve and e.controller_profile != "steam":
             if self.talks_to_steam_itself(e):
                 out["why"] = "Steam gives it Spacewar's layout by itself (it signs in as Spacewar); the game reads " \
                              "its controller itself"
@@ -1116,9 +1119,17 @@ class LibraryManager:
                            "controller — a Steam Controller does nothing in the game. Turn it off on the game's Fixes "
                            "screen.")
             return out
-        root = self.steam_root()
-        mine, others = steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
-                                              game_dir=e.install_path) if root is not None else ([], [])
+        if e.controller_profile == "steam":
+            target = self._preferred_layout(e)
+            if target:
+                out["layouts"] = [(target, f"selected Steam layout ({target})")]
+                out["own"] = True
+                out["why"] = "Steam gamepad profile selected"
+            else:
+                out["warn"] = "Select an available Steam shortcut in Controller diagnostics or add this game to Steam."
+                out["why"] = "selected Steam shortcut unavailable"
+            return out
+        mine, others = self._layout_options(e)
         out["layouts"] = [(a, f"the game's own layout in Steam ({a})") for a, _n in mine] + \
             [(a, f"the layout of {n or 'another game'}'s Steam shortcut ({a})") for a, n in others] + [spacewar]
         out["own"] = bool(mine)
@@ -1140,8 +1151,11 @@ class LibraryManager:
         if str(plan.env.get("SteamAppId") or "0") != "0":
             self.controller_log.record(e.id, "native")
             return None
+        if e.controller_profile == "native":
+            self.controller_log.record(e.id, "native")
+            return None
         valve = bool(steam.valve_controllers())
-        if not valve and not (via_steam and shortcut and
+        if e.controller_profile != "steam" and not valve and not (via_steam and shortcut and
                               (steaminput.opted_in(self.steam_root(), shortcut) or 0) & steaminput.OTHERS):
             return None
         root = self.steam_root()
@@ -1164,7 +1178,7 @@ class LibraryManager:
             prepared = (choice, root, since)
         ready = self._steam_made_pad()
         self.controller_log.record(e.id, "ready" if ready else "timeout")
-        if ready and not via_steam:
+        if (ready or e.controller_profile == "steam") and not via_steam:
             self._pad_expected.add(e.id)
         return prepared
 
@@ -1176,6 +1190,10 @@ class LibraryManager:
         the game's log; a layout without a gamepad is not kept for a Valve controller."""
         if not (IS_LINUX and steaminput.enabled()):
             return
+        if e.controller_profile == "native":
+            return
+        if e.controller_profile == "steam":
+            self._pad_expected.add(e.id)
         if not steam.is_steam_running():
             self.controller_log.record(e.id, "deferred")
             self._layout_later[e.id] = (log_path, plan)       # asked for once Steam runs (see reap)
@@ -1186,8 +1204,8 @@ class LibraryManager:
             return
         choice = self._choice(e, plan)
         if choice["warn"]:
-            self.controller_log.record(e.id, "blocked")
-            self.emit("notify", (f"The Steam Controller cannot reach {e.title}", choice["warn"]))
+            self.controller_log.record(e.id, "blocked" if choice["layouts"] else "missing")
+            self.emit("notify", (f"Check Steam Input for {e.title}", choice["warn"]))
         if not choice["layouts"]:
             self.input_layout.watch(e.id)
             self._note_layout(e, log_path, f"nothing asked of Steam: {choice['why']}")
@@ -1211,6 +1229,7 @@ class LibraryManager:
         it knows no controller to switch — nothing to judge, the first stays asked for) and, for a Valve
         controller, made its virtual pad. None making one: the first is kept and the player told what helps."""
         layouts, notes = choice["layouts"], []
+        needs_pad = choice["valve"] or e.controller_profile == "steam"
         start, padded = since, None
         for k, (appid, label) in enumerate(layouts):
             if k:
@@ -1233,7 +1252,7 @@ class LibraryManager:
                 got = sorted({a for _c, a in steaminput.activations(root, since)})
                 notes.append(f"Steam did not take {label} (switched to {got})")
                 continue
-            if not choice["valve"]:
+            if not needs_pad:
                 notes.append(f"Steam switched the controller to {label}: {choice['why']}")
                 break
             if self._steam_made_pad():
@@ -1244,9 +1263,9 @@ class LibraryManager:
             self.controller_log.record(e.id, "no_pad", layout=appid)
             notes.append(f"{label} makes no gamepad")
         else:
-            if choice["valve"] and self.input_layout.retarget(e.id, layouts[0][0]):
+            if needs_pad and self.input_layout.retarget(e.id, layouts[0][0]):
                 notes.append(f"kept {layouts[0][1]}")
-            if choice["valve"]:
+            if needs_pad:
                 self.emit("notify", (f"No gamepad from Steam in {e.title}", (
                     f"In Steam, choose a gamepad layout for “{e.title}” (its controller settings) and start it "
                     "again — Steam's layout for it sends no gamepad, so a Steam Controller does nothing in the "
@@ -1322,6 +1341,8 @@ class LibraryManager:
         let_go_input_layout (0: nothing held)."""
         if not (IS_LINUX and steaminput.enabled()) or entry_id in self._suspended or not self.is_running(entry_id):
             return 0
+        if self.get(entry_id).controller_profile == "native":
+            return 0
         if self.input_layout.games:
             return 0                                       # forced already: kept through the menu anyway
         root = self.steam_root()
@@ -1358,17 +1379,51 @@ class LibraryManager:
         self.controller_log.record(eid, event, **state, enabled=settings.steam_input_layout and steaminput.enabled(),
                                    overlay=settings.own_overlay, through_steam=settings.launch_through_steam)
 
+    def _layout_options(self, e):
+        root = self.steam_root()
+        if not root:
+            return [], []
+        return steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
+                                      game_dir=e.install_path)
+
+    def set_controller_profile(self, entry_id: int, mode: str, layout: int | None = None) -> None:
+        if mode not in ("auto", "native", "steam"):
+            raise LibraryError("Unknown controller profile.")
+        if self.is_running(entry_id):
+            raise LibraryError("Close the game before changing its controller profile.")
+        e = self.get(entry_id)
+        if mode == "steam" and layout is not None:
+            mine, others = self._layout_options(e)
+            if type(layout) is not int or layout not in dict(mine + others):
+                raise LibraryError("That Steam shortcut is no longer available. Reopen the controller settings.")
+        org = dict(e.organize or {})
+        org.pop("controller", None)
+        org.pop("layout", None)
+        if mode != "auto":
+            org["controller"] = mode
+        if mode == "steam" and layout is not None:
+            org["layout"] = layout
+        e.organize = org
+        self.repo.update(e)
+        self.emit("library_changed", entry_id)
+
+    def _preferred_layout(self, e):
+        mine, others = self._layout_options(e)
+        if e.controller_layout:
+            return e.controller_layout if e.controller_layout in dict(mine + others) else None
+        return mine[0][0] if mine else None
+
     def controller_status(self, entry_id: int) -> dict:
         e = self.get(entry_id)
         root = self.steam_root()
-        mine, others = steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
-                                              game_dir=e.install_path) if root else ([], [])
+        mine, others = self._layout_options(e)
         settings = self.settings.settings
         target = self.input_layout.games.get(entry_id)
         retry = self._pad_retry
         return dict(controller_log.devices(), steam=steam.is_steam_running(), running=self.is_running(entry_id),
                     enabled=settings.steam_input_layout and steaminput.enabled(), overlay=settings.own_overlay,
                     through_steam=settings.launch_through_steam, layout=target, own=len(mine),
+                    profile=e.controller_profile, preferred=e.controller_layout, options=mine + others,
                     fallback=len(others), opt_in=steaminput.opted_in(root, mine[0][0]) if mine else None,
                     delay=max(0, round(retry[1] - time.monotonic())) if retry and retry[0] == entry_id else None,
                     events=self.controller_log.recent(entry_id))
@@ -1376,23 +1431,24 @@ class LibraryManager:
     def _controller_target(self, entry_id: int) -> int | None:
         # Prefer a working layout found by the launch probe. A late connection can arrive after
         # launch selected the desktop-suppression layout (480), which makes no virtual gamepad.
+        e = self.get(entry_id)
+        if e.controller_profile == "native":
+            return None
+        if e.controller_profile == "steam":
+            return self._preferred_layout(e)
         current = self.input_layout.games.get(entry_id)
         if current and current != steaminput.GAME_LAYOUT:
             return current
         shortcut = (self._steam_seen.get(entry_id) or {}).get("shortcut")
         if shortcut:
             return int(shortcut)
-        e = self.get(entry_id)
-        root = self.steam_root()
-        if root:
-            mine, others = steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
-                                                   game_dir=e.install_path)
-            if mine:
-                return mine[0][0]
-            if others and steam.valve_controllers():
-                # Same fallback as a Valve pad already present at launch.
-                self.controller_log.record(entry_id, "fallback", layout=others[0][0])
-                return others[0][0]
+        mine, others = self._layout_options(e)
+        if mine:
+            return mine[0][0]
+        if others and steam.valve_controllers():
+            # Same fallback as a Valve pad already present at launch.
+            self.controller_log.record(entry_id, "fallback", layout=others[0][0])
+            return others[0][0]
         return None
 
     def recover_controller(self) -> None:
@@ -1464,6 +1520,8 @@ class LibraryManager:
             raise LibraryError("Enable controller layouts in Settings first.")
         if self.closing or not self.is_running(entry_id) or entry_id in self._suspended:
             raise LibraryError("Resume the game before reconnecting the controller.")
+        if self.get(entry_id).controller_profile == "native":
+            raise LibraryError("Native input is selected for this game. Change it in Controller diagnostics.")
         if not steam.is_steam_running():
             self.controller_log.record(entry_id, "offline")
             raise LibraryError("Open Steam and connect your controller first.")
@@ -1566,13 +1624,26 @@ class LibraryManager:
             e = self.get(entry_id)
         except LibraryError:
             e = None
+        if e is not None and e.controller_profile == "native":
+            self.controller_log.record(entry_id, "native")
+            return
         if e is not None and self.settings.settings.steam_input_layout:
+            if e.controller_profile == "steam":
+                self._pad_expected.add(entry_id)
+                target = self._preferred_layout(e)
+                if target:
+                    self.controller_log.record(entry_id, "request", layout=target)
+                    self.input_layout.start(entry_id, target)
+                else:
+                    self.controller_log.record(entry_id, "missing")
+                    self.input_layout.watch(entry_id)
+                return
             signs_in = self.talks_to_steam_itself(e)
             if not shortcut and signs_in:                                       # (play mode of an older version)
                 mine, _others = steam.layout_shortcuts(self.steam_root(), entry_id=e.id, title=e.title)
                 shortcut = mine[0][0] if mine else 0
             mask = steaminput.opted_in(self.steam_root(), shortcut) if shortcut else None
-            self.controller_log.record(entry_id, "check", shortcut=shortcut, opt_in=mask)
+            self.controller_log.record(entry_id, "shortcut", shortcut=shortcut, opt_in=mask)
             if (mask or 0) & steaminput.OTHERS:
                 self._pad_expected.add(entry_id)
             if not signs_in:
@@ -3462,7 +3533,8 @@ class LibraryManager:
         of four ("mapping uses xinput : false"); through its shortcut it kept it ("uses xinput : true (warmed config for
         app <shortcut>)"). Only while the app keeps the game's layout (Spacewar's own makes no gamepad either way)."""
         return IS_LINUX and steaminput.enabled() and self.settings.settings.steam_input_layout \
-            and self.talks_to_steam_itself(e) and bool(steam.valve_controllers())
+            and self.talks_to_steam_itself(e) and e.controller_profile != "native" \
+            and (e.controller_profile == "steam" or bool(steam.valve_controllers()))
 
     def start_steam(self, timeout: float = 90.0) -> bool:
         """Start the Steam client in the background (on the user's Play) and wait until it is up and signed in."""

@@ -71,6 +71,16 @@ class LibraryEntry:
         return dedup_key(self.title)
 
     @property
+    def controller_profile(self) -> str:
+        mode = (self.organize or {}).get("controller")
+        return mode if mode in ("steam", "native") else "auto"
+
+    @property
+    def controller_layout(self) -> int | None:
+        layout = (self.organize or {}).get("layout")
+        return layout if self.controller_profile == "steam" and type(layout) is int and 0 < layout < 2**32 else None
+
+    @property
     def favorite(self) -> bool:
         return bool((self.organize or {}).get("favorite"))
 

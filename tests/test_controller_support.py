@@ -143,3 +143,55 @@ def test_late_valve_pad_can_use_same_fallback_as_at_startup(steam_pc, tmp_path):
         assert "fallback" in [event for _, event, _ in lib.controller_log.recent(e.id)]
     finally:
         ended(core, e.id)
+
+
+def test_selected_third_party_layout_used_before_launch_and_on_retry(steam_pc, tmp_path):
+    import pytest
+    from ezgd.library.manager import LibraryError
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path)
+    s.add_shortcut(3555500039, "Secret shortcut", entry_id=999)
+    s.pads_for = {3555500039}
+    lib.organize(e.id, favorite=True)
+    lib.set_controller_profile(e.id, "steam", 3555500039)
+    assert lib.get(e.id).controller_layout == 3555500039
+    assert "Secret shortcut" not in controller_log.report(lib.controller_status(e.id))
+    lib.launch(e.id, confirmed=True)
+    try:
+        assert s.pads() and not s.valve and s.active == 3555500039
+        with pytest.raises(LibraryError):
+            lib.set_controller_profile(e.id, "native")
+        s.active = 0
+        lib.recover_controller()
+        lib._pad_retry = (e.id, 0, 6)
+        lib.recover_controller()
+        assert s.pads()
+    finally:
+        ended(core, e.id)
+    with pytest.raises(LibraryError):
+        lib.set_controller_profile(e.id, "steam", 123)
+    lib.set_controller_profile(e.id, "auto")
+    assert lib.get(e.id).organize == {"favorite": True}
+
+
+def test_native_profile_never_forces_layout(steam_pc, tmp_path):
+    import pytest
+    from ezgd.library.manager import LibraryError
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path)
+    s.valve = {0x1304}
+    s.add_shortcut(3555500040, e.title, entry_id=e.id)
+    lib.set_controller_profile(e.id, "native")
+    lib.launch(e.id, confirmed=True)
+    try:
+        lib.recover_controller()
+        assert not s.sent and not lib.input_layout.watched
+        with pytest.raises(LibraryError, match="Native"):
+            lib.reconnect_controller(e.id)
+        assert lib.hold_input_layout(e.id) == 0
+    finally:
+        ended(core, e.id)
+    lib._steam_input_layout(e.id, {"shortcut": 3555500040})
+    assert not s.sent and not lib.input_layout.watched

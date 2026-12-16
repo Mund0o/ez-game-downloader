@@ -1658,3 +1658,24 @@ def test_copy_and_save_controller_report(ui, qtbot, tmp_path, monkeypatch):
     assert dlg.show_file.isVisible()
     dlg.accept()
     assert not dlg.refresh.isActive()
+
+
+def test_controller_profile_dropdown_persists_large_unsigned_shortcut_id(ui, qtbot, tmp_path, monkeypatch):
+    from ezgd.ui.dialogs.controllers import ControllerDialog
+
+    win, core, _ = ui
+    e = win.bridge.run_sync(core.library_call("import_folder", "Game", str(tmp_path)))
+    monkeypatch.setattr(core.library, "_layout_options", lambda _e: ([], [(3555500039, "Private shortcut")]))
+    dlg = ControllerDialog(win.actions, e, win)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.waitUntil(dlg.apply.isEnabled)
+    dlg.profile.setCurrentIndex(dlg.profile.findData("steam"))
+    assert dlg.layout_choice.isVisible()
+    dlg.layout_choice.setCurrentIndex(1)
+    dlg.apply.click()
+    qtbot.waitUntil(lambda: "Profile saved" in dlg.note.text())
+    assert core.library.get(e.id).controller_layout == 3555500039
+    qtbot.waitUntil(lambda: "preferred = 3555500039" in dlg.preview.toPlainText())
+    assert "Private shortcut" not in dlg.preview.toPlainText()
+    dlg.close()

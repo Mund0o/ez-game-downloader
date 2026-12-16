@@ -278,7 +278,8 @@ async def test_a_layout_left_forced_is_handed_back(core, tmp_path, monkeypatch):
     LibraryManager(core.library.repo, core.library.games, core.library.settings, core.paths, lambda n, p: None)
     assert until(lambda: sent[-1:] == ["steam://forceinputappid/0"], 6)
     assert sent == ["steam://forceinputappid/413080", "steam://forceinputappid/0"]
-    assert not (core.paths.data / "steam-input-forced").exists()
+    # The background worker removes the marker immediately after sending the release request.
+    assert until(lambda: not (core.paths.data / "steam-input-forced").exists())
     (core.paths.data / "steam-input-forced").write_text("480")      # Steam is not running: it forgot it already
     sent.clear()
     monkeypatch.setattr(steam, "is_steam_running", lambda: False)
