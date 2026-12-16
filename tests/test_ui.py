@@ -1516,3 +1516,64 @@ def test_browser_recovers_from_homepage_bounce_and_spotlights_game_link(ui, qtbo
         dlg.close()
     finally:
         hosts._NEEDS_SOURCE_PAGE.discard("localhost")
+
+
+@pytest.mark.skipif(not __import__("sys").platform.startswith("linux"), reason="Linux desktop opener")
+def test_installed_game_folder_uses_system_qt_and_reports_opener_failure(ui, qtbot, tmp_path, monkeypatch):
+    import sys
+    from PySide6.QtWidgets import QMessageBox, QToolButton
+
+    win, core, _ = ui
+    root = tmp_path / "Games" / "A Game #1"
+    exe = root / "bin" / "Game.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    entry = win.bridge.run_sync(core.library_call("import_folder", "A Game", str(root)))
+    win.bridge.run_sync(core.library_call("mark_installed", entry.id, str(root), str(exe)))
+    win.navigate("library")
+    page = win.pages["library"]
+    qtbot.waitUntil(lambda: page.list.count() == 1, timeout=5000)
+    page.select(entry.id)
+    qtbot.waitUntil(lambda: bool(_buttons(page, "Play")), timeout=5000)
+    button = next(b for b in page.findChildren(QToolButton) if b.isVisible() and b.toolTip() == "Open game folder")
+
+    # A successful spawn followed by a desktop helper failure used to silently do nothing.
+    opener = tmp_path / "xdg-open"
+    opener.write_text("""#!/bin/sh
+printf '%s\\n' "$#" "$1" "$LD_LIBRARY_PATH" "$QT_PLUGIN_PATH" "$QML2_IMPORT_PATH" > "$CAPTURE"
+exit 4
+""")
+    opener.chmod(0o755)
+    capture = tmp_path / "received"
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: warnings.append(text))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("CAPTURE", str(capture))
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/bundle")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/host")
+    monkeypatch.setenv("QT_PLUGIN_PATH", "/bundle/plugins")
+    monkeypatch.setenv("QML2_IMPORT_PATH", "/bundle/qml")
+    button.click()
+    qtbot.waitUntil(lambda: bool(warnings), timeout=5000)
+    assert capture.read_text().splitlines() == ["1", str(root), "/host", "", ""]
+    assert str(root) in warnings[0]
+
+
+def test_folder_opener_never_launches_game_or_opens_parent_of_missing_folder(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from ezgd.ui.dialogs import misc
+
+    opened, warnings = [], []
+    monkeypatch.setattr(misc, "_open_host", lambda *a, **kw: False)
+    monkeypatch.setattr(misc.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or False)
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: warnings.append(text))
+    exe = tmp_path / "game.exe"
+    exe.touch()
+    misc.open_folder(exe)
+    assert opened == [str(tmp_path)]
+    assert str(tmp_path) in warnings[0]
+    missing = tmp_path / "removed game"
+    misc.open_folder(missing)
+    assert opened == [str(tmp_path)]
+    assert str(missing) in warnings[1]

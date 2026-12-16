@@ -833,9 +833,9 @@ class LibraryPage(QWidget):
                        color="#f59e0b" if e.favorite else theme.CURRENT.muted)
         top.addWidget(fav_btn)
 
-        folder_btn = tool("folder", "Open game folder",
-                          on_click=lambda: open_folder(e.install_path or e.download_path or ""))
-        folder_btn.setEnabled(bool(e.install_path or e.download_path))
+        location = e.install_path or e.executable or e.download_path
+        folder_btn = tool("folder", "Open game folder", on_click=lambda: open_folder(location))
+        folder_btn.setEnabled(bool(location))
         top.addWidget(folder_btn)
 
         props_btn = tool("settings", "Properties (executable, launch options, Proton)",

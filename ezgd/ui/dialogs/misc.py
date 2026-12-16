@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLineEdit, QPlainTextEdit, QTableWidget,
                                QTableWidgetItem, QVBoxLayout)
@@ -206,7 +207,7 @@ class EventsDialog(QDialog):
         lay.addWidget(bb)
 
 
-def _open_host(target: str) -> bool:
+def _open_host(target: str, *, on_failure=None) -> bool:
     """In a Linux PyInstaller bundle, launch xdg-open with the host's LD_LIBRARY_PATH so KDE/Qt helpers (kde-open,
     kioclient) and system browsers never inherit the app's bundled Qt libraries and fail to start."""
     import shutil
@@ -215,11 +216,21 @@ def _open_host(target: str) -> bool:
     if sys.platform.startswith("linux") and getattr(sys, "frozen", False) and shutil.which("xdg-open"):
         from ezgd.platform.hostenv import host_env
         try:
-            subprocess.Popen(["xdg-open", target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True, env=host_env())
-            return True
+            proc = subprocess.Popen(["xdg-open", target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True, env=host_env())
         except OSError:
-            pass
+            return False
+        if on_failure is not None:
+            # xdg-open can start successfully, then fail to launch the desktop helper.
+            def check_exit():
+                code = proc.poll()
+                if code is None:
+                    QTimer.singleShot(500, check_exit)
+                elif code:
+                    logging.getLogger(__name__).warning("xdg-open failed (exit %s)", code)
+                    on_failure()
+            QTimer.singleShot(100, check_exit)
+        return True
     return False
 
 
@@ -230,12 +241,24 @@ def open_url(url: str) -> None:
 
 
 def open_folder(path: str | Path) -> None:
-    p = Path(path)
-    if not p.is_dir():
+    """Show a directory or the containing folder of a file. Never launch the file itself."""
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    if not path:
+        return
+    p = Path(path).absolute()
+    if p.is_file():
         p = p.parent
-    if p.exists():
-        if not _open_host(str(p)):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+    if not p.is_dir():
+        QMessageBox.warning(QApplication.activeWindow(), "Location unavailable",
+                            f"Check that the drive is connected and this path still exists:\n{p}")
+        return
+
+    def failed():
+        QMessageBox.warning(QApplication.activeWindow(), "Could not open folder",
+                            f"Paste this path into your file manager:\n{p}")
+
+    if not _open_host(str(p), on_failure=failed) and not QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))):
+        failed()
 
 
 class NotificationsDialog(QDialog):

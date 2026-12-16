@@ -200,7 +200,7 @@ class PropertiesDialog(QDialog):
         self.btn_winecfg = button("winecfg", "settings", on_click=lambda: self._tool("winecfg"))
         self.btn_winetricks = button("Winetricks", "settings", on_click=lambda: self._tool("winetricks"))
         self.btn_winetricks.setEnabled(bool(self.env.get("winetricks")))
-        self.btn_log = button("Game log", "info", on_click=lambda: open_folder(self._log_path))
+        self.btn_log = button("Game log", "info", on_click=lambda: open_folder(self.core.paths.logs))
         self.btn_reset = button("Reset prefix…", "trash", "danger", on_click=self._reset)
         for b in (self.btn_prefix, self.btn_winecfg, self.btn_winetricks, self.btn_log, self.btn_reset):
             prow.addWidget(b)
@@ -209,7 +209,6 @@ class PropertiesDialog(QDialog):
         lay.addWidget(pc)
         lay.addStretch(1)
         self._prefix_path = ""
-        self._log_path = ""
         return w
 
     # ----------------------------------------------------------------- state
@@ -307,7 +306,6 @@ class PropertiesDialog(QDialog):
 
     def _prefix_info(self, info: dict) -> None:
         self._prefix_path = info["path"]
-        self._log_path = info["log"]
         self.prefix_label.setText(info["path"] + ("" if info["exists"] else
                                                   "\n(created the first time the game runs with Proton)"))
         for b in (self.btn_winecfg, self.btn_winetricks, self.btn_reset):

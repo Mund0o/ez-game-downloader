@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
@@ -195,7 +196,7 @@ class BrowserRow(QFrame):
         self.pause_btn = button("", "pause", "ghost", tooltip="Pause", on_click=self._toggle)
         self.cancel_btn = button("", "close", "ghost", tooltip="Cancel", on_click=self._cancel)
         self.folder_btn = button("", "folder", "ghost", tooltip="Show file",
-                                 on_click=lambda: open_folder(self.snap["path"]))
+                                 on_click=lambda: open_folder(Path(self.snap["path"]).parent))
         self.remove_btn = button("", "trash", "ghost", tooltip="Remove from this list (the file stays)",
                                  on_click=lambda: self.page.browser().remove(self.did))
         for b in (self.pause_btn, self.cancel_btn, self.folder_btn, self.remove_btn):

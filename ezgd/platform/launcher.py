@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ezgd.library.models import CompatConfig, LaunchMethod
 from ezgd.platform import IS_LINUX, IS_WINDOWS
+from ezgd.platform.hostenv import host_env
 from ezgd.platform.proton import proton_command, umu_command, validate_overrides
 from ezgd.platform.steam import ProtonInstall, find_runtime, shortcut_rungameid
 
@@ -504,7 +505,8 @@ def open_path(path: Path) -> None:
     if IS_WINDOWS:
         os.startfile(str(target))  # noqa: S606 - opening a folder in Explorer
     elif shutil.which("xdg-open"):
-        subprocess.Popen(["xdg-open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(["xdg-open", str(target.absolute())], env=host_env(),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         raise LaunchError("No file manager opener (xdg-open) found.")

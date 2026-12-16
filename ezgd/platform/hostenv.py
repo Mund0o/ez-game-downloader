@@ -14,6 +14,10 @@ def host_env(env: dict | None = None) -> dict:
     out = dict(os.environ if env is None else env)
     if not getattr(sys, "frozen", False):
         return out
+    # PyInstaller's PySide6 hook overwrites both paths. Even with the system libraries restored,
+    # kde-open can load our Wayland/XCB plugins and abort on a different Qt patch version.
+    out.pop("QT_PLUGIN_PATH", None)
+    out.pop("QML2_IMPORT_PATH", None)
     orig = out.pop("LD_LIBRARY_PATH_ORIG", None)
     if orig:
         out["LD_LIBRARY_PATH"] = orig

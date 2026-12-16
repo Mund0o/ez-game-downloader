@@ -125,7 +125,6 @@ class DiagnoseDialog(QDialog):
         self.stop_btn.hide()
         row.addWidget(self.stop_btn)
         row.addWidget(button("Check again", "refresh", "ghost", on_click=self.refresh))
-        log_path = self.core.paths.logs / f"game-{entry.id}.log"
         # the less common tools in one menu, so the main choices stand out
         from PySide6.QtWidgets import QMenu
         self.more_btn = button("More", "more", "ghost")
@@ -134,7 +133,7 @@ class DiagnoseDialog(QDialog):
         menu.addAction("Try everything (slower, up to 18 setups)", self._try_everything)
         menu.addAction("Run a diagnostic launch (you play, it records)", self._diagnostic_run)
         menu.addSeparator()
-        menu.addAction("Open log folder", lambda: open_folder(log_path))
+        menu.addAction("Open log folder", lambda: open_folder(self.core.paths.logs))
         self.more_btn.setMenu(menu)
         row.addWidget(self.more_btn)
         row.addStretch(1)
