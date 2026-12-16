@@ -48,7 +48,10 @@ def test_completeness(tmp_path):
 
 
 def _split(data: bytes, base, n: int) -> list:
-    size = -(-len(data) // n)
+    # Compressed length varies with archive metadata. Always leave a shorter final
+    # volume so the unknown-count import test exercises its intended case.
+    size = len(data) // n + 1
+    assert 0 < len(data) - size * (n - 1) < size
     out = []
     for i in range(n):
         p = base.parent / f"{base.name}.{i + 1:03d}"
