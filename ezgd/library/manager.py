@@ -435,7 +435,7 @@ class LibraryManager:
         self.closing = False                        # the app is shutting down: nothing new is started
         self._no_meter: set[int] = set()            # games MangoHud crashed in a test: their tests run without it
         self._suspended: dict[int, dict] = {}        # frozen games: {"at": monotonic, "pids": [...]}
-        self._pad_seen: set[int] = set()   # previously working Steam virtual pad for this game
+        self._pad_expected: set[int] = set()   # virtual pad seen, opted in or requested this session
         self._pad_retry: tuple[int, float, int] | None = None  # game, next attempt, delay
         self._layout_later: dict[int, tuple] = {}    # started before Steam ran: (log, plan) for their layout
         self._frozen_seconds: dict[int, float] = {}  # time a running game spent frozen (not playtime)
@@ -1305,10 +1305,10 @@ class LibraryManager:
             return
         eid = next(iter(active))
         if steaminput.virtual_pads():
-            self._pad_seen.add(eid)
+            self._pad_expected.add(eid)
             self._pad_retry = None
             return
-        if eid not in self._pad_seen and not steam.valve_controllers():
+        if eid not in self._pad_expected and not steam.valve_controllers():
             self._pad_retry = None
             return
         now = time.monotonic()
@@ -1341,6 +1341,7 @@ class LibraryManager:
             raise LibraryError("Add this game to Steam and choose a Gamepad layout for its shortcut first.")
         if not self.input_layout.reconnect(entry_id, target):
             raise LibraryError("This game does not currently own the controller layout.")
+        self._pad_expected.add(entry_id)
         if self._steam_made_pad():
             return "Steam has a virtual gamepad. Return to the game to test it."
         raise LibraryError("Steam has no virtual gamepad yet. Check Steam Input and the Gamepad template in Steam.")
@@ -1349,7 +1350,7 @@ class LibraryManager:
         """A game ended: a forced layout goes back to Steam with the last one — via the desktop layout when no game
         of the app is left (Steam keeps a forced layout until an X11 focus change otherwise)."""
         try:
-            self._pad_seen.discard(entry_id)
+            self._pad_expected.discard(entry_id)
             if self._pad_retry and self._pad_retry[0] == entry_id:
                 self._pad_retry = None
             others = [i for i in self.running_ids() if i != entry_id]
@@ -1425,11 +1426,17 @@ class LibraryManager:
             e = self.get(entry_id)
         except LibraryError:
             e = None
-        if e is not None and self.settings.settings.steam_input_layout and self.talks_to_steam_itself(e):
-            if not shortcut:                                       # (play mode of an older version)
+        if e is not None and self.settings.settings.steam_input_layout:
+            signs_in = self.talks_to_steam_itself(e)
+            if not shortcut and signs_in:                                       # (play mode of an older version)
                 mine, _others = steam.layout_shortcuts(self.steam_root(), entry_id=e.id, title=e.title)
                 shortcut = mine[0][0] if mine else 0
             mask = steaminput.opted_in(self.steam_root(), shortcut) if shortcut else None
+            if (mask or 0) & steaminput.OTHERS:
+                self._pad_expected.add(entry_id)
+            if not signs_in:
+                self.input_layout.watch(entry_id)
+                return
             valve = bool(steam.valve_controllers())
             if shortcut and (valve or (mask or 0) & steaminput.OTHERS):
                 log.info("game %s (OnlineFix, started by Steam): keeping its shortcut's controller layout (%s), not "

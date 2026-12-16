@@ -458,11 +458,12 @@ What Steam does with a forced layout was measured on Steam itself (2026-10-27, r
 
 **Reconnect a controller on Linux.** In a running game's Library menu choose **Reconnect controller**.
 The same action is available in the in-game quick menu (Shift+Tab with the app's overlay enabled).
-If Steam is managing a Valve controller, or a Steam virtual gamepad was seen during the session and disappears,
-the app checks again after six seconds. With one active game and a known layout it keeps trying, slowing to
-once every 45 seconds. Some games only detect gamepads at startup. If Steam shows a virtual pad and the game
-still ignores it, save your progress and restart the game with the controller on. Choose the Gamepad template
-for the game's shortcut in Steam. Configure trackpads, gyro and custom bindings there too.
+The app checks again after six seconds if a virtual gamepad disappears or never appears for a Valve controller,
+a Steam shortcut with third-party Steam Input enabled, or a manual reconnect. With one active game and a known
+layout it keeps trying, slowing to once every 45 seconds. Some games only detect gamepads at startup.
+If Steam shows a virtual pad and the game still ignores it, save your progress and restart the game with
+the controller on. Choose the Gamepad template for the game's shortcut in Steam. Configure trackpads,
+gyro and custom bindings there too.
 
 **The quick menu keeps the game's layout.** Over a game whose layout the app asked for, nothing changes: the
 controller stays the game's virtual pad and the menu reads that pad (0.6.3 forced the desktop layout for the menu —

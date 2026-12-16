@@ -505,3 +505,30 @@ def test_late_steam_controller_uses_games_own_shortcut_and_manual_retry(steam_pc
             lib.reconnect_controller(e.id)
     finally:
         ended(core, e.id)
+
+
+@pytest.mark.parametrize("mask, enabled", [("1000", False), ("1001", True)])
+def test_retry_only_opted_in_third_party_pad_on_steam_launch(steam_pc, tmp_path, monkeypatch, mask, enabled):
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path, "Arcade")
+    shortcut = 3802265475
+    info = {"started": time.time(), "shortcut": shortcut}
+    monkeypatch.setattr(steamrun, "sessions", lambda _d: {e.id: info})
+    monkeypatch.setattr(steamrun, "read_marker", lambda _d, _id: info)
+    monkeypatch.setattr(lib, "talks_to_steam_itself", lambda _e: False)
+    with open(s.log, "a") as fh:
+        fh.write(f"Opted-in Controller Mask for AppId {shortcut}: {mask}\n")
+    s.pads_for = {shortcut}
+    lib.reap()
+    try:
+        lib.recover_controller()
+        assert not forced(s)
+        assert (lib._pad_retry is not None) == enabled
+        lib._pad_retry = (e.id, 0, 6)
+        lib.recover_controller()
+        assert bool(s.pads()) == enabled
+    finally:
+        monkeypatch.setattr(steamrun, "sessions", lambda _d: {})
+        lib.reap()
+    assert e.id not in lib._pad_expected
