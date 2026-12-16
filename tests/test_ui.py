@@ -914,7 +914,7 @@ def test_fix_my_game_flow(ui, qtbot, tmp_path, monkeypatch):
     dlg.fix_btn.click()
     qtbot.waitUntil(lambda: dlg.summary.text() == "Done.", timeout=10000)
     texts = [w.text() for w in dlg.findChildren(type(dlg.summary))]
-    assert any(t.startswith("✓ Fixed — Fixable kept running with: Start with DirectX 11") for t in texts)
+    assert any(t.startswith("Appears fixed — Fixable kept running with: Start with DirectX 11") for t in texts)
     assert any("Restored 3 file(s)" in t for t in texts)
     if os.environ.get("EZGD_SHOTS"):
         qtbot.wait(300)

@@ -3009,7 +3009,7 @@ class _Couch(OwnAppId):
         lines = [("Changed", a) for a in applied[:6]]
         status = v.get("status")
         if status == "fixed":
-            title = f"Fixed — {e.title} ran in the test"
+            title = f"Appears fixed — {e.title} ran in the test"
             text = f"It kept running with: {v.get('kept') or 'the repaired setup'}. Play it — does it work now?"
 
             def answer(worked: bool) -> None:

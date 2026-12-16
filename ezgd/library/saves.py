@@ -248,7 +248,7 @@ def backup(prefix: Path, folder: Path, *, title: str, reason: str, entry_id: int
         return None
     fp = fingerprint(files)
     folder = Path(folder)
-    if not force:
+    if not force and reason != "before-fix":
         newest = next(iter(list_backups(folder)), None)
         if newest is not None and newest.fingerprint == fp:
             return None
@@ -278,10 +278,14 @@ def backup(prefix: Path, folder: Path, *, title: str, reason: str, entry_id: int
                 manifest["made_by"] = _OWNER[0]
                 manifest["mac"] = _mac(manifest, _OWNER[1])
             zf.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1))
+        if reason == "before-fix":
+            with zipfile.ZipFile(tmp) as archive:
+                if written != len(files) or archive.testzip() is not None:
+                    raise OSError("Some saves could not be backed up. Close the game and try again.")
         os.replace(tmp, target)
-    except OSError as exc:
+    except (OSError, zipfile.BadZipFile) as exc:
         tmp.unlink(missing_ok=True)
-        raise SaveBackupError(f"Could not write the save backup: {exc.strerror or exc}") from exc
+        raise SaveBackupError(f"Could not write the save backup: {exc}") from exc
     prune(folder, keep, protect)
     log.info("saves of %s backed up (%s): %d files, %d bytes → %s", title, reason, written, total, target.name)
     return SaveBackup(path=target, created=now, reason=reason, files=written, bytes=total, title=title,

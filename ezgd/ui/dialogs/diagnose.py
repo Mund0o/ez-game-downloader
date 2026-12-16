@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QScrollArea,
                                QVBoxLayout, QWidget)
 
+from ezgd.library.repairs import passed
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_folder
 from ezgd.ui.widgets.common import button, card, chip, clear_layout, label
@@ -217,7 +218,7 @@ class DiagnoseDialog(QDialog):
         self._verdict = v
         c, cl = card(margins=(16, 14, 16, 14), spacing=8)
         if v["status"] == "fixed":
-            head = label(f"✓ Fixed — {self.entry.title} kept running with: {v['kept']}", "h2", wrap=True)
+            head = label(f"Appears fixed — {self.entry.title} kept running with: {v['kept']}", "h2", wrap=True)
             head.setStyleSheet(f"color: {theme.CURRENT.success};")
         elif v["status"] == "trying":
             head = label(f"On trial: {v['kept']}", "h2", wrap=True)
@@ -691,8 +692,10 @@ class DiagnoseDialog(QDialog):
             r = p["result"]
             mark = {"ran": "✓", "crashed": "✗", "exited": "✗", "error": "!", "cancelled": "–",
                     "symptom": "✗"}.get(r["outcome"], "?")
+            if r["outcome"] == "ran" and not passed(r):
+                mark = "✗"
             row.setText(f"{mark} {p['label']} — {r['detail']}")
-            color = theme.CURRENT.success if r["outcome"] == "ran" else theme.CURRENT.danger if r["outcome"] in (
+            color = theme.CURRENT.success if passed(r) else theme.CURRENT.danger if r["outcome"] in (
                 "crashed", "exited", "error") else theme.CURRENT.muted
             row.setStyleSheet(f"color: {color};")
 
@@ -702,7 +705,7 @@ class DiagnoseDialog(QDialog):
         head = getattr(self, "_trial_head", None)
         if head is not None and isValid(head):            # (the results may have been cleared meanwhile)
             head.setText(f"Results ({len(results)} setup{'s' if len(results) != 1 else ''} tested)")
-        good = sorted([r for r in results if r["outcome"] == "ran"],          # really in the game first
+        good = sorted([r for r in results if passed(r)],          # really in the game first
                       key=lambda r: (bool(r.get("stuck")), -len(r.get("progress") or [])))
         if not results:
             self.summary.setText("No trials were run.")
@@ -711,7 +714,7 @@ class DiagnoseDialog(QDialog):
             self.summary.setText(f"None of the {len(results)} setups kept the game running. The cause is probably "
                                  "something no setting changes (see the findings: “Check again”).")
             return
-        baseline_ok = results[0]["outcome"] == "ran"
+        baseline_ok = passed(results[0])
         self.summary.setText(
             ("The current setup kept running too, so the problem may be later in the game or in what you see "
              "(black screen, no sound) — tell the assistant what happens with a diagnostic launch."

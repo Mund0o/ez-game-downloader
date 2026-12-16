@@ -2473,6 +2473,8 @@ class LibraryManager:
         result = {"label": cand["label"], "overrides": cand["overrides"], "prefix": how}
         edited = []
         try:
+            if cancel is not None and cancel.is_set():
+                return dict(result, outcome="cancelled", detail="Stopped", seconds=0)
             edits = cand["overrides"].get("edits") or []
             if edits:                                  # config edits: on the trial copy, or undone right after
                 edited = fixgen.apply_edits(edits, (self.prefix_dir(entry_id), prefix))
@@ -2489,6 +2491,8 @@ class LibraryManager:
                     result.update(outcome="error", seconds=0, detail=f"installing {' '.join(verbs)} into the test copy "
                                   f"failed: {self._winetricks_failure(entry_id, ' '.join(verbs), log_path)}")
                     return result
+            if cancel is not None and cancel.is_set():
+                return dict(result, outcome="cancelled", detail="Stopped", seconds=0)
             regs = cand["overrides"].get("registry") or []
             if regs:                                   # the release's .reg files: into the copy, then test
                 if not prefix_ready(prefix):
@@ -2536,6 +2540,8 @@ class LibraryManager:
             probe = probes.Probe(symptom, hidden=use_hidden) if symptom in ("no_sound", "controller", "online") \
                 else None
             for attempt in (1, 2):
+                if cancel is not None and cancel.is_set():
+                    return dict(result, outcome="cancelled", detail="Stopped", seconds=0)
                 meter_start = time.time()              # (the frames of this attempt only)
                 if attempt == 2 and meter_dir is not None and meter_dir is not measure_dir:
                     shutil.rmtree(meter_dir, ignore_errors=True)
@@ -3030,7 +3036,7 @@ class LibraryManager:
             return "Launch options fixed."
         if kind == "winetricks":
             code = self.run_winetricks(entry_id, value.split(), wait=True)     # the button shows "Installing…"
-            if code not in (0, None):
+            if code != 0:
                 raise LibraryError(f"Installing {value} failed: " + self._winetricks_failure(entry_id, value)
                                    + " (winetricks' output is in the game's log.)")
             return f"Installed {value} into the game's prefix — press Play to test."
@@ -3129,16 +3135,16 @@ class LibraryManager:
                 + "."
         raise LibraryError(f"unknown fix {kind}")
 
-    def run_winetricks(self, entry_id: int, verbs: list[str], wait: bool = False) -> int | None:
+    def run_winetricks(self, entry_id: int, verbs: list[str], wait: bool = False, *, proton_name=None) -> int | None:
         """Install runtimes (e.g. vcrun2022, d3dx9) into the game's prefix — only when a diagnosis asks for them."""
         import re as _re
         if not verbs or not all(_re.fullmatch(r"[a-z0-9_]+", v) or v == "--force" for v in verbs):
             raise LibraryError("invalid winetricks verb")
         e = self.get(entry_id)
         prefix = self.prefix_dir(entry_id)
-        if not prefix_ready(prefix) and not (wait and self.init_prefix(entry_id, prefix)):
+        if not prefix_ready(prefix) and not (wait and self.init_prefix(entry_id, prefix, proton_name)):
             raise LibraryError("The Proton prefix does not exist yet — launch the game once first.")
-        proton = self._proton_for(e)
+        proton = self._proton_named(e, proton_name)
         wt = shutil.which("winetricks")
         if proton is None or not wt:
             raise LibraryError("winetricks is not installed (Settings → System check → Install missing tools).")

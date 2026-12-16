@@ -37,6 +37,7 @@ from ezgd.installation.archives import detect_format, find_archives
 from ezgd.installation.volumes import set_status as vol_set_status, volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
+from ezgd.library import repairs
 from ezgd.library.manager import LibraryManager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from ezgd.net import adblock, filterlists
@@ -51,6 +52,10 @@ from ezgd.sources.registry import SourceRegistry
 from ezgd.sources.reporting import write_report
 
 log = logging.getLogger(__name__)
+
+
+class RepairStopped(Exception):
+    """Cooperative cancellation at a safe boundary."""
 
 
 class ChecksumMismatchError(SourceError):
@@ -1474,13 +1479,54 @@ class AppCore:
             self._import_tasks.add(task)
             task.add_done_callback(self._import_tasks.discard)
 
+    @contextlib.asynccontextmanager
+    async def _testing(self, entry_id: int):
+        """One owner for the shared prefix tests, watch settings and cancellation event."""
+        owner = asyncio.current_task()
+        if getattr(self, "_testing_task", None) is owner:
+            yield
+            return
+        while getattr(self, "_investigating", False):
+            self._trial_cancel.set()
+            await asyncio.sleep(0.1)
+        if getattr(self, "_testing_task", None):
+            raise SourceError("Another game check is running. Stop it first.")
+        self._testing_task = owner
+        self._trial_cancel = threading.Event()
+        self.library.trial_evidence.pop(entry_id, None)
+        self.library.perf_baseline.pop(entry_id, None)
+        try:
+            yield
+        finally:
+            self._testing_task = None
+
+    def _check_stop(self):
+        owner = getattr(self, "_testing_task", None)
+        if owner and owner is not asyncio.current_task():
+            raise SourceError("A game check is running. Stop it before making changes.")
+        if owner and self._trial_cancel.is_set():
+            raise RepairStopped()
+
+    async def _test_setup(self, entry_id, cand, n, cancel, **kw):
+        self._check_stop()
+        self.library.trial_evidence.get(entry_id, {}).pop(n, None)
+        result = await asyncio.to_thread(self.library.run_trial, entry_id, cand, n, cancel, **kw)
+        if result.get("outcome") == "cancelled":
+            cancel.set()
+        self._check_stop()
+        return result
+
     async def run_trials(self, entry_id: int, findings: list[dict], generated: list[dict] | None = None,
                          deep: bool = False, repairs: list | None = None, symptom: str = "",
                          protons: bool = True) -> list[dict]:
         """“Try fixes for me”: test candidate setups one after another (each in a throw-away prefix).
         ``deep`` (“Try everything”): many more setups; stops at the first one that keeps the game running."""
-        with self._watching_longer(entry_id):
-            return await self._run_trials(entry_id, findings, generated, deep, repairs, symptom, protons)
+        async with self._testing(entry_id):
+            with self._watching_longer(entry_id):
+                try:
+                    return await self._run_trials(entry_id, findings, generated, deep, repairs, symptom, protons)
+                except RepairStopped:
+                    return []
 
     async def _run_trials(self, entry_id: int, findings: list[dict], generated: list[dict] | None, deep: bool,
                           repairs: list | None, symptom: str, protons: bool) -> list[dict]:
@@ -1488,8 +1534,6 @@ class AppCore:
         if self.library.is_running(entry_id):
             raise SourceError("Stop the game first.")
         cands = self.library.trial_candidates(entry_id, findings, generated, deep=deep, protons=protons)
-        if getattr(self, "_trial_cancel", None) is None or self._trial_cancel.is_set():
-            self._trial_cancel = threading.Event()
         found: list = [] if repairs is None else repairs
         # stop at the first setup that works: the rest would only make you wait
         with self._watching(symptom):
@@ -1525,12 +1569,18 @@ class AppCore:
         logging — and analyses that run (no need to do a diagnostic launch by hand)."""
         if self.library.is_running(entry_id):
             raise SourceError("Stop the game first.")
-        self._trial_cancel = threading.Event()
+        async with self._testing(entry_id):
+            try:
+                return await self._investigate_once(entry_id, symptom)
+            except RepairStopped:
+                raise SourceError("Investigation stopped.") from None
+
+    async def _investigate_once(self, entry_id, symptom):
         cand = {"label": "Current setup", "overrides": {}}
         self.emit("trial", {"id": entry_id, "index": 1, "total": 1, "label": "Test run with detailed logging",
                             "status": "running"})
         with self._watching(symptom):
-            r = await asyncio.to_thread(self.library.run_trial, entry_id, cand, 1, self._trial_cancel)
+            r = await self._test_setup(entry_id, cand, 1, self._trial_cancel)
         self.emit("trial", {"id": entry_id, "index": 1, "total": 1, "label": "Test run with detailed logging",
                             "status": "done", "result": r})
         ev = self.library.trial_evidence.get(entry_id, {}).get(1)
@@ -1545,6 +1595,7 @@ class AppCore:
                               repairs: list | None = None, symptom: str = "") -> list[dict]:
         """Test the setups one by one. ``adaptive``: a failed test's detailed log is analysed at once — a cause it
         reveals becomes the next setup tested (and repairs for the real prefix are collected in ``repairs``)."""
+        from ezgd.library.repairs import candidate, passed
         results = []
         cands = list(cands)
         queued = {self._key(c["overrides"]) for c in cands}
@@ -1558,7 +1609,7 @@ class AppCore:
                 break
             self.emit("trial", {"id": entry_id, "index": n, "total": total, "label": cand["label"],
                                 "status": "running"})
-            r = await asyncio.to_thread(self.library.run_trial, entry_id, cand, n, self._trial_cancel)
+            r = await self._test_setup(entry_id, cand, n, self._trial_cancel)
             r["gen_id"] = cand.get("gen_id")
             r["generated"] = bool(cand.get("generated"))
             r["combined"] = bool(cand.get("combined"))
@@ -1566,8 +1617,19 @@ class AppCore:
             self.emit("trial", {"id": entry_id, "index": n, "total": total, "label": cand["label"],
                                 "status": "done", "result": r})
             # the baseline (index 1, no overrides) "running" says nothing about a fix; a later one is the answer
-            if stop_on_success and r["outcome"] == "ran" and cand.get("overrides"):
-                break
+            if stop_on_success and candidate(r) and not self._trial_cancel.is_set():
+                n += 1
+                total += 1
+                check = dict(cand, label=f"{cand['label']} (second check)")
+                again = await self._test_setup(entry_id, check, n, self._trial_cancel)
+                r["confirmation"] = again
+                if passed(again) and not self._trial_cancel.is_set():
+                    r["confirmed"] = True
+                    break
+                r.update(rejected=True, detail=f"Second check failed — {again['detail']}")
+                self.emit("trial", {"id": entry_id, "index": n - 1, "total": total, "label": cand["label"],
+                                    "status": "done", "result": r})
+                r = again
             if adaptive and r["outcome"] in ("crashed", "exited") and added < self.MAX_ADAPTIVE:
                 new, fixes = await self._learn_from_trial(entry_id, n, symptom)
                 at = 0
@@ -1592,6 +1654,14 @@ class AppCore:
         if ev is not None:
             ev.set()
 
+    def _protect_saves(self, entry_id):
+        from ezgd.library import saves
+        if saves.users_dir(self.library.prefix_dir(entry_id)).is_dir():
+            self.library.backup_saves(entry_id, "before-fix", quiet=False)
+
+    def _journal(self, entry_id):
+        return getattr(self, "_config_undo", {}).get(entry_id, (None, {}))[1]
+
     async def apply_trial(self, entry_id: int, overrides: dict, gen_id: str | None = None,
                           problems: list[str] | None = None) -> str:
         """Make a tested setup the game's real one (config edits get a backup); remember generated fixes that worked."""
@@ -1604,20 +1674,34 @@ class AppCore:
         regs = overrides.get("registry") or []
         if not changes and not edits and not exe and not verbs and not regs:
             return "That is already the current setup."
+        self._check_stop()
+        if regs or verbs:
+            await asyncio.to_thread(self._protect_saves, entry_id)
+            self._check_stop()
+            if changes.get("proton_version"):
+                await asyncio.to_thread(self.library.ensure_prefix_for, self.library.get(entry_id),
+                                        changes["proton_version"])
+                self._check_stop()
         if regs:                                   # the release's .reg files helped in the test: into the real prefix
             await asyncio.to_thread(self.library.import_reg, entry_id, self.library.prefix_dir(entry_id), regs,
                                     overrides.get("proton_version"))
         if verbs:                                  # it worked in the test copy: now into the real prefix
-            code = await asyncio.to_thread(self.library.run_winetricks, entry_id, verbs, True)
-            if code not in (0, None):
+            self._check_stop()
+            options = {"proton_name": changes["proton_version"]} if changes.get("proton_version") else {}
+            code = await asyncio.to_thread(self.library.run_winetricks, entry_id, verbs, True, **options)
+            if code != 0:
                 raise SourceError(f"Installing {' '.join(verbs)} failed: "
                                   + self.library._winetricks_failure(entry_id, " ".join(verbs)))
+        self._check_stop()
+        originals = await asyncio.to_thread(repairs.snapshot, edits) if edits else {}
+        self._check_stop()
+        backups = await asyncio.to_thread(fixgen.backup_and_apply, edits) if edits else []
+        repairs.track(self._journal(entry_id), originals)
         if changes:
             self.library.update(entry_id, **changes)
         if exe and exe != self.library.get(entry_id).executable:
             self.library.set_executable(entry_id, exe)
         self._expect_followup(entry_id, "the setup from the test", self._override_keys(overrides))
-        backups = await asyncio.to_thread(fixgen.backup_and_apply, edits) if edits else []
         e = self.library.get(entry_id)
         if gen_id and problems:
             exe = Path(e.executable) if e.executable else None
@@ -1802,12 +1886,15 @@ class AppCore:
             recs = []
         rec = {"game": e.title, "worked": worked, "actions": actions or [], "at": time.time(),
                **self._outcome_context(e)}
-        keys = (self._followups().get(str(entry_id)) or {}).get("keys")
+        pending = self._followups()
+        follow = pending.pop(str(entry_id), {})
+        keys = follow.get("keys")
         if keys:
             rec["keys"] = keys
         recs.append(rec)
         p.parent.mkdir(parents=True, exist_ok=True)
         _save_json(p, recs[-2000:])
+        self._write_followups(pending)
         log.info("fix outcome for %s: %s", e.title, "worked" if worked else "did not work")
         return self.fix_stats()
 
@@ -1815,8 +1902,19 @@ class AppCore:
                           background: bool = False) -> dict:
         """One button: check, repair what has strong evidence, test setups, and give one answer.
         ``background``: the new-game check runs it (a press of the button stops that check first)."""
-        with self._watching(symptom), self._watching_longer(entry_id):
-            return await self._fix_my_game(entry_id, symptom, test, background)
+        async with self._testing(entry_id):
+            with self._watching(symptom), self._watching_longer(entry_id):
+                self._repair_before = {}
+                self._repair_applied = []
+                self._repair_failures = []
+                try:
+                    result = await self._fix_my_game(entry_id, symptom, test, background)
+                    self._check_stop()
+                except RepairStopped:
+                    result = dict(status="cancelled", reason="Stopped by you.", kept=None,
+                                  applied=self._repair_applied, before=self._repair_before)
+                result["failures"] = self._repair_failures
+                return result
 
     WATCH_MAX = 480                      # the longest a test watches a game that quits at random
 
@@ -1862,11 +1960,6 @@ class AppCore:
 
     async def _fix_my_game(self, entry_id: int, symptom: str, test: bool, background: bool) -> dict:
         from ezgd.library import probes
-        if getattr(self, "_investigating", False) and not background:
-            self._trial_cancel.set()                    # a new-game check is running: it steps aside
-            while getattr(self, "_investigating", False):
-                await asyncio.sleep(0.5)
-            self._trial_cancel = threading.Event()
         self._stops_with_the_app()
         e = self.library.get(entry_id)
         if self.library.is_running(entry_id):
@@ -1883,11 +1976,15 @@ class AppCore:
                 progress[0] = max(progress[0], stage_at.get(name, progress[0]))
             self.emit("fixmygame", {"id": entry_id, "step": name, "status": status, "detail": detail,
                                     "progress": round(progress[0], 3)})
-        before = {"launch_args": e.launch_args or "", "compat": e.compat_config.to_dict(),
+        before = self._repair_before = {"launch_args": e.launch_args or "", "compat": e.compat_config.to_dict(),
                   "proton_version": e.proton_version or "", "executable": e.executable, "at": time.time()}
+        if not hasattr(self, "_config_undo"):
+            self._config_undo = {}
+        self._config_undo[entry_id] = (before["at"], {})
         step("Checking the game", "running", "files, Steam setup, fix archives, logs and your system")
         d = await self.diagnose_game(entry_id, symptom)
         step("Checking the game", "done", d["summary"] + (f" — {self._watch_note()}" if self._watch_note() else ""))
+        self._check_stop()
         late = self._late_crash(entry_id, symptom)
         if late is not None and test:
             # it crashed (or froze) while played, minutes in: a 45-second test cannot show that crash — start from
@@ -1901,9 +1998,7 @@ class AppCore:
             # problem of a running game (sound, controller, speed) always: that run shows the problem itself
             step("Investigating", "running", "starting the game once with detailed logging (about a minute)"
                  + (" — watching for the problem you reported" if probed else ""))
-            if getattr(self, "_trial_cancel", None) is None or self._trial_cancel.is_set():
-                self._trial_cancel = threading.Event()
-            r = await asyncio.to_thread(self.library.run_trial, entry_id, {"label": "Current setup", "overrides": {}},
+            r = await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
                                         1, self._trial_cancel)
             ev = self.library.trial_evidence.get(entry_id, {}).get(1)
             if ev and r["outcome"] != "ran":
@@ -1914,7 +2009,7 @@ class AppCore:
                 stop = await self._symptom_answer(entry_id, symptom, r)
                 if stop is not None:
                     return {"applied": [], "before": before, "findings": d["findings"][:5], **stop}
-        applied: list[str] = []
+        applied = self._repair_applied
         step("Repairing", "running")
         await self._auto_repair(entry_id, d["findings"], applied, step, "Repairing")
         step("Repairing", "done", f"{len(applied)} repair(s)" if applied else "nothing to repair automatically")
@@ -1937,14 +2032,28 @@ class AppCore:
         gen_id = next((r.get("gen_id") for r in reversed(rounds) if r.get("gen_id") and r.get("overrides") == kept_ov),
                       None)
         problems = [f["key"] for f in d2["findings"][:3]] + ([f"symptom:{symptom}"] if symptom else [])
+        if how == "ran" and not applied and not kept_ov:
+            difference = await asyncio.to_thread(self._real_start_difference, entry_id, rounds[-1])
+            if difference and difference.get("fix"):
+                msg = await self.apply_fix(entry_id, *difference["fix"])
+                applied.append(f"{difference['title']} — {msg}")
+                return dict(verdict, status="changed", kept=None, trials=rounds, reason=difference["text"])
+            reason = (difference or {}).get("text") or "The current setup started. No repair was needed in this test."
+            return dict(verdict, status="seen", kept=None, trials=rounds, reason=reason)
         if how in ("fixed", "ran"):
             step("Testing", "running", "it ran — checking once more", at=0.9)
-            again = await asyncio.to_thread(self.library.run_trial, entry_id,
+            again = await self._test_setup(entry_id,
                                             {"label": "Second check", "overrides": kept_ov}, len(rounds) + 1,
-                                            self._trial_cancel)
-            if again["outcome"] == "ran":
+                                            self._trial_cancel, **({"seconds": self.PATIENT_SECONDS}
+                                            if any(r.get("overrides") == kept_ov and r.get("stuck") for r in rounds)
+                                            else {}))
+            if repairs.passed(again):
                 if kept_ov:
                     await self.apply_trial(entry_id, kept_ov, gen_id, problems)
+                    if follow.get("memory"):
+                        self._remember(*follow["memory"])
+                    if follow.get("good"):
+                        self._save_good_run(entry_id, follow["good"])
                 kept = "; ".join(acted) or "; ".join(a.split(" — ")[0] for a in applied) or "the repaired setup"
                 verdict.update(status="fixed", kept=kept, trials=rounds + [again])
                 if probed:                            # (the probe judged it: not only "it did not crash")
@@ -1952,32 +2061,31 @@ class AppCore:
                 step("Testing", "done", f"✓ the game kept running after: {kept} (checked twice)", at=1.0)
                 return verdict
             step("Testing", "running", f"✗ the second check failed ({again['detail']})")
+            for run in rounds:
+                if run.get("overrides") == kept_ov:
+                    run["rejected"] = True
             rounds.append(again)
         elif how == "partial" and kept_ov:
             # every kept step came true as predicted or took the game further: kept for real, and the setups
             # tested below start from there
             msg = await self.apply_trial(entry_id, kept_ov, gen_id, problems)
             applied.append("Followed the error: " + "; ".join(acted) + " — " + msg)
-        if self._trial_cancel.is_set():
-            verdict.update(status="not_fixed", kept=None, trials=rounds, reason="Stopped by you.")
-            step("Testing", "done", "stopped", at=1.0)
-            return verdict
+        self._check_stop()
         # nothing certain left: test setups — other Protons only when the evidence is about Wine/Proton itself
         protons = not acted or any(f["key"].startswith(("proton-lacks", "unimplemented", "exception", "dump",
                                                         "graphics", "wine")) for f in d2["findings"][:3])
         step("Testing", "running", "no single clear cause left — testing setups"
              + ("" if protons else " (not other Protons: the cause is not Proton)"), at=0.6)
+        self._check_stop()
         found_repairs: list = []
         results = rounds + await self.run_trials(entry_id, d2["findings"], d2.get("generated"), repairs=found_repairs,
                                                  symptom=symptom, protons=protons)
-        if getattr(self, "_trial_cancel", None) is None:
-            self._trial_cancel = threading.Event()
-        if not any(r["outcome"] == "ran" for r in results) and not self._trial_cancel.is_set():
+        if not any(map(repairs.candidate, results)) and not self._trial_cancel.is_set():
             pairs = self.library.combine_candidates(results)   # some games need two fixes together
             if pairs:
                 step("Testing", "running", f"no single fix worked — trying {len(pairs)} combination(s)")
-                results += await self._run_candidates(entry_id, pairs, first=len(results) + 1)
-        if not any(r["outcome"] == "ran" for r in results) and not self._trial_cancel.is_set():
+                results += await self._run_candidates(entry_id, pairs, first=len(results) + 1, stop_on_success=True)
+        if not any(map(repairs.candidate, results)) and not self._trial_cancel.is_set():
             # still nothing: the general fixes the evidence did not point at ("Try everything")
             tried = {repr(sorted((k, repr(v)) for k, v in (r.get("overrides") or {}).items())) for r in results}
             more = [c for c in self.library.trial_candidates(entry_id, d2["findings"], (d2.get("generated") or [])
@@ -1986,7 +2094,7 @@ class AppCore:
             if more:
                 step("Testing", "running", f"trying {len(more)} general fix(es) as well")
                 results += await self._run_candidates(entry_id, more, first=len(results) + 1, stop_on_success=True)
-        if not any(r["outcome"] == "ran" for r in results) and not self._trial_cancel.is_set():
+        if not any(map(repairs.candidate, results)) and not self._trial_cancel.is_set():
             # second round: the test runs logged Wine's details (DLLs, exceptions) — new evidence to reason over
             ev = self.library.trial_evidence.get(entry_id, {})
             d3 = await self.diagnose_game(entry_id, symptom, evidence=ev[min(ev)] if ev else None)
@@ -2003,14 +2111,15 @@ class AppCore:
                     results += await self._run_candidates(entry_id, base, first=len(results) + 1)
                 step("Thinking again", "done", f"{len(applied) - n_before} more repair(s)")
                 verdict["applied"] = applied
+        self._check_stop()
         # best first: really got into the game (not stuck at start-up), drew frames, got furthest
         def rank(r: dict):
             return (bool(r.get("stuck")), {True: 0, None: 1, False: 2}[r.get("frames")], -len(r.get("progress") or []))
-        good = sorted([r for r in results if r["outcome"] == "ran"], key=rank)
+        good = sorted(filter(repairs.passed, results), key=rank)
         verdict["trials"] = results
         base = results[0] if results and not results[0].get("overrides") else None
         diff = None
-        if base is not None and base["outcome"] == "ran" and not base.get("stuck"):
+        if base is not None and repairs.passed(base):
             # the bare test copy runs, yet the real starts fail: what differs is how the game is really started
             diff = await asyncio.to_thread(self._real_start_difference, entry_id, base)
             if diff:
@@ -2035,15 +2144,20 @@ class AppCore:
                 continue
             if self._trial_cancel.is_set():
                 break
+            if r.get("confirmed"):
+                confirmed = r
+                break
             step("Testing", "running", f"checking “{r['label']}” once more")
-            again = await asyncio.to_thread(self.library.run_trial, entry_id,
+            again = await self._test_setup(entry_id,
                                             {"label": f"{r['label']} (second check)", "overrides": r["overrides"]},
                                             len(results) + 1, self._trial_cancel)
-            if again["outcome"] == "ran":
+            if repairs.passed(again):
                 confirmed = r
                 break
             step("Testing", "running", f"✗ “{r['label']}” failed the second check ({again['detail']}) — not kept")
-        if confirmed is not None and not confirmed["overrides"] and not (diff and diff.get("fix")):
+        if confirmed is not None and not confirmed["overrides"] and diff and diff.get("fix"):
+            return dict(verdict, status="changed", kept=None, reason=diff["text"])
+        if confirmed is not None and not confirmed["overrides"]:
             if self.library.trial_watch and not diff:
                 reason = (f"The game kept running {_duration(self.library.trial_watch)} in the test with its current "
                           f"setup, twice — but {self._watch_note().split(', so ')[0]}. It quits at random, so the "
@@ -2328,8 +2442,6 @@ class AppCore:
         from ezgd.library import tracer
         from ezgd.library.diagnose import engine_of
         from ezgd.library.manager import merge_overrides
-        if getattr(self, "_trial_cancel", None) is None or self._trial_cancel.is_set():
-            self._trial_cancel = threading.Event()
         e = self.library.get(entry_id)
         exe = Path(e.executable)
         engine = engine_of(exe)
@@ -2354,7 +2466,7 @@ class AppCore:
         async def trial(label: str, overrides: dict, **kw) -> tuple[dict, dict | None]:
             cand = {"label": label, "overrides": overrides}
             kw = {k: v for k, v in kw.items() if v}       # (only what differs from a normal test)
-            r = await asyncio.to_thread(self.library.run_trial, entry_id, cand, len(results) + 1,
+            r = await self._test_setup(entry_id, cand, len(results) + 1,
                                         self._trial_cancel, **kw)
             r["overrides"] = overrides
             results.append(r)
@@ -2371,7 +2483,7 @@ class AppCore:
         if ev is None:                                   # one start with Wine's detailed logging: the evidence
             say("Following the error 1", "starting the game once with detailed logging")
             r, ev = await trial("Current setup", {})
-            if r["outcome"] == "ran" and not r.get("stuck"):
+            if repairs.passed(r):
                 say("Following the error 1", "it ran with its current setup", "done")
                 if ev:
                     self._save_good_run(entry_id, self._trace(ev, exe))
@@ -2446,9 +2558,9 @@ class AppCore:
                     continue
                 after = self._trace(nev, exe)
                 v, why = tracer.verdict(cur, after, sx.expect)
-                if r["outcome"] == "ran" and not r.get("stuck"):
+                if repairs.passed(r):
                     v, why = "fixed", r["detail"]
-                elif r["outcome"] == "symptom" and v == "fixed":
+                elif v == "fixed":
                     v, why = "no-change", r["detail"]      # it runs, but the reported problem is still there
                 ok = v in ("fixed", "progress", "confirmed")
                 say(name, f"{'✓' if ok else '✗'} {sx.title}: {why}")
@@ -2459,9 +2571,9 @@ class AppCore:
                 parts.append((sx.title, ov, sx))
                 if v == "fixed":
                     kept = await self._trim(entry_id, parts, kept, trial, say, name)
-                    self._save_good_run(entry_id, after)
+                    res["good"] = after
                     fixes = [x.fix.to_dict() for _l, _o, x in parts if x.fix is not None]
-                    self._remember(res["first"], engine, e.title, fixes, kept, [p[0] for p in parts])
+                    res["memory"] = (res["first"], engine, e.title, fixes, kept, [p[0] for p in parts])
                     say(name, f"✓ fixed by: {'; '.join(p[0] for p in parts)}", "done")
                     return finish("fixed")
                 break
@@ -2475,8 +2587,8 @@ class AppCore:
                 r, nev = await trial("Looking closer", kept, deep=True)
                 if nev is not None:
                     deeper = self._trace(nev, exe)
-                    if r["outcome"] == "ran" and not r.get("stuck"):
-                        self._save_good_run(entry_id, deeper)
+                    if repairs.passed(r):
+                        res["good"] = deeper
                         say(name, "it ran during the closer look", "done")
                         return finish("fixed" if kept else "ran")
                     cur, ev = deeper, nev
@@ -2492,7 +2604,7 @@ class AppCore:
         not be checked, or it is the sound setup rather than the game. None: test fixes as usual."""
         seen = r.get("probe") or {}
         cause = seen.get("cause", "")
-        if r["outcome"] == "ran":                  # the watched problem did not show in a test run
+        if repairs.passed(r):                       # the watched problem did not show in a test run
             if symptom == "slow":
                 measured = await asyncio.to_thread(self.library.measure_next_session, entry_id)
                 return {"status": "seen", "kept": None, "trials": [r],
@@ -2550,7 +2662,7 @@ class AppCore:
                 continue
             say(name, f"is “{part[0]}” really needed? testing without it")
             r, _ev = await trial(f"Without: {part[0]}", merged)
-            if r["outcome"] == "ran" and not r.get("stuck"):
+            if repairs.passed(r):
                 needed = rest
                 kept = merged
                 say(name, f"✓ not needed: {part[0]} — left out")
@@ -2604,8 +2716,6 @@ class AppCore:
         start (the game must still start as well as before); the first that does is applied for real, on trial —
         the next play session decides: past the old crash time → kept; the same crash → undone, the next idea."""
         from ezgd.library import crashes, tracer
-        if getattr(self, "_trial_cancel", None) is None or self._trial_cancel.is_set():
-            self._trial_cancel = threading.Event()
         e = self.library.get(entry_id)
         report: list[str] = []
         verdict: dict = {"applied": [], "before": before, "findings": [], "investigation": []}
@@ -2627,7 +2737,7 @@ class AppCore:
             say("Following the crash", "no idea to try", "done")
             return verdict
         say("Checking", "how far it gets with its current setup (hidden start)")
-        base = await asyncio.to_thread(self.library.run_trial, entry_id, {"label": "Current setup", "overrides": {}},
+        base = await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
                                        1, self._trial_cancel)
         reach = len(base.get("progress") or [])
         ok: list = []
@@ -2640,7 +2750,7 @@ class AppCore:
                 continue
             n += 1
             say("Checking", f"{sx.title} — {sx.why} (does it still start?)")
-            r = await asyncio.to_thread(self.library.run_trial, entry_id, {"label": sx.title, "overrides": ov}, n,
+            r = await self._test_setup(entry_id, {"label": sx.title, "overrides": ov}, n,
                                         self._trial_cancel)
             fine = r["outcome"] == "ran" or (r["outcome"] not in ("crashed", "error")
                                              and len(r.get("progress") or []) >= reach)
@@ -2771,17 +2881,33 @@ class AppCore:
             try:
                 if fx["kind"] == "winetricks":
                     step(name, "running", f"installing {fx['value']} (this can take a few minutes)")
-                    await asyncio.to_thread(self.library.run_winetricks, entry_id, fx["value"].split(), True)
-                    msg = f"installed {fx['value']}"
-                else:
-                    msg = await self.apply_fix(entry_id, fx["kind"], fx["value"])
+                msg = await self.apply_fix(entry_id, fx["kind"], fx["value"])
+                if msg.startswith(("Already set.", "No damaged files", "Restored 0 file", "The prefix already fits")):
+                    step(name, "running", msg)
+                    continue
                 applied.append(f"{f['title']} — {msg}")
                 step(name, "running", f"✓ {f['title']}")
+                self._check_stop()
             except Exception as exc:                 # one failed repair must not stop the rest
-                applied.append(f"{f['title']} — could not apply: {exc}")
+                if isinstance(exc, RepairStopped):
+                    raise
+                self._repair_failures.append(f"{f['title']} — {exc}")
+                log.warning("Repair failed for entry %s: %s", entry_id, exc)
                 step(name, "running", f"✗ {f['title']}: {exc}")
 
     async def undo_fix_my_game(self, entry_id: int, before: dict) -> str:
+        if self.library.is_running(entry_id):
+            raise SourceError("Close the game before undoing repairs.")
+        stamp, journal = getattr(self, "_config_undo", {}).get(entry_id, (None, {}))
+        if stamp and before.get("at") and stamp > before["at"]:
+            raise SourceError("A newer investigation has started. Check the latest repair first.")
+        skipped = []
+        if stamp and stamp == before.get("at"):
+            skipped = await asyncio.to_thread(repairs.restore, journal)
+            self._config_undo.pop(entry_id, None)
+        pending = self._followups()
+        pending.pop(str(entry_id), None)
+        self._write_followups(pending)
         changes = {k: v for k, v in before.items() if k in ("launch_args", "compat", "proton_version")}
         self.library.update(entry_id, **changes)
         if before.get("executable") and before["executable"] != self.library.get(entry_id).executable:
@@ -2790,7 +2916,9 @@ class AppCore:
             from ezgd.library import tracer
             if tracer.forget(self._memory_path(), self.library.get(entry_id).title, float(before["at"])):
                 log.info("crash memory: Fix my game's result for entry %s taken back", entry_id)
-        return "The game's previous launch setup is back (file repairs are kept)."
+        msg = ("Previous launch settings restored. File repairs, components and registry changes are kept. "
+               "Config backups remain beside the originals.")
+        return msg + (" Skipped changed files: " + ", ".join(skipped) if skipped else "")
 
     FIX_LABELS = {"repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
                   "winetricks": "installing a component", "enable_fix": "switching on a fix",
@@ -2800,10 +2928,31 @@ class AppCore:
 
     async def apply_fix(self, entry_id: int, kind: str, value: str) -> str:
         """Apply a fix from the debugging assistant; the next run of the game then tells whether it helped."""
+        self._check_stop()
         if kind in ("winetricks", "separate_prefix", "reset_prefix", "copy_files", "copy_folder"):
             # these change the prefix (where the saves are): zip the saves first
-            await asyncio.to_thread(self.library.backup_saves, entry_id, "before-fix", True)
+            await asyncio.to_thread(self._protect_saves, entry_id)
+        originals = {}
+        if kind in ("edit", "write_file"):
+            edits = json.loads(value) if kind == "edit" else [json.loads(value)]
+            self.library._inside_game(self.library.get(entry_id), *(item["path"] for item in edits))
+            originals = await asyncio.to_thread(repairs.snapshot, edits)
+        self._check_stop()
+        settings_only = kind in {"enable_fix", "set_executable", "launch_args", "restore_setup", "set_overrides",
+                                 "add_args", "proton"}
+
+        def settings():
+            game = self.library.get(entry_id)
+            return game.compat_config.to_dict(), game.executable, game.launch_args, game.proton_version
+
+        old = settings() if settings_only else None
         msg = await self._apply_fix(entry_id, kind, value)
+        if settings_only and old == settings():
+            return "Already set. No change made."
+        if msg.startswith(("Already set.", "No damaged files", "Restored 0 file", "The prefix already fits")):
+            return msg
+        if originals:
+            repairs.track(self._journal(entry_id), originals)
         if kind not in ("restore_saves", "system", "open_url", "measure"):
             what = self.FIX_LABELS.get(kind, "the fix")
             if kind == "winetricks":
@@ -2907,6 +3056,9 @@ class AppCore:
             if played < 60 and code not in (None, 0, -15, 143):
                 self._explain_soon(entry_id, played, code)        # a failed start: say why right away
             return
+        frozen = entry_id in getattr(self, "_freezes", {})
+        if not frozen and (code in (None, -15, 143) or (code == 0 and played < 120)):
+            return  # wait for a session that tells us more
         try:
             _save_json(self._followup_path(), d)
         except OSError:
@@ -2917,11 +3069,11 @@ class AppCore:
             return
         what = " + ".join(p.get("what") or ["the fix"])
         keys = p.get("keys") or []
-        if played >= 120 or (code in (0, None) and played >= 60):
+        if code == 0 and not frozen:
             self._record_outcome(e.title, True, p.get("what") or [], keys, e)
-            self.emit("notify", ("The fix worked", f"{e.title} ran for {max(1, played // 60)} min after {what}. "
+            self.emit("notify", ("The game ran", f"{e.title} ran for {max(1, played // 60)} min after {what}. "
                                                    "The assistant remembers what helped."))
-        elif played < 60 and code not in (-15, 143):
+        else:
             self._record_outcome(e.title, False, p.get("what") or [], keys, e)
             self.emit("notify", ("Still not working", f"{e.title} stopped again after {played}s (after {what}). "
                                                       "Open Diagnose: it has analysed this run and has the next "
@@ -2982,7 +3134,7 @@ class AppCore:
         except Exception:
             log.exception("keeping the crash record failed")
             rec = None
-        if probation is not None:
+        if probation is not None and self._followups().get(str(entry_id)) == probation:
             await self._judge_trial_fix(entry_id, e, rec, played, probation)
             return
         if rec is not None and (played >= self.LATE_CRASH_SECONDS or kind == "freeze"):
@@ -3083,7 +3235,7 @@ class AppCore:
             return None
         self._set_check(entry_id, status="waiting", detail="checked as soon as no game is running")
         waited = 0
-        while self.library.running_ids() or getattr(self, "_investigating", False):
+        while self.library.running_ids() or getattr(self, "_investigating", False) or getattr(self, "_testing_task", None):
             if waited >= self.NEW_GAME_WAIT:
                 self._set_check(entry_id, status="skipped", detail="a game was running the whole time")
                 return None
@@ -3096,6 +3248,10 @@ class AppCore:
         try:
             self._set_check(entry_id, status="checking", detail="a quick look, out of sight")
             fixed = await self._quick_static_fixes(entry_id)
+            if self._trial_cancel.is_set():
+                self._set_check(entry_id, status="waiting", detail="Paused")
+                self._soon(self._check_later(entry_id))
+                return None
             r = await asyncio.to_thread(self.library.run_trial, entry_id, {"label": "First check", "overrides": {}},
                                         1, self._trial_cancel, hidden=True, seconds=self.QUICK_SECONDS, early=True)
             if self._trial_cancel.is_set():
@@ -3103,7 +3259,7 @@ class AppCore:
                 self._soon(self._check_later(entry_id))
                 return None
             took = int(time.monotonic() - started)
-            if r["outcome"] == "ran" and (not r.get("stuck") or r.get("picture") in (None, "unknown", "moving")):
+            if repairs.passed(r):
                 detail = r["detail"] + (f" (after: {'; '.join(fixed)})" if fixed else "")
                 self._set_check(entry_id, status="fixed" if fixed else "ready", detail=detail, seconds=took,
                                 picture=r.get("picture_file"))
@@ -3144,6 +3300,8 @@ class AppCore:
         done = []
         for f in d["findings"]:
             fx = f.get("fix") or {}
+            if self._trial_cancel.is_set():
+                break
             if f["confidence"] >= 0.85 and fx.get("kind") in self.QUICK_KINDS and len(done) < 2:
                 try:
                     await self.apply_fix(entry_id, fx["kind"], fx["value"])
@@ -3164,6 +3322,8 @@ class AppCore:
             ov = sx.changes(e)
             if sx.confidence < 0.88 or not ov or ov.get("winetricks") or ov.get("registry") or ov.get("edits"):
                 continue
+            if self._trial_cancel.is_set():
+                return None
             await self.apply_trial(entry_id, ov, sx.gen_id)
             return sx.title, sx.why
         return None
