@@ -90,3 +90,56 @@ def test_steam_runner_waits_without_forcing_a_layout(steam_pc, tmp_path, monkeyp
     monkeypatch.setattr(lib, "_steam_made_pad", lambda: False)
     lib._prepare_controller(e, lib.launch_plan(e.id), via_steam=True, shortcut=3555500036)
     assert not s.sent and lib.controller_log.recent(e.id)[-1][1] == "timeout"
+
+
+def test_steam_restart_and_device_return_interrupt_backoff(steam_pc, tmp_path, monkeypatch):
+    import time
+    from ezgd.platform import steam
+
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path)
+    s.valve = {0x1304}
+    s.add_shortcut(3555500037, e.title, entry_id=e.id)
+    s.pads_for = {3555500037}
+    lib.launch(e.id, confirmed=True)
+    try:
+        assert until(lambda: any(row[1] == "present" for row in lib.controller_log.recent(e.id)))
+        lib.recover_controller()
+        s.active = 0
+        monkeypatch.setattr(steam, "is_steam_running", lambda: False)
+        lib._pad_retry = (e.id, 0, 45)
+        lib.recover_controller()
+        lib.recover_controller()
+        assert len(s.sent) == 1 and e.id in lib._pad_offline
+        monkeypatch.setattr(steam, "is_steam_running", lambda: True)
+        lib.recover_controller()
+        assert s.pads() and len(s.sent) == 2
+        lib.recover_controller()
+        s.active = 0
+        s.valve.clear()
+        lib.recover_controller()
+        lib._pad_retry = (e.id, time.monotonic() + 45, 45)
+        s.valve.add(0x1304)
+        lib.recover_controller()
+        assert s.pads() and len(s.sent) == 3
+    finally:
+        ended(core, e.id)
+
+
+def test_late_valve_pad_can_use_same_fallback_as_at_startup(steam_pc, tmp_path):
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path)
+    s.add_shortcut(3555500038, "Other Game", entry_id=999)
+    s.pads_for = {3555500038}
+    lib.launch(e.id, confirmed=True)
+    try:
+        s.valve.add(0x1304)
+        lib.recover_controller()
+        lib._pad_retry = (e.id, 0, 6)
+        lib.recover_controller()
+        assert s.pads()
+        assert "fallback" in [event for _, event, _ in lib.controller_log.recent(e.id)]
+    finally:
+        ended(core, e.id)

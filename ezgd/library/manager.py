@@ -437,6 +437,7 @@ class LibraryManager:
         self._suspended: dict[int, dict] = {}        # frozen games: {"at": monotonic, "pids": [...]}
         self.controller_log = controller_log.Timeline(paths.logs)
         self._last_devices: dict[int, dict] = {}
+        self._pad_offline: set[int] = set()
         self._pad_expected: set[int] = set()   # virtual pad seen, opted in or requested this session
         self._pad_retry: tuple[int, float, int] | None = None  # game, next attempt, delay
         self._layout_later: dict[int, tuple] = {}    # started before Steam ran: (log, plan) for their layout
@@ -1384,10 +1385,14 @@ class LibraryManager:
         e = self.get(entry_id)
         root = self.steam_root()
         if root:
-            mine, _ = steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
-                                              game_dir=e.install_path)
+            mine, others = steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
+                                                   game_dir=e.install_path)
             if mine:
                 return mine[0][0]
+            if others and steam.valve_controllers():
+                # Same fallback as a Valve pad already present at launch.
+                self.controller_log.record(entry_id, "fallback", layout=others[0][0])
+                return others[0][0]
         return None
 
     def recover_controller(self) -> None:
@@ -1409,13 +1414,27 @@ class LibraryManager:
                 event = "present" if state["pads"] else "lost"
             self.controller_log.record(eid, event, **state)
         if state["pads"]:
+            self._pad_offline.discard(eid)
             self._pad_expected.add(eid)
             self._pad_retry = None
             return
         if eid not in self._pad_expected and not state["valve"]:
             self._pad_retry = None
             return
+        item = self._processes.get(eid)
+        if item and str(item[2].env.get("SteamAppId") or "0") != "0":
+            self._pad_retry = None
+            return  # Steam manages the game's native input actions
         now = time.monotonic()
+        if eid in self._pad_offline:
+            if not steam.is_steam_running():
+                return
+            self._pad_offline.discard(eid)
+            self._pad_retry = (eid, now, 6)
+        elif self._pad_retry and self._pad_retry[0] == eid and (
+                set(state["valve"]).difference(previous.get("valve", [])) or
+                len(state["devices"]) > len(previous.get("devices", []))):
+            self._pad_retry = (eid, now, 6)
         if not self._pad_retry or self._pad_retry[0] != eid:
             self.controller_log.record(eid, "waiting", delay=6)
             self._pad_retry = (eid, now + 6, 6)  # let the initial layout probe or a brief switch finish
@@ -1424,13 +1443,18 @@ class LibraryManager:
         if now < due:
             return
         self._pad_retry = (eid, now + delay, min(45, delay * 2))
-        item = self._processes.get(eid)
-        if item and str(item[2].env.get("SteamAppId") or "0") != "0":
-            return  # Steam manages the game's native input actions
-        if not self.is_running(eid) or not steam.is_steam_running():
+        if not self.is_running(eid):
+            return
+        if not steam.is_steam_running():
+            self._pad_offline.add(eid)
+            self._pad_retry = None
+            self.controller_log.record(eid, "offline")
             return
         target = self._controller_target(eid)
-        if target and not steaminput.virtual_pads() and self.input_layout.reconnect(eid, target):
+        if not target:
+            self.controller_log.record(eid, "missing", delay=delay)
+            return
+        if not steaminput.virtual_pads() and self.input_layout.reconnect(eid, target):
             self.controller_log.record(eid, "retry", layout=target, delay=delay)
             log.info("game %s: Steam gamepad missing, requested layout %s again", eid, target)
 
@@ -1441,16 +1465,22 @@ class LibraryManager:
         if self.closing or not self.is_running(entry_id) or entry_id in self._suspended:
             raise LibraryError("Resume the game before reconnecting the controller.")
         if not steam.is_steam_running():
+            self.controller_log.record(entry_id, "offline")
             raise LibraryError("Open Steam and connect your controller first.")
         target = self._controller_target(entry_id)
         if not target:
+            self.controller_log.record(entry_id, "missing")
             raise LibraryError("Add this game to Steam and choose a Gamepad layout for its shortcut first.")
         self.controller_log.record(entry_id, "manual", layout=target)
         if not self.input_layout.reconnect(entry_id, target):
             raise LibraryError("This game does not currently own the controller layout.")
         self._pad_expected.add(entry_id)
+        self._pad_offline.discard(entry_id)
+        self._pad_retry = None
         if self._steam_made_pad():
+            self.controller_log.record(entry_id, "present", layout=target)
             return "Steam has a virtual gamepad. Return to the game to test it."
+        self.controller_log.record(entry_id, "no_pad", layout=target)
         raise LibraryError("Steam has no virtual gamepad yet. Check Steam Input and the Gamepad template in Steam.")
 
     def _input_layout_ended(self, entry_id: int, how: str = "") -> None:
@@ -1459,6 +1489,7 @@ class LibraryManager:
         try:
             if self._last_devices.pop(entry_id, None) is not None:
                 self.controller_log.record(entry_id, "exit")
+            self._pad_offline.discard(entry_id)
             self._pad_expected.discard(entry_id)
             if self._pad_retry and self._pad_retry[0] == entry_id:
                 self._pad_retry = None
