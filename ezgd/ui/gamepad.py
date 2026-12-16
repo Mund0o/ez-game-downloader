@@ -24,6 +24,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Signal
 
+from ezgd.platform.gamepads import (ABS_HAT0X, ABS_HAT0Y, ABS_RZ, ABS_X, ABS_Y, ABS_Z, BTN_DPAD, BTN_GAMEPAD,
+                                    BTN_JOYSTICK, gamepad_info, gamepad_nodes as gamepad_nodes, is_gamepad as is_gamepad)
+
 log = logging.getLogger(__name__)
 
 EV_SYN, EV_KEY, EV_ABS = 0x00, 0x01, 0x03
@@ -35,9 +38,6 @@ EVIOCGKEY = (2 << 30) | (KEY_BYTES << 16) | (ord("E") << 8) | 0x18      # the bu
 BTN_SOUTH, BTN_EAST, BTN_C, BTN_NORTH, BTN_WEST = 0x130, 0x131, 0x132, 0x133, 0x134
 BTN_TL, BTN_TR, BTN_TL2, BTN_TR2 = 0x136, 0x137, 0x138, 0x139
 BTN_SELECT, BTN_START, BTN_MODE = 0x13A, 0x13B, 0x13C
-BTN_JOYSTICK, BTN_GAMEPAD = 0x120, 0x130
-BTN_DPAD = {0x220: "up", 0x221: "down", 0x222: "left", 0x223: "right"}
-ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y = 0x00, 0x01, 0x02, 0x05, 0x10, 0x11
 ABS_RX, ABS_RY = 0x03, 0x04                         # the right stick
 STICK_DEADZONE = 0.16
 BUTTONS = {BTN_SOUTH: "a", BTN_EAST: "b", BTN_NORTH: "x", BTN_WEST: "x", BTN_C: "x", BTN_TL: "lb", BTN_TR: "rb",
@@ -92,66 +92,8 @@ def steam_hardware(base: Path | None = None) -> bool:
     return bool(steam_products(base))
 
 
-def _sys_id(sys_event_dir: Path) -> tuple[int, int]:
-    try:
-        d = sys_event_dir / "device" / "id"
-        return int((d / "vendor").read_text(), 16), int((d / "product").read_text(), 16)
-    except (OSError, ValueError):
-        return 0, 0
-
-
 def _eviocgabs(code: int) -> int:
     return (2 << 30) | (ABSINFO.size << 16) | (ord("E") << 8) | (0x40 + code)
-
-
-def _bits(text: str) -> int:
-    """A /sys capabilities bitmap ("hex words, most significant first") as one integer."""
-    n = 0
-    for word in text.split():
-        n = (n << (8 * struct.calcsize("l"))) | int(word, 16)
-    return n
-
-
-def is_gamepad(sys_event_dir: Path) -> bool:
-    """A controller has gamepad/joystick buttons *and* a stick or d-pad axis (virtual keyboards that claim every key
-    have no axes, so they are never opened)."""
-    try:
-        caps = sys_event_dir / "device" / "capabilities"
-        keys = _bits((caps / "key").read_text())
-        axes = _bits((caps / "abs").read_text())
-    except (OSError, ValueError):
-        return False
-    buttons = bool(keys >> BTN_GAMEPAD & 1 or keys >> BTN_JOYSTICK & 1)
-    # Some retro USB pads have a digital D-pad and no analog axes. Exclude keyboards
-    # advertising an entire key range (including emulated controller buttons).
-    digital = all(keys >> code & 1 for code in BTN_DPAD) and not (keys >> 30 & 1)
-    return buttons and bool(axes >> ABS_X & 1 or axes >> ABS_HAT0X & 1 or digital)
-
-
-def gamepad_nodes() -> list[tuple[str, str]]:
-    """(/dev/input/eventN, name) of every game controller, found through /sys."""
-    return [(path, name) for path, name, _v, _p, _k in gamepad_info()]
-
-
-def gamepad_info() -> list[tuple[str, str, int, int, int]]:
-    """(/dev/input/eventN, name, vendor, product, key bits) of every game controller."""
-    out = []
-    base = Path("/sys/class/input")
-    if not base.is_dir():
-        return out
-    for d in sorted(base.glob("event*")):
-        if is_gamepad(d):
-            try:
-                name = (d / "device" / "name").read_text().strip()
-            except OSError:
-                name = d.name
-            try:
-                keys = _bits((d / "device" / "capabilities" / "key").read_text())
-            except (OSError, ValueError):
-                keys = 0
-            vendor, product = _sys_id(d)
-            out.append((f"/dev/input/{d.name}", name, vendor, product, keys))
-    return out
 
 
 class _Device:

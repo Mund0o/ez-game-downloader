@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from ezgd.core.fsutil import is_within, safe_dirname
 from ezgd.database.repositories import GameRepository, LibraryRepository
-from ezgd.library import advisor, crashes, errorbox, fixes, fixgen, picture, probes, repack, saves, screenread, steamrun
+from ezgd.library import advisor, controller_log, crashes, errorbox, fixes, fixgen, picture, probes, repack, saves, screenread, steamrun
 from ezgd.library.executables import Candidate, find_executables, rank
 from ezgd.library.models import CompatConfig, LaunchMethod, LibraryEntry, LibraryStatus
 from ezgd.platform import IS_LINUX
@@ -435,6 +435,8 @@ class LibraryManager:
         self.closing = False                        # the app is shutting down: nothing new is started
         self._no_meter: set[int] = set()            # games MangoHud crashed in a test: their tests run without it
         self._suspended: dict[int, dict] = {}        # frozen games: {"at": monotonic, "pids": [...]}
+        self.controller_log = controller_log.Timeline(paths.logs)
+        self._last_devices: dict[int, dict] = {}
         self._pad_expected: set[int] = set()   # virtual pad seen, opted in or requested this session
         self._pad_retry: tuple[int, float, int] | None = None  # game, next attempt, delay
         self._layout_later: dict[int, tuple] = {}    # started before Steam ran: (log, plan) for their layout
@@ -1045,6 +1047,8 @@ class LibraryManager:
         self._processes[e.id] = (proc, time.monotonic(), plan, log_path)
         if diagnostic:
             self._watch_error_box(e.id, proc, log_path, start)
+        if IS_LINUX:
+            self._trace_start(e.id, "direct")
         self._game_input_layout(e, log_path, plan)
         e.executable_trusted = True
         e.last_played_at = time.time()
@@ -1115,9 +1119,11 @@ class LibraryManager:
         if not (IS_LINUX and steaminput.enabled()):
             return
         if not steam.is_steam_running():
+            self.controller_log.record(e.id, "deferred")
             self._layout_later[e.id] = (log_path, plan)       # asked for once Steam runs (see reap)
             return
         if not self.settings.settings.steam_input_layout:
+            self.controller_log.record(e.id, "disabled")
             self.input_layout.watch(e.id)
             return
         windows = bool(e.executable) and launcher.is_windows_binary(Path(e.executable))
@@ -1125,6 +1131,7 @@ class LibraryManager:
         choice = self.controller_layouts(e, dict(plan.env) if plan is not None else {}, windows,
                                          proton.path if proton is not None else None)
         if choice["warn"]:
+            self.controller_log.record(e.id, "blocked")
             self.emit("notify", (f"The Steam Controller cannot reach {e.title}", choice["warn"]))
         if not choice["layouts"]:
             self.input_layout.watch(e.id)
@@ -1133,6 +1140,7 @@ class LibraryManager:
         root = self.steam_root()
         since = steaminput.log_size(root)
         try:
+            self.controller_log.record(e.id, "request", layout=choice["layouts"][0][0], own=choice.get("own"))
             self.input_layout.start(e.id, choice["layouts"][0][0])
         except Exception:
             log.exception("could not switch Steam's controller layout")
@@ -1151,7 +1159,12 @@ class LibraryManager:
                 since = steaminput.log_size(root)
                 if not self.input_layout.retarget(e.id, appid):
                     return                         # (the game ended, or another game's layout is Steam's now)
+                self.controller_log.record(e.id, "request", layout=appid)
             took = steaminput.took(root, since, appid, wait=self.LAYOUT_ACK)
+            if e.id not in self.input_layout.watched:
+                return
+            self.controller_log.record(e.id, "silent" if took is None else "accepted" if took else "rejected",
+                                       layout=appid)
             if took is None:
                 notes.append(f"Steam logged no switch to {label} (no controller of Steam's is on, or Steam Input "
                              "is off for it)")
@@ -1167,8 +1180,10 @@ class LibraryManager:
                 break
             if self._steam_made_pad():
                 notes.append(f"Steam Controller: {label} — Steam made a gamepad for it")
+                self.controller_log.record(e.id, "present", layout=appid)
                 padded = appid
                 break
+            self.controller_log.record(e.id, "no_pad", layout=appid)
             notes.append(f"{label} makes no gamepad")
         else:
             if choice["valve"] and self.input_layout.retarget(e.id, layouts[0][0]):
@@ -1208,6 +1223,7 @@ class LibraryManager:
         if gone < 2:
             self._note_layout(e, log_path, "Steam kept the gamepad after the game signed in to it as Spacewar (480)")
             return
+        self.controller_log.record(e.id, "mapped_off" if off else "lost")
         self._note_layout(e, log_path, "Steam took the gamepad away when the game signed in to it as Spacewar (480)"
                           + (" (\"mapping uses xinput : false\")" if off else "")
                           + " — it keeps one only in OnlineFix games it starts itself")
@@ -1259,6 +1275,7 @@ class LibraryManager:
             return 0
         t = time.monotonic()
         token = self.input_layout.hold(entry_id, app)
+        self.controller_log.record(entry_id, "held", layout=app)
         log.info("quick menu over game %s: Steam keeps its layout (app %s, pads %s) while the menu is open "
                  "(%.0f ms)", entry_id, app, ", ".join(pads), (time.monotonic() - t) * 1000)
         return token
@@ -1275,6 +1292,28 @@ class LibraryManager:
             log.info("quick menu closed: Steam follows the focus again (game %s %s)", held[0],
                      "goes on" if running else "ended")
         return done
+
+    def _trace_start(self, eid: int, event: str) -> None:
+        state = controller_log.devices()
+        self._last_devices[eid] = state
+        settings = self.settings.settings
+        self.controller_log.record(eid, event, **state, enabled=settings.steam_input_layout and steaminput.enabled(),
+                                   overlay=settings.own_overlay, through_steam=settings.launch_through_steam)
+
+    def controller_status(self, entry_id: int) -> dict:
+        e = self.get(entry_id)
+        root = self.steam_root()
+        mine, others = steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
+                                              game_dir=e.install_path) if root else ([], [])
+        settings = self.settings.settings
+        target = self.input_layout.games.get(entry_id)
+        retry = self._pad_retry
+        return dict(controller_log.devices(), steam=steam.is_steam_running(), running=self.is_running(entry_id),
+                    enabled=settings.steam_input_layout and steaminput.enabled(), overlay=settings.own_overlay,
+                    through_steam=settings.launch_through_steam, layout=target, own=len(mine),
+                    fallback=len(others), opt_in=steaminput.opted_in(root, mine[0][0]) if mine else None,
+                    delay=max(0, round(retry[1] - time.monotonic())) if retry and retry[0] == entry_id else None,
+                    events=self.controller_log.recent(entry_id))
 
     def _controller_target(self, entry_id: int) -> int | None:
         # Prefer a working layout found by the launch probe. A late connection can arrive after
@@ -1304,15 +1343,24 @@ class LibraryManager:
             self._pad_retry = None
             return
         eid = next(iter(active))
-        if steaminput.virtual_pads():
+        state = controller_log.devices()
+        previous = self._last_devices.get(eid, {})
+        if state != previous:
+            self._last_devices[eid] = state
+            event = "changed"
+            if bool(state["pads"]) != bool(previous.get("pads")):
+                event = "present" if state["pads"] else "lost"
+            self.controller_log.record(eid, event, **state)
+        if state["pads"]:
             self._pad_expected.add(eid)
             self._pad_retry = None
             return
-        if eid not in self._pad_expected and not steam.valve_controllers():
+        if eid not in self._pad_expected and not state["valve"]:
             self._pad_retry = None
             return
         now = time.monotonic()
         if not self._pad_retry or self._pad_retry[0] != eid:
+            self.controller_log.record(eid, "waiting", delay=6)
             self._pad_retry = (eid, now + 6, 6)  # let the initial layout probe or a brief switch finish
             return
         _, due, delay = self._pad_retry
@@ -1326,6 +1374,7 @@ class LibraryManager:
             return
         target = self._controller_target(eid)
         if target and not steaminput.virtual_pads() and self.input_layout.reconnect(eid, target):
+            self.controller_log.record(eid, "retry", layout=target, delay=delay)
             log.info("game %s: Steam gamepad missing, requested layout %s again", eid, target)
 
     def reconnect_controller(self, entry_id: int) -> str:
@@ -1339,6 +1388,7 @@ class LibraryManager:
         target = self._controller_target(entry_id)
         if not target:
             raise LibraryError("Add this game to Steam and choose a Gamepad layout for its shortcut first.")
+        self.controller_log.record(entry_id, "manual", layout=target)
         if not self.input_layout.reconnect(entry_id, target):
             raise LibraryError("This game does not currently own the controller layout.")
         self._pad_expected.add(entry_id)
@@ -1350,6 +1400,8 @@ class LibraryManager:
         """A game ended: a forced layout goes back to Steam with the last one — via the desktop layout when no game
         of the app is left (Steam keeps a forced layout until an X11 focus change otherwise)."""
         try:
+            if self._last_devices.pop(entry_id, None) is not None:
+                self.controller_log.record(entry_id, "exit")
             self._pad_expected.discard(entry_id)
             if self._pad_retry and self._pad_retry[0] == entry_id:
                 self._pad_retry = None
@@ -1432,6 +1484,7 @@ class LibraryManager:
                 mine, _others = steam.layout_shortcuts(self.steam_root(), entry_id=e.id, title=e.title)
                 shortcut = mine[0][0] if mine else 0
             mask = steaminput.opted_in(self.steam_root(), shortcut) if shortcut else None
+            self.controller_log.record(entry_id, "check", shortcut=shortcut, opt_in=mask)
             if (mask or 0) & steaminput.OTHERS:
                 self._pad_expected.add(entry_id)
             if not signs_in:
@@ -1442,6 +1495,7 @@ class LibraryManager:
                 log.info("game %s (OnlineFix, started by Steam): keeping its shortcut's controller layout (%s), not "
                          "Spacewar's (%s)", entry_id, shortcut, "a Valve controller" if valve else
                          f"Steam Input on for other controllers in it: {mask:x}")
+                self.controller_log.record(entry_id, "request", layout=shortcut)
                 self.input_layout.start(entry_id, shortcut)
                 return
             log.info("game %s (OnlineFix, started by Steam): Steam's choice left alone (%s)", entry_id,
@@ -1455,6 +1509,8 @@ class LibraryManager:
         for eid, info in now.items():
             if eid not in self._steam_seen:
                 self._steam_seen[eid] = info
+                if IS_LINUX:
+                    self._trace_start(eid, "steam")
                 self._steam_input_layout(eid, info)
                 self.emit("game_state", {"id": eid, "running": True, "steam": True})
         ended = [eid for eid in self._steam_seen if eid not in now]
