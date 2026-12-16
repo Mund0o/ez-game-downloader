@@ -163,3 +163,25 @@ def test_repeated_error_saved_once(tmp_path, restore_hooks):
             sys.excepthook(*sys.exc_info())
     assert len(crashreport.latest_reports(tmp_path / "logs")) == 1
     assert [r.repeat for r in got].count(False) == 1 and len(got) == 50
+
+
+def test_reraised_signal_does_not_blame_libc(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("EZGD_SYSLOG", "1")
+    stack = "Stack trace of thread 32:\n#0 0x01 n/a (/usr/lib/libc.so.6 + 0x1)\n#1 0x02 raise (libc.so.6 + 0x2)"
+    dump = {"COREDUMP_PID": "32", "MESSAGE": stack}
+    monkeypatch.setattr(crashreport, "_journal", lambda args: [] if "-k" in args else [dump])
+    trace, lib = crashreport.native_trace(32, 100, 102)
+    assert not lib and "raise" in trace and "unconfirmed" in trace
+    kernel = {"MESSAGE": "ezgd[32]: segfault at 0 in libExample.so[1]"}
+    monkeypatch.setattr(crashreport, "_journal", lambda args: [kernel] if "-k" in args else [dump])
+    assert crashreport.native_trace(32, 100, 102)[1] == "libExample.so"
+
+
+@pytest.mark.parametrize("marker", ["[]", '{"started":"broken"}', '{"started":'])
+def test_bad_marker_still_recovers_the_fault(tmp_path, marker):
+    (tmp_path / "session.json").write_text(marker)
+    fault = tmp_path / "fault"
+    fault.write_text("Fatal Python error: Segmentation fault\n")
+    report = crashreport._previous_session(tmp_path, fault, tmp_path / "log", tmp_path / "reports")
+    assert report.code.startswith("EZGD-SEGV") and report.path.is_file()

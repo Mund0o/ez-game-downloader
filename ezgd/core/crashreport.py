@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -138,11 +139,23 @@ def _compose(code: str, summary: str, trace: str, log_file: Path | None, extra: 
     return text if len(text) < 60_000 else text[:30_000] + "\n…\n" + text[-25_000:]
 
 
+def _write_text(path: Path, text: str) -> None:
+    # A failed write should not truncate an existing report or startup marker.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, encoding="utf-8", mode="w") as f:
+        tmp = Path(f.name)
+        try:
+            f.write(text)
+            f.close()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 def _save(report: CrashReport, folder: Path) -> CrashReport:
     try:
         folder.mkdir(parents=True, exist_ok=True)
         p = folder / f"crash-{time.strftime('%Y%m%d-%H%M%S')}-{report.code}.txt"
-        p.write_text(report.text, encoding="utf-8")
+        _write_text(p, report.text)
         report.path = p
         for old in sorted(folder.glob("crash-*.txt"))[:-KEEP_REPORTS]:
             old.unlink(missing_ok=True)
@@ -243,7 +256,9 @@ def _journal(args: list[str]) -> list[dict]:
         return []
     from ezgd.platform.hostenv import host_env
     try:
-        r = subprocess.run([exe, "--no-pager", "-o", "json", *args], capture_output=True, text=True, timeout=6,
+        fields = "MESSAGE,COREDUMP_PID,COREDUMP_TIMESTAMP,COREDUMP_THREAD_NAME,COREDUMP_SIGNAL_NAME"
+        r = subprocess.run([exe, "--no-pager", "-o", "json", "--output-fields=" + fields, *args],
+                           capture_output=True, text=True, timeout=4,
                            env={**host_env(), "SYSTEMD_COLORS": "0"})
     except (OSError, subprocess.SubprocessError):
         return []
@@ -276,7 +291,7 @@ def native_trace(pid: int, since: float, crashed_at: float) -> tuple[str, str]:
     reused after a restart is never someone else's crash."""
     if not pid or not sys.platform.startswith("linux") or os.environ.get("EZGD_SYSLOG", "1") == "0":
         return "", ""
-    window = [f"--since=@{since - 5:.0f}", f"--until=@{crashed_at + 600:.0f}"]
+    window = [f"--since=@{max(since - 5, crashed_at - 180):.0f}", f"--until=@{crashed_at + 600:.0f}"]
 
     def ours(e: dict) -> bool:
         at = _field(e, "COREDUMP_TIMESTAMP")
@@ -309,6 +324,11 @@ def native_trace(pid: int, since: float, crashed_at: float) -> tuple[str, str]:
             if len(lines) >= 45:
                 lines.append("…")
                 break
+        # faulthandler re-raises fatal signals. A truncated stack ending in raise()
+        # describes the signal handler, not the instruction that caused the fault.
+        if Path(lib).name.startswith(("libc.so", "libpthread.so")):
+            lib = ""
+            lines.append("Signal handling frames first. The original fault location is unconfirmed.")
         if len(lines) == 1 and msg_lines:
             for extra_ln in msg_lines[:4]:
                 if extra_ln:
@@ -331,12 +351,14 @@ def _previous_session(state_dir: Path, fault_file: Path, log_file: Path, folder:
         info = json.loads(marker.read_text())
     except (OSError, ValueError):
         info = {}
+    if not isinstance(info, dict):
+        info = {}
     try:
         fault = fault_file.read_text("utf-8", "replace") if fault_file.exists() else ""
     except OSError:
         fault = ""
     ran = ""
-    if info.get("started"):
+    if isinstance(info.get("started"), (int, float)) and 0 < info["started"] < 10**10:
         ran = f"Session: started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(info['started']))}" + (
             f", app {info['version']}" if info.get("version") else "")
     # the previous session's log is the rotated one if this start already rotated it; the tail is enough
@@ -386,7 +408,7 @@ def install(log_dir: Path, state_dir: Path | None = None) -> CrashReport | None:
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
         from ezgd import __version__
-        (state_dir / "session.json").write_text(json.dumps({"pid": os.getpid(), "started": time.time(),
+        _write_text(state_dir / "session.json", json.dumps({"pid": os.getpid(), "started": time.time(),
                                                             "version": __version__}))
     except OSError:
         log.exception("could not write the session marker")
@@ -404,7 +426,10 @@ def mark_clean_exit() -> None:
     """The session ended normally: no crash report on the next start."""
     state_dir: Path | None = _STATE.get("state_dir")
     if state_dir is not None:
-        (state_dir / "session.json").unlink(missing_ok=True)
+        try:
+            (state_dir / "session.json").unlink(missing_ok=True)
+        except OSError:
+            log.warning("Could not remove the session marker", exc_info=True)
     try:
         faulthandler.disable()
         fh = _STATE.pop("fault_fh", None)
