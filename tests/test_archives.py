@@ -305,3 +305,13 @@ def test_encrypted_zip_is_extracted_by_7zip_fast_and_checks_the_password(tmp_pat
     assert (tmp_path / "out" / "Game" / "data.pak").read_bytes() == b"x" * 500_000
     assert res.files == 2 and seen and seen[-1] == 1.0
     assert not [p for p in (tmp_path / "out").iterdir() if p.name.startswith(ar.STAGING_PREFIX)]
+
+
+def test_late_directory_conflict_leaves_previous_version_intact(tmp_path):
+    dest = tmp_path / "game"
+    (dest / "bin" / "conflict").mkdir(parents=True)
+    (dest / "version").write_bytes(b"old")
+    archive = make_zip(tmp_path / "update.zip", {"version": b"new", "bin/conflict": b"file"})
+    with pytest.raises(ar.ArchiveError):
+        ar.extract(archive, dest)
+    assert (dest / "version").read_bytes() == b"old"

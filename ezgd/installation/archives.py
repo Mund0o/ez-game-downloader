@@ -781,6 +781,18 @@ def _verify_tree(staging: Path) -> None:
 
 
 def _move_into(staging: Path, dest: Path, overwrite: bool, only: set[str] | None = None) -> tuple[int, int]:
+    # A late conflict must not leave the earlier files of a patch installed.
+    for dirpath, _dirs, filenames in os.walk(staging):
+        rel = Path(dirpath).relative_to(staging)
+        folder = dest / rel
+        if folder.exists() and not folder.is_dir():
+            raise ArchiveError(f"cannot overwrite file {folder} with a folder")
+        for fn in filenames:
+            if only is not None and _norm((rel / fn).as_posix()) not in only:
+                continue
+            dst = folder / fn
+            if dst.is_dir() or (not overwrite and dst.exists()):
+                raise ArchiveError(f"{dst} already exists")
     files = total = 0
     for dirpath, _dirs, filenames in os.walk(staging):
         rel = Path(dirpath).relative_to(staging)

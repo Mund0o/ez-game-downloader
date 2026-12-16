@@ -1176,6 +1176,8 @@ class AppCore:
         log.info("uninstall requested for %s (%s)", e.title, ", ".join(keys) or "entry only")
         if self.library.is_running(e.id):
             raise SourceError("Stop the game before uninstalling it.")
+        if e.status is LibraryStatus.EXTRACTING or (e.setup or {}).get("state") == "installing":
+            raise SourceError("Wait for the installation to finish before uninstalling.")
         items = {i["key"]: i for i in await asyncio.to_thread(self._uninstall_items, entry_id)}
         from ezgd.library import saves as _saves
         if backup_saves and "prefix" in keys and "prefix" in items and \

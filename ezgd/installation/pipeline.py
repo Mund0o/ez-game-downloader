@@ -108,7 +108,10 @@ class PostProcessor:
                       key=lambda r: r["id"])
         for r in rows:
             if not updates.is_fix_archive(Path(r["archive_path"]).name):
-                return Path(r["dest_dir"])
+                dest = Path(r["dest_dir"])
+                # Extraction history can refer to another disk after Locate folder.
+                if not entry.install_path or is_within(entry.install_path, dest):
+                    return dest
         return Path(entry.install_path) if entry.install_path else None
 
     def entry_for_download(self, task: DownloadTask, content: Path | None) -> LibraryEntry:
@@ -371,19 +374,18 @@ class PostProcessor:
                 self.extractions.update(ext_id, progress=frac)
 
         rar_tool = self.settings.settings.unrar_tool or None
-        if (entry.release or {}).get("updating") and self.before_update is not None:
-            try:                               # an update overwrites the game: its saves are zipped first
-                await asyncio.to_thread(self.before_update, entry.id, "before-update", True)
-            except Exception:
-                log.exception("save backup before updating %s failed", entry.title)
-        if self._FIX.search(archive.name) and dest.is_dir() and any(dest.iterdir()):
-            # a fix goes over the game (also from the browser / an import): keep what it replaces
-            from ezgd.installation.integrity import backup_overwritten
-            try:
-                await asyncio.to_thread(backup_overwritten, archive, dest, password, rar_tool)
-            except Exception:
-                log.exception("could not back up the files %s replaces", archive.name)
         try:
+            if (entry.release or {}).get("updating") and self.before_update is not None:
+                try:
+                    await asyncio.to_thread(self.before_update, entry.id, "before-update", False)
+                except Exception as exc:
+                    raise ar.ArchiveError(f"Update stopped before overwriting files. Save backup failed: {exc}") from exc
+            if self._FIX.search(archive.name) and dest.is_dir() and any(dest.iterdir()):
+                from ezgd.installation.integrity import backup_overwritten
+                try:
+                    await asyncio.to_thread(backup_overwritten, archive, dest, password, rar_tool)
+                except Exception as exc:
+                    raise ar.ArchiveError(f"Patch stopped. Could not back up existing files: {exc}") from exc
             result = await asyncio.to_thread(ar.extract, archive, dest, password=password, progress=progress,
                                              cancel=cancel, rar_tool=rar_tool)
         except Exception as exc:          # (anything: an error escaping here left the game "Extracting" for good)

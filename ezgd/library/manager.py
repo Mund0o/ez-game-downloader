@@ -2618,7 +2618,7 @@ class LibraryManager:
             e = self.get(entry_id)
             pfx = self.prefix_dir(entry_id)
             if not saves.users_dir(pfx).is_dir():
-                if quiet:
+                if quiet or reason == "before-update":
                     return None
                 raise LibraryError("This game has no saves to back up yet: it has its own Proton prefix only after "
                                    "it was started once (Linux).")

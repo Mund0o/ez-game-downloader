@@ -251,3 +251,32 @@ async def test_deleting_a_downloads_files_never_deletes_a_game_installed_in_it(c
     core.library.remove(e.id)
     await core.download_command("remove", 7, True)                      # no game in it any more
     assert removed == [(7, False), (7, True)]
+
+
+async def test_uninstall_during_install_keeps_everything(core, tmp_path):
+    from ezgd.library.models import LibraryStatus
+    from ezgd.core.app_core import SourceError
+    e, games, parts = _game_on_disk(core, tmp_path)
+    e.status = LibraryStatus.EXTRACTING
+    core.library.repo.update(e)
+    with pytest.raises(SourceError, match="installation"):
+        await core.uninstall_game(e.id, ["downloads", "files"])
+    assert games.is_dir() and all(p.exists() for p in parts) and core.library.get(e.id)
+
+
+async def test_update_backup_failure_preserves_existing_files(core, tmp_path, monkeypatch):
+    import zipfile
+    e, games, _ = _game_on_disk(core, tmp_path)
+    archive = tmp_path / "Game.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("bin/game.exe", b"new")
+    e.release = {"updating": True}
+    old = (games / "bin/game.exe").read_bytes()
+
+    def disk_full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("ezgd.library.saves.backup", disk_full)
+    assert not await core.post.extract(e, archive, games, delete_archive=True)
+    assert (games / "bin/game.exe").read_bytes() == old and archive.exists()
+    assert core.post.running_count() == 0
