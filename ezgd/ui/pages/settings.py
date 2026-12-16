@@ -449,6 +449,11 @@ class SettingsPage(QWidget):
                     "sealed with a new random key only the app's server can open, and what everyone shares comes "
                     "back signed by the server: the assistant tries those fixes first. A shared fix can only switch "
                     "known settings — never run anything.")
+        from ezgd.library import script_repair
+        if script_repair.SUPER_DEEP_READY:
+            self._check(f, "share_super_deep_outcomes", "Include confirmed Super Deep results",
+                        "When sharing is on, send a success or failure and a hash of the game build, "
+                        "GPU vendor, symptom and tested setup. The server counts one vote per network.")
         self.share_info = label("", "small", wrap=True)
         f.addRow("", self.share_info)
         self.bridge.call(self.bridge.core.crowd_status(), self._crowd_status, owner=self)

@@ -1,4 +1,5 @@
 """Offline examples. The scripts under test are never executed."""
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -144,7 +145,9 @@ def simulate(core, monkeypatch, path, responses):
     calls = []
 
     def trial(eid, cand, n, cancel, **kw):
-        calls.append(path.read_bytes())
+        trial = kw["trial_entry"]
+        assert path.read_bytes() == SOURCE
+        calls.append((Path(trial.executable).parent / path.name).read_bytes())
         with pytest.raises(LibraryError, match="script test"):
             core.library.launch(eid, True)
         with pytest.raises(LibraryError, match="script test"):

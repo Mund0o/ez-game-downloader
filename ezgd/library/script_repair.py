@@ -22,6 +22,7 @@ from ezgd.library import game_files, repair_state
 SUPER_DEEP_READY = False
 
 MAX_SIZE = 512 * 1024
+CONFIGS = {"settings.json", "config.json", "settings.ini", "gameusersettings.ini", "options.cfg"}
 SUFFIXES = {".py", ".js", ".lua", ".gd", ".rpy"}
 ABC = {"Mapping", "MutableMapping", "Sequence", "MutableSequence", "Iterable", "Iterator", "Callable",
        "Container", "Hashable", "MutableSet", "Set", "Sized", "Generator", "Collection", "Reversible"}
@@ -43,7 +44,8 @@ def _target(entry, name):
     if (not root.is_absolute() or root.parent == root or not exe.is_file() or exe.is_symlink()
             or not exe.parent.is_relative_to(root) or not exe.resolve().is_relative_to(root.resolve())
             or name.startswith("/") or any(part.startswith(".") or not part for part in name.split("/"))
-            or not re.fullmatch(r"[\w./ -]{1,220}", name) or Path(name).suffix.lower() not in SUFFIXES):
+            or not re.fullmatch(r"[\w./ -]{1,220}", name) or (Path(name).suffix.lower() not in SUFFIXES
+                and name.lower() not in CONFIGS)):
         raise PatchError("Unsupported script location.")
     path = game_files.local_path(root, str(exe.parent.relative_to(root) / name))
     if not path or not path.is_file() or path == exe:
@@ -73,6 +75,7 @@ class Patch:
     new: str
     before: bytes
     after: bytes
+    trigger: str = ""
 
     @property
     def token(self):
@@ -84,7 +87,7 @@ class Patch:
 
     @property
     def preview(self):
-        return f"{self.location} · {self.old} → {self.new}"
+        return (f"{self.trigger} → " if self.trigger else "") + f"{self.location} · {self.old} → {self.new}"
 
 
 def _asset(root, line, error):
@@ -150,6 +153,10 @@ def _python(tree, line, number, error):
                 yield "python-type", pos, arg.id, replacement
         if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
             attr, obj = node.func.attr, node.func.value.id
+            if (obj == "time" and attr == "clock" and not node.args and not node.keywords
+                    and "AttributeError: module 'time' has no attribute 'clock'" in error
+                    and line.startswith("time.clock()", start)):
+                yield "python-clock", start, "time.clock", "time.perf_counter"
             if (attr in ("iteritems", "iterkeys", "itervalues") and not node.args and not node.keywords
                     and f"AttributeError: 'dict' object has no attribute '{attr}'" in error):
                 old = f"{obj}.{attr}()"
@@ -159,6 +166,9 @@ def _python(tree, line, number, error):
 
 # These substitutions preserve the argument list and do not introduce imports.
 CALLS = (
+    (".lua", "lua-mod", "math.mod", "math.fmod", r"attempt to call (?:a nil value \(field 'mod'\)|field 'mod' \(a nil value\))"),
+    (".js", "js-parse-int", "Number.parseInt", "parseInt", r"TypeError: Number\.parseInt is not a function"),
+    (".gd", "godot-snap", "stepify", "snapped", r"Function ['\"]stepify\(\)['\"] not found"),
     (".js", "js-own", "Object.hasOwn", "Object.prototype.hasOwnProperty.call",
      r"TypeError: Object\.hasOwn is not a function"),
     (".lua", "lua-unpack", "unpack", "table.unpack",
@@ -219,9 +229,57 @@ def _edits(path, root, text, line, number, error):
     yield change
 
 
+def _imported_asset(entry, name, number, error, text):
+    """Follow one unambiguous Python import to a literal in a sibling constants file."""
+    tree = ast.parse(text)
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.lineno == number
+             and n.end_lineno == number and isinstance(n.func, ast.Name)
+             and n.func.id in {"load", "loadImage", "loadTexture", "Image", "open"}
+             and not n.keywords and len(n.args) == 1 and isinstance(n.args[0], ast.Name)]
+    if len(calls) != 1:
+        return
+    key = calls[0].args[0].id
+    if not key.isupper() or sum(isinstance(n, ast.Name) and n.id == key for n in ast.walk(tree)) != 1:
+        return
+    imports = [i for i in tree.body if isinstance(i, ast.ImportFrom) and i.module and not i.level
+               and i.module.isidentifier() and any(a.name == key and not a.asname for a in i.names)]
+    if len(imports) != 1 or imports[0].lineno >= number:
+        return
+    target = str(Path(name).with_name(imports[0].module + ".py"))
+    if name == target:
+        return
+    before = _read(_target(entry, target))
+    encoding = "utf-8-sig" if before.startswith(b"\xef\xbb\xbf") else "utf-8"
+    source = before.decode(encoding)
+    constants = ast.parse(source)
+    if not all(isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+               and isinstance(n.value, ast.Constant) for n in constants.body):
+        return
+    values = [n.value for n in constants.body if n.targets[0].id == key]
+    if len(values) != 1 or not isinstance(values[0].value, str):
+        return
+    literal = values[0]
+    raw = literal.value
+    if (not re.fullmatch(r"[a-zA-Z0-9_ ./-]{1,180}", raw)
+            or raw not in game_files.MISSING.findall(error)
+            or ast.get_source_segment(source, literal) not in (repr(raw), '"' + raw + '"')):
+        return
+    change = _asset(Path(entry.executable).parent, f'load("{raw}")', error)
+    if change:
+        lines = source.encode().split(b"\n")
+        row = lines[literal.lineno - 1]
+        lines[literal.lineno - 1] = row[:literal.col_offset+1] + change[3].encode() + row[literal.end_col_offset-1:]
+        result = b"\n".join(lines).decode()
+        ast.parse(result)
+        return Patch(target, literal.lineno, "imported-asset", raw, change[3], before, result.encode(encoding),
+                     f"{name}:{number}")
+
+
 def propose(entry, name, number, error):
     try:
         path = _target(entry, name)
+        if path.suffix.lower() not in SUFFIXES:
+            return
         before = _read(path)
         text = before.decode("utf-8-sig")
         lines = text.split("\n")
@@ -231,6 +289,8 @@ def propose(entry, name, number, error):
         if not line.strip() or line.lstrip().startswith(("#", "//", "--", "/*")):
             return
         choices = list(_edits(path, Path(entry.executable).parent, text, line, number, error))
+        if not choices and path.suffix.lower() == ".py" and game_files.FILE_ERROR.search(error):
+            return _imported_asset(entry, name, number, error, text)
         if len(choices) != 1:
             return
         rule, start, old, new = choices[0]
@@ -293,7 +353,7 @@ def findings(ctx):
 
 
 def recurs(entry, patches, evidence):
-    locations = {patch.location for patch in patches}
+    locations = {loc for patch in patches for loc in (patch.location, patch.trigger) if loc}
     for key in ("text", "extra"):
         text = (evidence.get(key) or "")[-96000:]
         for frame in _frames(entry, text):
@@ -398,7 +458,7 @@ class Transaction:
 def restore(path, entry):
     record = repair_state.read(path)
     if (record.get("build") != repair_state.build(entry) or not isinstance(record.get("files"), dict)
-            or not 1 <= len(record["files"]) <= 3
+            or not 1 <= len(record["files"]) <= 10
             or record.get("root") != str(Path(entry.executable or "").parent.resolve())):
         raise PatchError("This backup belongs to another installation or build. No scripts changed.")
     restore_files = []

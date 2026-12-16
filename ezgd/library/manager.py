@@ -846,9 +846,9 @@ class LibraryManager:
             plan.env = {**plan.env, **env}
             plan.description += " · Steam overlay (Shift+Tab)" if full else " · Steam overlay (friends list only)"
 
-    def launch_plan(self, entry_id: int, overrides: dict | None = None) -> launcher.LaunchPlan:
+    def launch_plan(self, entry_id: int, overrides: dict | None = None, *, trial_entry=None) -> launcher.LaunchPlan:
         """Build the command for an entry; ``overrides`` previews unsaved Properties changes."""
-        e = self.get(entry_id)
+        e = trial_entry or self.get(entry_id)
         o = overrides or {}
         exe = o.get("executable", e.executable)
         if not exe:
@@ -2522,23 +2522,24 @@ class LibraryManager:
 
     def run_trial(self, entry_id: int, cand: dict, n: int, cancel: threading.Event | None = None, *,
                   seconds: int | None = None, deep: bool = False, hidden: bool | None = None,
-                  early: bool = False) -> dict:
+                  early: bool = False, trial_entry=None) -> dict:
         """Launch the game once with ``cand`` in a test prefix; report whether it crashed, exited or kept running.
         ``seconds``: how long it may run (a slow first start gets more); ``deep``: record registry lookups too;
         ``hidden``: off-screen and muted, its pictures judged (default: the setting, where the desktop allows it);
         ``early``: sample more often during short checks. Every trial stops at a detected menu."""
-        r = self._run_trial_once(entry_id, cand, n, cancel, seconds=seconds, deep=deep, hidden=hidden, early=early)
+        r = self._run_trial_once(entry_id, cand, n, cancel, seconds=seconds, deep=deep, hidden=hidden, early=early,
+                                 trial_entry=trial_entry)
         if r.get("meter_crash") and not (cancel is not None and cancel.is_set()):
             # MangoHud itself crashed in the game: never blame the setup for that — the game is tested again without
             # it, and so are its next tests
             log.info("MangoHud crashed in a test of entry %s: tested again without it", entry_id)
             self._no_meter.add(entry_id)
             r = self._run_trial_once(entry_id, cand, n, cancel, seconds=seconds, deep=deep, hidden=hidden,
-                                     early=early)
+                                     early=early, trial_entry=trial_entry)
         return r
 
     def _run_trial_once(self, entry_id: int, cand: dict, n: int, cancel: threading.Event | None, *,
-                        seconds: int | None, deep: bool, hidden: bool | None, early: bool) -> dict:
+                        seconds: int | None, deep: bool, hidden: bool | None, early: bool, trial_entry=None) -> dict:
         if self.is_running(entry_id):
             raise LibraryError("Stop the game first.")
         try:
@@ -2578,9 +2579,15 @@ class LibraryManager:
                 self.import_reg(entry_id, prefix, regs, cand["overrides"].get("proton_version"))
             if deep:
                 self._trace_calls_in(entry_id, prefix, cand["overrides"].get("proton_version"))
-            plan = self.launch_plan(entry_id, {**cand["overrides"], "prefix_dir": str(prefix)})
+            opts = {"trial_entry": trial_entry} if trial_entry else {}
+            plan = self.launch_plan(entry_id, {**cand["overrides"], "prefix_dir": str(prefix)}, **opts)
             plan.env = {**plan.env, **self.GRAPHICS_LOG_ENV,
                         "WINEDEBUG": self.DIAGNOSTIC_WINEDEBUG + (self.DEEP_WINEDEBUG if deep else "")}
+            if trial_entry:
+                from ezgd.library import proton_checks
+                graphics = Path(trial_entry.install_path).parent / f"graphics-{time.time_ns()}"
+                graphics.mkdir(mode=0o700)
+                plan.env.update(proton_checks.logging_env(graphics))
             limit = seconds or self.TRIAL_SECONDS
             if self.trial_watch and not early:         # it quits at random, later than a test: watched that long
                 limit = max(limit, self.trial_watch)   # (a test still ends as soon as the game fails)
@@ -2776,14 +2783,14 @@ class LibraryManager:
             # A previous script traceback must not count as a reproduced failure.
             since = wall_start if self.script_trial == entry_id else time.time() - secs - 5
             try:
-                exe = Path(cand["overrides"].get("executable") or self.get(entry_id).executable or "")
+                exe = Path(cand["overrides"].get("executable") or (trial_entry or self.get(entry_id)).executable or "")
                 name, eng = _dg.engine_logs(exe, prefix, _dg.engine_of(exe))
                 if name and Path(name).stat().st_mtime < since:
                     eng = ""                              # older than this test
             except Exception:
                 eng = ""
             try:                                      # what the game itself logged (any engine), and mod loaders
-                eng += "\n" + run_logs(Path(self.get(entry_id).executable or ""), prefix, since)
+                eng += "\n" + run_logs(exe, prefix, since)
             except Exception:
                 pass
             if shown == "menu":                        # its picture showed a menu: it got into the game
@@ -2807,6 +2814,10 @@ class LibraryManager:
             ev = self.trial_evidence.setdefault(entry_id, {})
             ev[n] = {"text": keep, "exit_code": None if still else code, "seconds": secs, "label": cand["label"],
                      "overrides": cand["overrides"], "extra": eng[-200_000:], "started": wall_start}
+            if trial_entry:
+                from ezgd.library import trial_lab
+                ev[n]["graphics"] = proton_checks.graphics_logs(graphics)
+                ev[n]["timeline"] = trial_lab.timeline(ev[n], trial_lab.dumps(trial_entry, prefix, wall_start))
             for old_n in sorted(ev)[:-8]:              # loader errors are early, crashes late: head + tail kept
                 del ev[old_n]
             result["frames"] = frames

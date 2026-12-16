@@ -1,7 +1,9 @@
 {
   "name": "ezgd-knowledge",
   "private": true,
+  "type": "module",
   "scripts": {
+    "test": "node --test outcomes.test.mjs",
     "dev": "wrangler dev --local",
     "deploy": "wrangler deploy"
   },

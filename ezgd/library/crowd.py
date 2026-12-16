@@ -103,9 +103,11 @@ def verify(body: bytes, sign_key_b64: str) -> dict | None:
     try:
         outer = json.loads(body)
         doc, sig = outer["doc"], base64.b64decode(outer["sig"], validate=True)
+        if not isinstance(doc, str):
+            return None
         Ed25519PublicKey.from_public_bytes(base64.b64decode(sign_key_b64)).verify(sig, doc.encode("utf-8"))
         data = json.loads(doc)
-    except (InvalidSignature, ValueError, KeyError, TypeError):
+    except (InvalidSignature, ValueError, KeyError, TypeError, RecursionError):
         return None
     return data if isinstance(data, dict) and data.get("v") == 1 else None
 
@@ -140,3 +142,47 @@ def save_sent(path: Path, ids: set[str]) -> None:
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
     tmp.write_text(json.dumps(sorted(ids)[-5000:]), "utf-8")
     os.replace(tmp, path)
+
+
+def scope(binary, version, hardware, symptom, candidate):
+    """Opaque matching key for a locally generated option. Never transmit its contents."""
+    from ezgd.platform.machine import gpu_vendor
+    return hashlib.sha256(_canonical(["outcome-v1", binary, version, gpu_vendor(hardware),
+                                      symptom, candidate]).encode()).hexdigest()
+
+
+def votes(rows, sent):
+    """One latest player verdict per scope, including failures, only for the exact tested setup."""
+    latest = {}
+    for row in rows:
+        key = row.get("scope")
+        if (isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) and row.get("confirmed_setup") is True
+                and isinstance(row.get("player"), bool) and not row.get("rolled_back")):
+            latest[key] = row
+    records, ids = [], []
+    for key, row in latest.items():
+        rid = hashlib.sha256(_canonical([key, row["id"], row["player"]]).encode()).hexdigest()[:24]
+        if rid not in sent:
+            records.append({"scope": key, "passed": row["player"]})
+            ids.append(rid)
+    return records, ids
+
+
+def signed_rates(path, key):
+    try:
+        with path.open("rb") as stream:
+            doc = verify(stream.read(MAX_KNOWLEDGE + 1), key)
+    except OSError:
+        return {}
+    rates = (doc or {}).get("rates")
+    if not isinstance(rates, list):
+        return {}
+    result = {}
+    for row in rates[:3000]:
+        if not isinstance(row, dict):
+            continue
+        token, passed, total = (row.get(k) for k in ("scope", "passed", "total"))
+        if (isinstance(token, str) and re.fullmatch("[a-f0-9]{64}", token)
+                and type(passed) is type(total) is int and 0 <= passed <= total and 5 <= total <= 10**9):
+            result[token] = (passed, total)
+    return result

@@ -97,7 +97,7 @@ def history_text(rows: list[dict]) -> str:
     return "\n\n".join(lines)
 
 
-CAUSES = {"none-connected", "disconnected", "lost-handle", "unavailable", "none-seen", "doubled",
+CAUSES = {"memory-growth", "fps-drop", "recurring-crash", "none-connected", "disconnected", "lost-handle", "unavailable", "none-seen", "doubled",
           "doubled-steam", "ok", "steam-off", "firewall", "tls", "listening-only", "no-network",
           "not-seen", "silent", "no-stream", "muted-output", "muted-stream", "other-output", "save-load",
           "save-load-suspected", "join-failed", "controller-interruption", "freeze", "crash", "unknown"}

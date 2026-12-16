@@ -24,6 +24,8 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS item (hash TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS confirm (sig_hash TEXT NOT NULL, fix_hash TEXT NOT NULL, who TEXT NOT NULL,
   vendor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (sig_hash, fix_hash, who));
+CREATE TABLE IF NOT EXISTS outcome (scope TEXT NOT NULL, who TEXT NOT NULL, passed INTEGER NOT NULL,
+  at INTEGER NOT NULL, PRIMARY KEY (scope, who));
 CREATE TABLE IF NOT EXISTS rate (k TEXT PRIMARY KEY, n INTEGER NOT NULL, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS published (k TEXT PRIMARY KEY, doc TEXT NOT NULL, sig TEXT NOT NULL, at INTEGER NOT NULL);`;
 
@@ -189,6 +191,14 @@ async function report(req, env) {
   let kept = 0;
   const stmts = [];
   for (const r of payload.records) {
+    if (obj(r) && typeof r.scope === "string" && /^[a-f0-9]{64}$/.test(r.scope)
+        && typeof r.passed === "boolean" && Object.keys(r).length === 2) {
+      stmts.push(env.DB.prepare("INSERT INTO outcome (scope, who, passed, at) VALUES (?, ?, ?, ?) " +
+                                "ON CONFLICT(scope, who) DO UPDATE SET passed = excluded.passed, at = excluded.at")
+        .bind(r.scope, who, Number(r.passed), now()));
+      kept++;
+      continue;
+    }
     const sig = checkSig(r && r.sig), fix = checkFix(r && r.fix);
     if (!sig || !fix) continue;
     const sigBody = canonical(sig), fixBody = canonical(fix);
@@ -224,7 +234,10 @@ async function knowledge(env) {
       entries.push({ sig: JSON.parse(r.sig), fix: JSON.parse(r.fix), n: r.n, last: r.last, vendors });
       if (entries.length >= MAX_ENTRIES) break;
     }
-    const doc = JSON.stringify({ v: 1, generated: now(), entries });
+    const { results: rates } = await env.DB.prepare(
+      "SELECT scope, SUM(passed) AS passed, COUNT(*) AS total FROM outcome " +
+      "GROUP BY scope HAVING COUNT(*) >= 5 ORDER BY total DESC, MAX(at) DESC LIMIT ?").bind(MAX_ENTRIES).all();
+    const doc = JSON.stringify({ v: 1, generated: now(), entries, rates });
     const key = await crypto.subtle.importKey("jwk", JSON.parse(env.KEY_ED25519), { name: "Ed25519" }, false, ["sign"]);
     const sig = b64e(await crypto.subtle.sign({ name: "Ed25519" }, key, new TextEncoder().encode(doc)));
     await env.DB.prepare("INSERT INTO published (k, doc, sig, at) VALUES ('latest', ?, ?, ?) " +

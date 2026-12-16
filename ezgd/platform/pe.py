@@ -25,6 +25,9 @@ class PEInfo:
     subsystem_version: tuple[int, int] = (0, 0)     # the oldest Windows it was built for (5.1 = XP, 6.1 = 7 …)
     timestamp: int = 0                              # link time (often real; 0 or random when stripped)
 
+    functions: dict[str, set[str]] = field(default_factory=dict)
+    exports: set[str] | None = None     # unknown when the table is incomplete
+
     @property
     def is32(self) -> bool:
         return self.machine == MACHINE_I386
@@ -88,16 +91,16 @@ class _File:
             return None
 
 
-def read_pe(path: Path) -> PEInfo | None:
+def read_pe(path: Path, *, symbols=False) -> PEInfo | None:
     """PE details, or None if the file is not a (readable) PE image."""
     try:
         with open(path, "rb") as fh:
-            return _parse(_File(fh))
+            return _parse(_File(fh), symbols)
     except (OSError, struct.error):
         return None
 
 
-def _parse(f: _File) -> PEInfo | None:
+def _parse(f: _File, symbols=False) -> PEInfo | None:
     head = f.read(0, 0x40)
     if len(head) < 0x40 or head[:2] != b"MZ":
         return None
@@ -138,6 +141,38 @@ def _parse(f: _File) -> PEInfo | None:
             break
         sections.append((va, vsize, raw, rsize))
     info = PEInfo(machine, subsystem_version=(int(subsys[0]), int(subsys[1])), timestamp=int(stamp))
+    budget = 8192
+
+    def thunks(name, rva):
+        nonlocal budget
+        offset = _rva_to_off(sections, rva)
+        width = 4 if magic == 0x10B else 8
+        while offset is not None and budget:
+            budget -= 1
+            value = int.from_bytes(f.read(offset, width), "little")
+            if not value:
+                break
+            offset += width
+            if value >> (width * 8 - 1):  # ordinal import
+                continue
+            symbol = f.cstr(_rva_to_off(sections, value + 2))
+            if symbol:
+                info.functions.setdefault(name.lower(), set()).add(symbol)
+
+    if symbols:
+        export = _rva_to_off(sections, directory(0)[0])
+        if export is not None:
+            count = f.unpack("<I", export + 24)[0]
+            names = _rva_to_off(sections, f.unpack("<I", export + 32)[0])
+            if names is not None and 0 < count <= 16384:
+                found = set()
+                for i in range(count):
+                    symbol = f.cstr(_rva_to_off(sections, f.unpack("<I", names + 4 * i)[0]))
+                    if not symbol:
+                        break
+                    found.add(symbol)
+                else:
+                    info.exports = found
     imp_rva, _ = directory(1)
     off = _rva_to_off(sections, imp_rva) if imp_rva else None
     seen = 0
@@ -148,6 +183,8 @@ def _parse(f: _File) -> PEInfo | None:
         name = f.cstr(_rva_to_off(sections, struct.unpack_from("<I", desc, 12)[0]))
         if name:
             info.imports.append(name.lower())
+            if symbols:
+                thunks(name, struct.unpack_from("<I", desc)[0] or struct.unpack_from("<I", desc, 16)[0])
         off += 20
         seen += 1
     dly_rva, _ = directory(13)
@@ -163,6 +200,8 @@ def _parse(f: _File) -> PEInfo | None:
         name = f.cstr(_rva_to_off(sections, name_rva))
         if name:
             info.delay_imports.append(name.lower())
+            if symbols and attrs & 1:
+                thunks(name, struct.unpack_from("<I", desc, 16)[0])
         off += 32
         seen += 1
     clr_rva, clr_size = directory(14)

@@ -1535,7 +1535,10 @@ class AppCore:
             kw.update(seconds=30, early=True)
         if key in self._slow_setups:
             kw["seconds"] = self.PATIENT_SECONDS
-        result = await asyncio.to_thread(self.library.run_trial, entry_id, cand, n, cancel, **kw)
+        lab = kw.get("lab")
+        runner = lab.launch if lab else self.library.run_trial
+        result = await asyncio.to_thread(runner, entry_id, cand, n, cancel,
+                                         **{k: v for k, v in kw.items() if k != "lab"})
         self._check_stop()
         if (result.get("outcome") == "ran" and result.get("stuck") and not kw.get("seconds")
                 and result.get("picture") not in ("frozen", "error")
@@ -2050,6 +2053,8 @@ class AppCore:
         rows.append({"setup": repair_state.digest(repairs.launch_settings(entry)), "build": repair_state.build(entry),
                      "pattern": self._pattern, "generator": self._winning_generator,
                      "trial_setup": getattr(self, "_trial_setup", ""),
+                     "scope": result.get("scope"),
+                     "binary": result.get("binary"), "hardware": result.get("hardware"),
                      "context": self._initial_context, "failed": failed[-64:], "id": self._attempt,
                      "entry": entry_id, "at": time.time(), "symptom": symptom,
                      "started": self._repair_before.get("at", time.time()),
@@ -2129,7 +2134,7 @@ class AppCore:
                 repair_state.write(path, dict(sorted(profiles.items(), key=lambda item: item[1]["at"])[-24:]))
             except OSError:
                 log.exception("could not store verified launch profile")
-        if worked and attempt and self._matches_repair(entry_id, attempt):
+        if attempt and (worked or recent[-1].get("scope")) and self._matches_repair(entry_id, attempt):
             self._publish_memory()
         if not worked and attempt:
             from ezgd.library import tracer
@@ -2200,7 +2205,7 @@ class AppCore:
                 self._mode = mode
                 self._resume_count = 1 if resume else 0
                 self._resume_failed = set((resume or {}).get("failed", []))
-                self._checkpoint_enabled = test and not background
+                self._checkpoint_enabled = test and not background and mode != "super_deep"
                 self._attempt_symptom = symptom
                 self._repair_context = await asyncio.to_thread(
                     repair_state.context, self.library.get(entry_id), symptom)
@@ -2276,10 +2281,16 @@ class AppCore:
                     except OSError:
                         result["failures"].append("Could not save Undo for the next app session.")
                 try:
+                    if mode == "super_deep" and result.get("analysis"):
+                        repair_state.write(self._state_file(entry_id, "super-deep"),
+                                           {"attempt": self._attempt, "analysis": result["analysis"]})
                     self._save_attempt(entry_id, symptom, result)
                     if test and result["status"] not in ("cancelled", "error"):
                         repair_state.write(self._state_file(entry_id, "watch"),
                                            {"attempt": self._attempt, "symptom": symptom, "at": time.time(),
+                                            "advanced": mode == "super_deep",
+                                            "previous_crash": "crash" in repair_state.read(
+                                                self._state_file(entry_id, "played")).get("issues", []),
                                             "build": repair_state.build(self.library.get(entry_id)),
                                             "setup": repair_state.digest(repairs.launch_settings(self.library.get(entry_id)))})
                 except OSError:
@@ -2337,60 +2348,8 @@ class AppCore:
     async def _test_script_chain(self, entry_id, step, expected):
         """Reproduce first. Keep the whole chain only after two clean menu checks."""
         self._require_super_deep()
-        entry = self.library.get(entry_id)
-        patches = []
-        kept = False
-        try:
-            tx = script_repair.Transaction(self.paths.data, entry, self._attempt)
-        except ValueError as exc:
-            raise SourceError(str(exc)) from exc
-        self.library.script_trial = entry_id
-        try:
-            passes = 0
-            while passes < 2:
-                label = "Reproduce script error" if not patches else f"Script repair · menu check {passes + 1}"
-                step("Testing", "running", label)
-                n = len(self._trial_log) + 1
-                run = await self._test_setup(entry_id, {"label": label, "overrides": {}}, n, self._trial_cancel)
-                evidence = self.library.trial_evidence.get(entry_id, {}).get(n)
-                if (not evidence or not run.get("comparable", True) or run.get("rejected")
-                        or self.library.is_running(entry_id) or script_repair.recurs(entry, patches, evidence)):
-                    break
-                plans = await asyncio.to_thread(script_repair.trial_plans, entry, evidence)
-                self._check_stop()
-                if (self.library.is_running(entry_id)
-                        or repair_state.build(self.library.get(entry_id)) != tx.record["build"]):
-                    break
-                if repairs.passed(run) and run.get("picture") == "menu" and patches and not plans:
-                    passes += 1
-                    continue
-                if (passes or len(plans) != 1 or len(patches) >= 3
-                        or (not patches and plans[0].token not in expected)
-                        or run["outcome"] not in ("crashed", "exited", "symptom")
-                        or plans[0].location in {p.location for p in patches}):
-                    break
-                tx.add(plans[0])
-                patches.append(plans[0])
-                step("Repairing", "running", "Testing " + plans[0].preview)
-            if passes == 2:
-                self._check_stop()
-                tx.keep()
-                kept = True
-                step("Testing", "done", "The main menu appeared twice without the script error.")
-                return tx.path.name
-        except ValueError as exc:
-            raise SourceError(str(exc)) from exc
-        finally:
-            try:
-                if not kept:
-                    tx.rollback()
-                    if patches:
-                        self._repair_failures.append("Script repair did not pass both checks. Originals restored.")
-                        step("Repairing", "done", "Restored original scripts.")
-            except (ValueError, KeyError, TypeError) as exc:
-                raise SourceError(f"Script backup retained. {exc}") from exc
-            finally:
-                self.library.script_trial = None
+        from ezgd.library.super_deep import Session
+        return await Session(self, self.library.get(entry_id), step).script_test(expected)
 
     async def _fix_my_game(self, entry_id: int, symptom: str, test: bool, background: bool) -> dict:
         from ezgd.library import probes
@@ -2416,6 +2375,11 @@ class AppCore:
         self._config_undo[entry_id] = (before["at"], {})
         step("Checking the game", "running", "files, Steam setup, fix archives, logs and your system")
         d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
+        if self._mode == "super_deep":
+            from ezgd.library.super_deep import Session
+            if not test or background or self._resume_count:
+                raise SourceError("Run Super Deep manually with testing enabled.")
+            return await Session(self, e, step).run(d, symptom, before)
         step("Checking the game", "done", d["summary"] + (f" — {self._watch_note()}" if self._watch_note() else ""))
         self._check_stop()
         # Repair a missing launch target before trying to collect launch evidence.
@@ -2479,17 +2443,6 @@ class AppCore:
         if not test:
             verdict.update(status="changed" if applied else "nothing", kept=None)
             return verdict
-        scripts = {f["fix"]["value"] for f in d["findings"] if (f.get("fix") or {}).get("kind") == "script_patch"}
-        if (scripts and self._mode == "super_deep" and not background and not self._resume_count
-                and symptom in ("", "no_start", "black_screen", "freeze", "loading")):
-            backup = await self._test_script_chain(entry_id, step, scripts)
-            if backup:
-                before["script_backup"] = backup
-                applied.append("Repaired game scripts")
-                self._expect_followup(entry_id, "a script repair", ["script_patch"])
-                return dict(verdict, status="fixed", kept="Verified script repair",
-                            checked="the main menu twice after repairing the script", trials=list(self._trial_log))
-            seen_ev = None
         # follow the error: read the run, test the one change the evidence points at (in a throw-away copy), read
         # that run, follow the next error — a fixed list of setups (every Proton…) only once the trail goes cold
         d2 = await self.diagnose_game(entry_id, symptom, evidence=seen_ev)    # findings after the repairs
@@ -2801,8 +2754,13 @@ class AppCore:
             sent_file = self.paths.data / "crowd_sent.json"
             sent = crowd.load_sent(sent_file)
             solved = tracer._load_memory(self._memory_path())["solved"]
-            eligible = crowd.confirmed(solved, repair_reports.load(self._attempts_path()))
+            rows = repair_reports.load(self._attempts_path())
+            eligible = crowd.confirmed(solved, rows)
             records, ids = crowd.reports(eligible, machine.profile(), sent)
+            if script_repair.SUPER_DEEP_READY and self.settings.settings.share_super_deep_outcomes:
+                votes, vote_ids = crowd.votes(rows, sent)
+                records.extend(votes)
+                ids.extend(vote_ids)
             if not records:
                 return 0
             body = json.dumps(crowd.seal({"v": 1, "records": records[:20]}, crowd_keys.ENCRYPT_KEY)).encode()
@@ -2816,11 +2774,13 @@ class AppCore:
             if res.status != 200:
                 log.info("the knowledge server answered HTTP %s", res.status)
                 return 0
-            crowd.save_sent(sent_file, sent | set(ids[:20]))
             try:
                 kept = int(json.loads(res.content).get("kept") or 0)
             except (ValueError, AttributeError, TypeError):
                 kept = 0
+            # Older servers ignore scope votes. Retry unacknowledged batches after upgrade.
+            if not any("scope" in r for r in records[:20]) or kept == len(ids[:20]):
+                crowd.save_sent(sent_file, sent | set(ids[:20]))
             log.info("shared %d solved failure(s) (anonymous, sealed for the server)", kept)
             return kept
 
@@ -3712,7 +3672,9 @@ class AppCore:
                         or pending.get("build") and pending["build"] != repair_state.build(self.library.get(eid))):
                     path.unlink(missing_ok=True)
                     continue
-                watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - elapsed)
+                watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - elapsed,
+                                       advanced=bool(pending.get("advanced") and script_repair.SUPER_DEEP_READY),
+                                       previous_crash=pending.get("previous_crash", False))
                 self._play_checks[eid] = watch
             if eid in self._freezes:
                 watch.issues.add("freeze")
@@ -3758,7 +3720,9 @@ class AppCore:
                     and (not pending.get("setup") or pending["setup"] == repair_state.digest(
                         repairs.launch_settings(self.library.get(entry_id))))
                     and pending.get("build") == repair_state.build(self.library.get(entry_id))):
-                watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - played)
+                watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - played,
+                                       advanced=bool(pending.get("advanced") and script_repair.SUPER_DEEP_READY),
+                                       previous_crash=pending.get("previous_crash", False))
                 self._play_checks[entry_id] = watch
         if watch:
             watch.update_time(played)

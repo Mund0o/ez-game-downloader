@@ -705,6 +705,19 @@ Quick, Standard and Deep remain available and leave game scripts unchanged. If a
 edited a script, **Undo last script repair** remains available in Diagnose on desktop and in
 Repair history in couch mode. Recovery checks for interrupted repairs still run at startup.
 
+The experimental checks run only in development tests. Each trial uses a disposable game directory
+and a test prefix. These copies isolate file edits but do not confine a running game at the OS level.
+A menu check establishes startup only. Gameplay observations and player feedback are recorded separately.
+The release gate also disables sending Super Deep outcomes. This separate sharing option defaults to off.
+
+For maintainers, the local data directory's `diagnosis/super-deep.json` can limit test launches
+(`launches` 3–40, default 24), script edits (`edits` 1–10, default 6) and successful runs
+(`confirmations` 2–5, default 2). Custom Proton builds require a local name-to-fingerprint
+mapping in `diagnosis/trusted-protons.json`. Use `proton_checks.fingerprint` on a separately verified
+installation. A changed distribution needs a new fingerprint. Neither file unlocks the feature.
+The offline test suite includes `tests/test_super_deep.py`. The encrypted vote and publication test
+runs with `node --test server/knowledge/outcomes.test.mjs` on Node with built-in SQLite.
+
 *Learning on this computer:* every fix the assistant applies is followed up by the game's next start. A fix that
 did not help a game ranks lower for it next time ("✗ You tried this for this game before"); one that fixed other
 games — especially with the same engine or from the same source — ranks higher ("✓ This fixed 2 other games like

@@ -55,8 +55,42 @@ class Watch:
     timer: str = "launch"
     menu_at: int | None = None
 
+    advanced: bool = False
+    previous_crash: bool = False
+    trends: list = field(default_factory=list)
+    measured_at: float = 0
+
     def __post_init__(self):
         self.probe = probes.Probe(self.symptom) if self.symptom in ("controller", "online", "no_sound") else None
+
+        self.pad = self.probe if self.symptom == "controller" else None
+        if self.advanced and not self.pad:
+            self.pad = probes.Probe("controller")
+
+    def track(self, seconds, mb, perf):
+        if self.trends and seconds < self.trends[-1][0] + 30:
+            return
+        fps = None
+        if perf and perf.get("at", 0) > max(self.since, self.measured_at) and 0 < perf.get("fps", 0) < 2000:
+            fps = perf["fps"]
+            self.measured_at = perf["at"]
+        self.trends.append((seconds, mb, fps))
+        del self.trends[:-42]
+
+    def trend_issues(self):
+        from statistics import median
+        issues = set()
+        for index, key in ((1, "memory-growth"), (2, "fps-drop")):
+            data = [(row[0], row[index]) for row in self.trends if row[index]]
+            if len(data) < 8 or data[-1][0] - data[0][0] < 240:
+                continue
+            begin = median(v for _, v in data[:3])
+            end = median(v for _, v in data[-3:])
+            if index == 1 and end >= max(begin * 1.5, begin + 512):
+                issues.add(key)
+            if index == 2 and end <= begin * 0.70:
+                issues.add(key)
+        return issues
 
     def entered(self, elapsed, source):
         if self.start is None:
@@ -88,6 +122,20 @@ class Watch:
                 rss += int(line.split()[0])
             except (OSError, IndexError, ValueError):
                 continue
+        if self.advanced and self.start is not None:
+            if self.pad and self.pad is not self.probe:
+                self.pad.sample(pids)
+            if not self.trends or self.seconds >= self.trends[-1][0] + 30:
+                perf = None
+                try:
+                    log = probes.newest_log(library.measure_dir(entry.id))
+                    if log and (stamp := log.stat().st_mtime) > max(self.since, self.measured_at):
+                        perf = probes.read_log(log)
+                        if perf:
+                            perf["at"] = stamp
+                except (OSError, ValueError, IndexError):
+                    pass
+                self.track(self.seconds, rss // 1024, perf)
         self.peak_mb = max(self.peak_mb, rss // 1024)
         return self.seconds >= WINDOW
 
@@ -106,6 +154,12 @@ class Watch:
 
     def result(self, ended=False, crashed=False):
         issues = set(self.issues)
+        if self.advanced:
+            issues.update(self.trend_issues())
+            if self.pad and self.pad.pad_losses:
+                issues.add("controller-interruption")
+            if crashed and self.previous_crash:
+                issues.add("recurring-crash")
         if crashed:
             issues.add("crash")
             if failed_loading_save(self.last_log):
@@ -121,7 +175,8 @@ class Watch:
         return {"attempt": self.attempt, "seconds": self.seconds, "timer": self.timer,
                 "issues": sorted(issues), "peak_mb": self.peak_mb, "ended": ended,
                 "samples": self.samples, "symptom": self.symptom,
-                "disconnects": self.probe.pad_losses if self.probe else 0,
+                "disconnects": self.pad.pad_losses if self.pad else 0,
+                **({"trend": self.trends} if self.advanced else {}),
                 "connections": self.probe.connections if self.probe else 0}
 
 
