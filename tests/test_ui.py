@@ -1683,3 +1683,38 @@ def test_controller_profile_dropdown_persists_large_unsigned_shortcut_id(ui, qtb
     qtbot.waitUntil(lambda: "preferred = 3555500039" in dlg.preview.toPlainText())
     assert "Private shortcut" not in dlg.preview.toPlainText()
     dlg.close()
+
+
+def test_script_preview_decline_apply_and_undo(ui, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from ezgd.ui.dialogs.diagnose import DiagnoseDialog
+    from test_release_fixes import install
+    from test_script_repair import LOG, SOURCE
+
+    win, core, _ = ui
+    e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
+    path = root / "Game/main.py"
+    dlg = DiagnoseDialog(win.actions, e, win)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    prompts = []
+    answers = iter([QMessageBox.No, QMessageBox.Yes])
+
+    def question(parent, title, text, buttons, default):
+        prompts.append((text, default))
+        return next(answers)
+
+    def find(text):
+        return next((b for b in dlg.findChildren(QPushButton) if b.text() == text and b.isEnabled()), None)
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    review = "Review script repair"
+    qtbot.waitUntil(lambda: find(review) is not None, timeout=10000)
+    find(review).click()
+    assert "main.py:1 · xrange → range" in prompts[0][0] and prompts[0][1] == QMessageBox.No
+    assert path.read_bytes() == SOURCE
+    find(review).click()
+    qtbot.waitUntil(lambda: find("Undo last script repair") is not None, timeout=10000)
+    assert path.read_bytes() == SOURCE.replace(b"xrange", b"range")
+    find("Undo last script repair").click()
+    qtbot.waitUntil(lambda: path.read_bytes() == SOURCE and find(review) is not None, timeout=10000)

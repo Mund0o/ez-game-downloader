@@ -2726,7 +2726,8 @@ class _Couch(OwnAppId):
                                  lambda msg: (self._close_overlay(), self.toasts.show("Fix applied", str(msg or
                                                                                          fix["label"]), "success")),
                                  lambda err: self.message("Could not apply the fix", str(err)), owner=self)
-            buttons.append((fix["label"], apply, "primary"))
+            action = "Apply script repair" if fix["kind"] == "script_patch" else fix["label"]
+            buttons.append((action, apply, "primary"))
         buttons.append(("Back", lambda: self.diagnose_list(e), "ghost"))
         self.show_overlay(f["title"], f.get("explanation") or "", buttons, lines=lines)
 
@@ -3005,6 +3006,12 @@ class _Couch(OwnAppId):
                                      lambda _: self._repair_history(e), fail, owner=self)
                 rows.extend([("It works in gameplay", lambda: feedback(True), "primary"),
                              ("Still broken", lambda: feedback(False), "ghost")])
+            if data.get("script_undo"):
+                rows.append(("Undo last script repair", lambda: self.show_overlay(
+                    "Restore original scripts?", "Later edits are preserved.",
+                    [("Undo", lambda: self.bridge.call(self.bridge.core.undo_script_repair(e.id),
+                                                       lambda msg: self.message("Undo", msg), fail, owner=self),
+                      "primary"), ("Cancel", lambda: show(data), "ghost")]), "ghost"))
             if data.get("undo"):
                 rows.append(("Undo last settings change", lambda: self.show_overlay(
                     "Restore previous settings?", "Later player edits are preserved.",
@@ -3060,7 +3067,9 @@ class _Couch(OwnAppId):
         self.show_overlay(f"Fix {e.title}?", "The app checks the game and repairs what it is sure about. It may start "
                           "the game for a test. Tests stop at a detected menu. Diagnose checks 20 minutes of gameplay on your "
                           "next launch. Use ‘I’m in gameplay’ in the quick menu if needed. An immediate crash can undo "
-                          "the latest settings repair.", [("Fix problems", go, "primary"),
+                          "the latest repair." + (" Deep may edit installed scripts. It keeps edits only after "
+                          "two menu checks. Undo in Repair history." if mode == "deep" else ""),
+                          [("Fix problems", go, "primary"),
                                                          ("Cancel", self._close_overlay, "ghost")])
 
     def _stop_fix(self, e) -> None:

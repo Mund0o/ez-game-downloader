@@ -19,7 +19,7 @@ TYPES = {"compat": "compatibility settings", "launch_args": "launch options", "e
          "registry": "registry"}
 RESULTS = {"ran", "crashed", "exited", "cancelled", "error", "symptom"}
 VISUALS = {"menu", "loading", "moving", "frozen", "black", "unknown", "error"}
-KINDS = {"allow_settings_write", "asset_case", "repair_prefix", "repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive", "set_executable",
+KINDS = {"script_patch", "allow_settings_write", "asset_case", "repair_prefix", "repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive", "set_executable",
          "winetricks", "enable_fix", "launch_args", "restore_setup", "set_overrides", "separate_prefix",
          "reset_prefix", "add_args", "proton", "measure"}
 
@@ -81,7 +81,7 @@ def history_text(rows: list[dict]) -> str:
         if "player" in row:
             status = "Verified by player" if row["player"] else "Player reported failure"
         elif row.get("rolled_back"):
-            status = "Failed on real launch · settings restored"
+            status = "Failed on real launch · repair undone"
         elif row.get("observed_issues"):
             status = "Gameplay check needs review"
         elif row.get("automatic") is False:

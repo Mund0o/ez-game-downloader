@@ -243,6 +243,15 @@ class DiagnoseDialog(QDialog):
                 layout.addWidget(button("Undo last settings change", on_click=undo_saved))
             self.body.addWidget(self._section("Repair history · " + self.entry.title, content,
                                               expanded="player" not in latest and (latest["status"] in ("fixed", "trying") or latest.get("verify_play", False))))
+        if data.get("script_undo"):
+            def undo_scripts():
+                def done(msg):
+                    self._applied = {key for key in self._applied if key[0] != "script_patch"}
+                    self.actions.toasts.show("Undo", msg)
+                    self.refresh()
+                self.bridge.call(self.core.undo_script_repair(self.entry.id), done,
+                                 lambda err: self.actions.fail("Could not restore scripts", err), owner=self)
+            self.body.addWidget(button("Undo last script repair", on_click=undo_scripts))
         if data.get("statistics"):
             text = ("Across games on this PC. Unanswered attempts count only in the overall total. Stopped and incomplete checks "
                     "are excluded.\n\n" + "\n\n".join(data["statistics"]))
@@ -271,7 +280,8 @@ class DiagnoseDialog(QDialog):
                 "next launch. If gameplay isn’t detected, choose ‘I’m in gameplay’ in Diagnose. "
                 "An immediate crash after a successful test can automatically undo the latest settings repair. "
                 "Undo restores launch settings and unchanged small config files, including after a restart. "
-                "File repairs, runtime installations and registry changes remain. Start?") != QMessageBox.Yes:
+                "Deep mode can temporarily edit installed scripts. It keeps edits only after two menu checks. "
+                "You can undo script repairs separately. File recovery and runtime installations remain. Start?") != QMessageBox.Yes:
             return
         clear_layout(self.body)
         self._fm_rows.clear()
@@ -693,6 +703,13 @@ class DiagnoseDialog(QDialog):
 
     # -------------------------------------------------------------- actions
     def _apply(self, fix: dict, btn=None) -> None:
+        if fix["kind"] == "script_patch":
+            preview = next((f["explanation"] for f in self._findings if f.get("fix") == fix), None)
+            if not preview or QMessageBox.question(
+                    self, "Edit installed script?", preview + "\n\nLaunch the game afterwards to verify. "
+                    "You can undo this change in Diagnose. Apply now?", QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No) != QMessageBox.Yes:
+                return
         if fix["kind"] == "command":
             from PySide6.QtGui import QGuiApplication
             QGuiApplication.clipboard().setText(fix["value"])

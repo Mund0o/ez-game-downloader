@@ -448,6 +448,7 @@ class LibraryManager:
         self.paths = paths
         self.emit = emit
         self._protons: list[steam.ProtonInstall] | None = None
+        self.script_trial: int | None = None
         self._processes: dict[int, Any] = {}
         self._installers: dict[int, dict] = {}       # entry id → running installer (repack setup.exe)
         self._steam_seen: dict[int, dict] = {}       # games running through Steam (play mode), last seen
@@ -1040,6 +1041,8 @@ class LibraryManager:
 
         ``diagnostic`` adds Wine's error/DLL/exception logging for the debugging assistant (same launch otherwise).
         """
+        if getattr(self, "script_trial", None) == entry_id:
+            raise LibraryError("Wait for the script test to finish before playing.")
         e = self.get(entry_id)
         if not e.executable_trusted and not confirmed:
             raise LibraryError("Launching this executable needs your confirmation first.")
@@ -2770,15 +2773,17 @@ class LibraryManager:
             from ezgd.library import diagnose as _dg
             from ezgd.library import history as _hist
             eng = ""
+            # A previous script traceback must not count as a reproduced failure.
+            since = wall_start if self.script_trial == entry_id else time.time() - secs - 5
             try:
                 exe = Path(cand["overrides"].get("executable") or self.get(entry_id).executable or "")
                 name, eng = _dg.engine_logs(exe, prefix, _dg.engine_of(exe))
-                if name and Path(name).stat().st_mtime < time.time() - secs - 5:
+                if name and Path(name).stat().st_mtime < since:
                     eng = ""                              # older than this test
             except Exception:
                 eng = ""
             try:                                      # what the game itself logged (any engine), and mod loaders
-                eng += "\n" + run_logs(Path(self.get(entry_id).executable or ""), prefix, time.time() - secs - 5)
+                eng += "\n" + run_logs(Path(self.get(entry_id).executable or ""), prefix, since)
             except Exception:
                 pass
             if shown == "menu":                        # its picture showed a menu: it got into the game
@@ -3846,6 +3851,8 @@ class LibraryManager:
 
     def launch_via_steam(self, entry_id: int) -> dict:
         """Play through the game's Steam shortcut: Steam starts play mode, so the overlay is in the game."""
+        if getattr(self, "script_trial", None) == entry_id:
+            raise LibraryError("Wait for the script test to finish before playing.")
         e = self.get(entry_id)
         if self.is_running(entry_id):
             raise LibraryError(f"{e.title} is already running.")

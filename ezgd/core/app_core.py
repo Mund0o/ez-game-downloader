@@ -37,7 +37,7 @@ from ezgd.installation.archives import detect_format, find_archives
 from ezgd.installation.volumes import set_status as vol_set_status, volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
-from ezgd.library import gameplay, repair_planner, repair_reports, repair_state, repairs
+from ezgd.library import gameplay, repair_planner, repair_reports, repair_state, repairs, script_repair
 from ezgd.library.manager import LibraryError, LibraryManager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from ezgd.net import adblock, filterlists
@@ -257,6 +257,7 @@ class AppCore:
         self._cpu_hist: dict[int, list] = {}           # running games' processor time (the freeze watch)
         self._net_ports: dict[int, set] = {}           # the ports running games listen on (ezgd.library.netprobe)
         self.post.recover()
+        self._recover_script_tests()
         self.downloads = DownloadManager(self.download_repo, self.settings, self.http_engine, self.torrents,
                                          self.emit, client=self.client, on_completed=self._after_download,
                                          log_event=db.log_event)
@@ -1836,7 +1837,12 @@ class AppCore:
         if not recs:
             return None
         pw = await self.entry_password(entry_id)
-        return await asyncio.to_thread(integrity.check, recs, pw, self.settings.settings.unrar_tool or None)
+        report = await asyncio.to_thread(integrity.check, recs, pw, self.settings.settings.unrar_tool or None)
+        if report.issues:
+            protected = await asyncio.to_thread(script_repair.protected_paths, self.paths.data, self.library.get(entry_id))
+            report.issues = [i for i in report.issues if i.kind != "damaged"
+                             or (Path(i.dest) / i.rel).resolve() not in protected]
+        return report
 
     async def diagnose_game(self, entry_id: int, symptom: str = "", evidence: dict | None = None) -> dict:
         e = self.library.get(entry_id)
@@ -1850,6 +1856,12 @@ class AppCore:
                                     rep.to_dict() if rep else None, dest, community, evidence)
         try:
             findings = d.get("findings") or []
+            if not getattr(self, "_attempt", None):
+                # Retain only the bounded trial log tails behind the current preview.
+                captured = None
+                if evidence and any((f.get("fix") or {}).get("kind") == "script_patch" for f in findings):
+                    captured = {k: (evidence.get(k) or "")[-96000:] for k in ("text", "extra")}
+                self._script_evidence = (entry_id, captured)
             previous = findings[0] if findings else None
             self._apply_learning(e, findings)
             if previous and findings[0] is not previous:
@@ -2023,6 +2035,7 @@ class AppCore:
                 row["report"] = row.get("report", "") + "\n" + repair_reports.play_summary(played)
                 row["play_note"] = gameplay.describe(played)
         return {"recent": mine[-20:], "statistics": repair_reports.statistics(rows),
+                "script_undo": bool(script_repair.backups(self.paths.data, entry_id)),
                 "undo": self._state_file(entry_id, "undo").is_file()}
 
     def _save_attempt(self, entry_id, symptom, result):
@@ -2314,6 +2327,63 @@ class AppCore:
         finally:
             self.library.trial_symptom = outer
 
+    async def _test_script_chain(self, entry_id, step, expected):
+        """Reproduce first. Keep the whole chain only after two clean menu checks."""
+        entry = self.library.get(entry_id)
+        patches = []
+        kept = False
+        try:
+            tx = script_repair.Transaction(self.paths.data, entry, self._attempt)
+        except ValueError as exc:
+            raise SourceError(str(exc)) from exc
+        self.library.script_trial = entry_id
+        try:
+            passes = 0
+            while passes < 2:
+                label = "Reproduce script error" if not patches else f"Script repair · menu check {passes + 1}"
+                step("Testing", "running", label)
+                n = len(self._trial_log) + 1
+                run = await self._test_setup(entry_id, {"label": label, "overrides": {}}, n, self._trial_cancel)
+                evidence = self.library.trial_evidence.get(entry_id, {}).get(n)
+                if (not evidence or not run.get("comparable", True) or run.get("rejected")
+                        or self.library.is_running(entry_id) or script_repair.recurs(entry, patches, evidence)):
+                    break
+                plans = await asyncio.to_thread(script_repair.trial_plans, entry, evidence)
+                self._check_stop()
+                if (self.library.is_running(entry_id)
+                        or repair_state.build(self.library.get(entry_id)) != tx.record["build"]):
+                    break
+                if repairs.passed(run) and run.get("picture") == "menu" and patches and not plans:
+                    passes += 1
+                    continue
+                if (passes or len(plans) != 1 or len(patches) >= 3
+                        or (not patches and plans[0].token not in expected)
+                        or run["outcome"] not in ("crashed", "exited", "symptom")
+                        or plans[0].location in {p.location for p in patches}):
+                    break
+                tx.add(plans[0])
+                patches.append(plans[0])
+                step("Repairing", "running", "Testing " + plans[0].preview)
+            if passes == 2:
+                self._check_stop()
+                tx.keep()
+                kept = True
+                step("Testing", "done", "The main menu appeared twice without the script error.")
+                return tx.path.name
+        except ValueError as exc:
+            raise SourceError(str(exc)) from exc
+        finally:
+            try:
+                if not kept:
+                    tx.rollback()
+                    if patches:
+                        self._repair_failures.append("Script repair did not pass both checks. Originals restored.")
+                        step("Repairing", "done", "Restored original scripts.")
+            except (ValueError, KeyError, TypeError) as exc:
+                raise SourceError(f"Script backup retained. {exc}") from exc
+            finally:
+                self.library.script_trial = None
+
     async def _fix_my_game(self, entry_id: int, symptom: str, test: bool, background: bool) -> dict:
         from ezgd.library import probes
         self._stops_with_the_app()
@@ -2401,6 +2471,17 @@ class AppCore:
         if not test:
             verdict.update(status="changed" if applied else "nothing", kept=None)
             return verdict
+        scripts = {f["fix"]["value"] for f in d["findings"] if (f.get("fix") or {}).get("kind") == "script_patch"}
+        if (scripts and self._mode == "deep" and not background and not self._resume_count
+                and symptom in ("", "no_start", "black_screen", "freeze", "loading")):
+            backup = await self._test_script_chain(entry_id, step, scripts)
+            if backup:
+                before["script_backup"] = backup
+                applied.append("Repaired game scripts")
+                self._expect_followup(entry_id, "a script repair", ["script_patch"])
+                return dict(verdict, status="fixed", kept="Verified script repair",
+                            checked="the main menu twice after repairing the script", trials=list(self._trial_log))
+            seen_ev = None
         # follow the error: read the run, test the one change the evidence points at (in a throw-away copy), read
         # that run, follow the next error — a fixed list of setups (every Proton…) only once the trail goes cold
         d2 = await self.diagnose_game(entry_id, symptom, evidence=seen_ev)    # findings after the repairs
@@ -3342,6 +3423,7 @@ class AppCore:
         except (ValueError, KeyError, TypeError) as exc:
             raise SourceError("No compatible repair backup available.") from exc
         self._check_stop()
+        before.pop("script_backup", None)  # Settings history and script history have separate undo buttons.
         self._config_undo[entry_id] = (before["at"], journal)
         message = await self.undo_fix_my_game(entry_id, before)
         return message + (" Preserved later edits to " + ", ".join(skipped) if skipped else "")
@@ -3354,6 +3436,12 @@ class AppCore:
             raise SourceError("A newer investigation has started. Check the latest repair first.")
         skipped = []
         self._check_stop()
+        if before.get("script_backup"):
+            backups = script_repair.backups(self.paths.data, entry_id)
+            if backups and backups[0].name == before["script_backup"]:
+                await self.undo_script_repair(entry_id)
+            elif any(path.name == before["script_backup"] for path in backups):
+                raise SourceError("Undo more recent script changes first.")
         if stamp and stamp == before.get("at"):
             skipped = await asyncio.to_thread(repairs.restore, journal)
             self._config_undo.pop(entry_id, None)
@@ -3394,9 +3482,72 @@ class AppCore:
                   "launch_args": "fixing the launch options", "proton": "switching Proton",
                   "restore_setup": "going back to the setup that worked", "reset_prefix": "rebuilding the prefix"}
 
+    def _recover_script_tests(self):
+        for path in (self.paths.data / "diagnosis" / "scripts").glob("*/*.json"):
+            if not path.parent.name.isdecimal() or not repair_state.read(path).get("pending"):
+                continue
+            try:
+                entry_id = int(path.parent.name)
+                if not self.library.is_running(entry_id):
+                    script_repair.restore(path, self.library.get(entry_id))
+            except (LibraryError, ValueError, OSError, KeyError, TypeError):
+                log.exception("Could not roll back interrupted script repair. Preserved backup.")
+
+    async def apply_script_patch(self, entry_id, token):
+        self._check_stop()
+        last_id, evidence = getattr(self, "_script_evidence", (None, None))
+        if last_id != entry_id:
+            evidence = None
+        entry = self.library.get(entry_id)
+        async with self._testing(entry_id):
+            try:
+                patch = await asyncio.to_thread(script_repair.review, entry,
+                                                self.paths.logs / f"game-{entry_id}.log",
+                                                self.library.prefix_dir(entry_id), evidence, token)
+                self._check_stop()
+                if self.library.is_running(entry_id) or self.library.get(entry_id).executable != entry.executable:
+                    raise SourceError("Close the game and check the current installation before editing.")
+                tx = script_repair.Transaction(self.paths.data, entry)
+                try:
+                    tx.add(patch)
+                    tx.keep()
+                except (OSError, ValueError):
+                    tx.rollback()
+                    raise
+            except (OSError, ValueError) as exc:
+                raise SourceError(str(exc)) from exc
+        self._script_evidence = (None, None)
+        self.emit("library_changed", entry_id)
+        return "Script edited and backed up. Launch to verify. Undo is available in Diagnose."
+
+    async def undo_script_repair(self, entry_id):
+        self._check_stop()
+        if self.library.is_running(entry_id):
+            raise SourceError("Close the game before restoring its scripts.")
+        backups = script_repair.backups(self.paths.data, entry_id)
+        if not backups:
+            raise SourceError("No script backup available.")
+        try:
+            attempt = repair_state.read(backups[0]).get("attempt")
+            script_repair.restore(backups[0], self.library.get(entry_id))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise SourceError(f"Cannot restore scripts. {exc}") from exc
+        if attempt:
+            pending = self._followups()
+            if pending.get(str(entry_id), {}).get("attempt") == attempt:
+                pending.pop(str(entry_id))
+                self._write_followups(pending)
+            watch = self._state_file(entry_id, "watch")
+            if repair_state.read(watch).get("attempt") == attempt:
+                watch.unlink(missing_ok=True)
+        self.emit("library_changed", entry_id)
+        return "Original game scripts restored."
+
     async def apply_fix(self, entry_id: int, kind: str, value: str) -> str:
         """Apply a fix from the debugging assistant; the next run of the game then tells whether it helped."""
         self._check_stop()
+        if kind == "script_patch":
+            return await self.apply_script_patch(entry_id, value)
         if kind in ("winetricks", "separate_prefix", "reset_prefix", "repair_prefix", "copy_files", "copy_folder"):
             if self.library.is_running(entry_id):
                 raise SourceError("Close the game before applying this repair.")
@@ -3630,6 +3781,13 @@ class AppCore:
                     or not self._matches_repair(entry_id, attempt)):
                 return
             row = self.repair_history(entry_id)["recent"][-1]
+            scripts = script_repair.backups(self.paths.data, entry_id)
+            if (scripts and attempt and repair_state.read(scripts[0]).get("attempt") == attempt
+                    and row.get("automatic") is False and "player" not in row and row.get("status") == "fixed"):
+                message = await self.undo_script_repair(entry_id)
+                self._update_attempt(attempt, "rolled_back", True)
+                self.emit("notify", ("Failed launch · repair undone", message))
+                return
             backup = repair_state.read(self._state_file(entry_id, "undo")).get("before") or {}
             if (row.get("automatic") is not False or "player" in row or row.get("status") != "fixed"
                     or not backup.get("at") or row.get("started") != backup["at"]
