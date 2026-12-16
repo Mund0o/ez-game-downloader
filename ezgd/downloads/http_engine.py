@@ -19,6 +19,7 @@ import logging
 import os
 import random
 import re
+import stat
 import time
 from collections import deque
 from pathlib import Path
@@ -118,6 +119,20 @@ class HttpEngine:
             return None
         return Path(task.dest_dir) / (task.filename + PART_SUFFIX)
 
+    @staticmethod
+    def partial_size(part: Path | None) -> int:
+        if part is None:
+            return 0
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            raise DownloadError(f"Cannot read {part}: {exc}. Check the download folder and retry.") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise DownloadError(f"{part} is not a regular file. Check the download folder and retry.")
+        return info.st_size
+
     def _backoff(self, attempt: int) -> float:
         return min(self.backoff_max, self.backoff_base * (2 ** max(0, attempt - 1))) * (0.8 + 0.4 * random.random())
 
@@ -169,7 +184,11 @@ class HttpEngine:
                        on_progress: Callable[[DownloadTask], None],
                        on_checkpoint: Callable[[DownloadTask], None]) -> None:
         part = self.part_path(task)
-        existing = part.stat().st_size if part and part.exists() else 0
+        existing = self.partial_size(part)
+        if existing and existing == task.total_bytes and task.expected_checksum:
+            # Interrupted verification can finish even after the link expires. _finalize hashes it again.
+            task.downloaded_bytes = existing
+            return
         if task.total_bytes and existing > task.total_bytes:
             part.unlink()
             existing = 0
@@ -184,10 +203,14 @@ class HttpEngine:
         try:
             async with self.client.stream(task.uri, headers=headers) as resp:
                 status = resp.status_code
+                etag = resp.headers.get("etag")
+                modified = resp.headers.get("last-modified")
+                changed = (task.etag and etag and task.etag != etag) or (
+                    task.last_modified and modified and task.last_modified != modified)
                 if status == 416 and existing > 0:
                     cr = resp.headers.get("content-range", "")
                     m = re.search(r"/(\d+)", cr)
-                    if m and int(m.group(1)) == existing:
+                    if m and int(m.group(1)) == existing and task.total_bytes in (None, existing) and not changed:
                         task.total_bytes = existing
                         task.downloaded_bytes = existing
                         return
@@ -200,17 +223,26 @@ class HttpEngine:
                     raise DownloadError("The server returned a web page instead of a file. The host probably "
                                         "requires a browser (captcha, login or waiting page).")
                 if task.filename is None:
-                    task.filename = safe_filename(filename_from_headers(resp.headers, str(resp.url)) or task.title)
-                    part = self.part_path(task)
-                    existing = 0
-                    on_checkpoint(task)
+                    name = safe_filename(filename_from_headers(resp.headers, str(resp.url)) or task.title)
+                    # A name learned only now cannot own another task's partial.
+                    base = dest / name
+                    for i in range(10_000):
+                        candidate = name if not i else f"{base.stem} ({i}){base.suffix}"
+                        part = dest / (candidate + PART_SUFFIX)
+                        if not part.exists() and not part.is_symlink():
+                            task.filename = candidate
+                            break
+                    else:
+                        raise DownloadError(f"No free download name for {name}")
                 assert part is not None
                 length = resp.headers.get("content-length")
                 length_i = int(length) if length and length.isdigit() else None
-                mode = "ab"
+                mode = "ab" if existing else "wb"
                 if status == 206:
                     cr = parse_content_range(resp.headers.get("content-range"))
-                    if cr is None or cr[0] != existing:
+                    # Some mirrors ignore If-Range. Do not splice two releases together.
+                    size_changed = cr and cr[1] is not None and task.total_bytes not in (None, cr[1])
+                    if cr is None or cr[0] != existing or (existing and (changed or size_changed)):
                         part.unlink(missing_ok=True)
                         task.downloaded_bytes = 0
                         raise DownloadError("Server sent an unexpected byte range; restarting", retryable=True)
@@ -220,10 +252,6 @@ class HttpEngine:
                         log.info("download %s: server ignored Range; restarting from zero", task.id)
                     mode, existing = "wb", 0
                     task.total_bytes = length_i
-                new_etag = resp.headers.get("etag")
-                new_lm = resp.headers.get("last-modified")
-                if status == 200:
-                    task.etag, task.last_modified = new_etag, new_lm
                 task.downloaded_bytes = existing
                 if task.total_bytes:
                     try:
@@ -232,7 +260,6 @@ class HttpEngine:
                         raise DownloadError(str(exc)) from exc
                 task.status = DownloadStatus.DOWNLOADING
                 task.status_detail = None
-                on_checkpoint(task)
                 await self._stream_body(resp, part, mode, task, meter, on_progress, on_checkpoint)
         except UnsafeURLError as exc:
             raise DownloadError(f"Blocked unsafe download address: {exc}") from exc
@@ -266,6 +293,11 @@ class HttpEngine:
         last_db = time.monotonic()
         last_db_bytes = task.downloaded_bytes
         with open(part, mode) as fh:
+            # Only associate new validators with the partial once the old bytes are gone.
+            if not task.downloaded_bytes:
+                task.etag = resp.headers.get("etag")
+                task.last_modified = resp.headers.get("last-modified")
+            on_checkpoint(task)
             async for chunk in resp.aiter_raw(CHUNK):
                 if not chunk:
                     continue

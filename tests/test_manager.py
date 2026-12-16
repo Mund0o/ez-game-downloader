@@ -199,3 +199,31 @@ async def test_priority_moves_task_ahead(db, settings, server, local_client, tmp
         assert order == ["blocker", "high", "low"]
     finally:
         await m.shutdown()
+
+
+async def test_unusable_partial_does_not_block_queue_recovery(db, settings, server, local_client, tmp_path):
+    m, _ = build(db, settings, local_client)
+    tid = (await m.add_http(server.url("/invalid"), title="Bad", dest_dir=str(tmp_path), filename="bad"))["id"]
+    (tmp_path / "bad.part").mkdir()
+    server.add("/good", data=b"ok")
+    good = (await m.add_http(server.url("/good"), title="Good", dest_dir=str(tmp_path)))["id"]
+    await m.start()
+    try:
+        assert m.tasks[tid].status is DownloadStatus.FAILED and "regular file" in m.tasks[tid].error
+        await wait_for(lambda: m.tasks[good].status is DownloadStatus.COMPLETED)
+    finally:
+        await m.shutdown()
+
+
+async def test_response_metadata_persisted_before_shutdown(db, settings, server, local_client, tmp_path):
+    server.add("/file", data=b"a" * 3_000_000, etag='"v1"', chunk_delay=0.02,
+               headers={"Content-Disposition": 'attachment; filename="Game.zip"'})
+    m, _ = build(db, settings, local_client)
+    await m.start()
+    try:
+        tid = (await m.add_http(server.url("/file"), title="Game", dest_dir=str(tmp_path)))["id"]
+        await wait_for(lambda: m.tasks[tid].downloaded_bytes > 0)
+        stored = DownloadRepository(db).get(tid)
+        assert (stored.filename, stored.etag, stored.total_bytes) == ("Game.zip", '"v1"', 3_000_000)
+    finally:
+        await m.shutdown()

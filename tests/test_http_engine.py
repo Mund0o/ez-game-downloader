@@ -185,3 +185,40 @@ def test_safe_filename():
     assert safe_filename('a<b>:c"|?*.zip') == "a_b__c____.zip"
     assert safe_filename("") == "download"
     assert len(safe_filename("x" * 500 + ".rar").encode()) <= 200
+
+
+async def test_complete_partial_is_verified_even_when_link_expires(server, local_client, tmp_path):
+    data = b"already downloaded"
+    task = task_for(server.url("/expired"), tmp_path, filename="file.bin", total_bytes=len(data),
+                    expected_checksum="sha256:" + hashlib.sha256(data).hexdigest())
+    (tmp_path / "file.bin.part").write_bytes(data)
+    path, *_ = await run(engine(local_client), task)
+    assert path.read_bytes() == data and task.verification is Verification.VERIFIED
+
+
+@pytest.mark.parametrize("old_size", [8, 12])
+async def test_changed_size_rejects_stale_range_or_416(server, local_client, tmp_path, old_size):
+    data = b"new content!"
+    server.add("/new", data=data)
+    task = task_for(server.url("/new"), tmp_path, filename="new", total_bytes=20)
+    (tmp_path / "new.part").write_bytes(b"o" * old_size)
+    path, *_ = await run(engine(local_client), task)
+    assert path.read_bytes() == data and task.attempts == 1
+
+
+async def test_changed_weak_etag_never_appends_to_old_bytes(server, local_client, tmp_path):
+    data = b"new content!"
+    server.add("/new", data=data, etag='"new"')
+    task = task_for(server.url("/new"), tmp_path, filename="new", total_bytes=len(data), etag='W/"old"')
+    (tmp_path / "new.part").write_bytes(b"old")
+    path, *_ = await run(engine(local_client), task)
+    assert path.read_bytes() == data and task.etag == '"new"'
+
+
+async def test_new_server_filename_never_overwrites_another_partial(server, local_client, tmp_path):
+    server.add("/game.zip", data=b"second")
+    old = tmp_path / "game.zip.part"
+    old.write_bytes(b"first")
+    path, *_ = await run(engine(local_client), task_for(server.url("/game.zip"), tmp_path))
+    assert path.name == "game (1).zip"
+    assert old.read_bytes() == b"first" and path.read_bytes() == b"second"

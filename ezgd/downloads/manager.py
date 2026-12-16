@@ -82,7 +82,14 @@ class DownloadManager:
             changed = True
         if task.kind is DownloadKind.HTTP and not task.status.is_finished:
             part = self.http.part_path(task)
-            size = part.stat().st_size if part and part.exists() else 0
+            try:
+                size = self.http.partial_size(part)
+            except DownloadError as exc:
+                if task.status is DownloadStatus.PAUSED:
+                    log.warning("paused download %s: %s", task.id, exc)
+                else:
+                    self._fail(task, str(exc))
+                return
             if size != task.downloaded_bytes:
                 task.downloaded_bytes = size
                 changed = True
@@ -256,7 +263,9 @@ class DownloadManager:
 
     async def _run_http(self, task: DownloadTask) -> None:
         try:
-            path = await self.http.run(task, lambda t: self._publish(t), lambda t: self._persist(t))
+            # The engine spaces out byte checkpoints itself. Never throttle the first response
+            # (filename, validators) or the transition to verification after a short transfer.
+            path = await self.http.run(task, self._publish, lambda t: self._persist(t, force=True))
         except asyncio.CancelledError:
             task.speed = 0.0
             self._persist(task, force=True)
