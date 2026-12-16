@@ -75,3 +75,92 @@ def findings(ctx):
         if len(out) >= 4 or len(seen) >= 32:
             break
     return out
+
+
+# Match source locations, not executable instructions or shell commands. Restrict
+# matches to the installed game's relative paths, including Godot's res:// prefix.
+FRAME = re.compile(
+    r"""(?:^|\bFile\s+["']|\bat\s+|\(|\s)(?:res://)?"""
+    r"""([a-zA-Z0-9_][\w./\\-]{0,200}\.(?:py|rpy|lua|js|gd|cs))"""
+    r"""(?:["'],\s*line\s+|:)(\d{1,7})\b""", re.M)
+ERROR = re.compile(r"error|exception|traceback|failed|can't open|cannot open|not found|no such file|nil value", re.I)
+ASSET_LOAD = re.compile(
+    r"""(?:\b(?:load|preload|open|loadImage|loadBitmap|Image|play|readFileSync|loadTexture)\s*\(\s*|"""
+    r"""\b(?:play music|play sound|scene|show)\s+)['"](?:res://)?([^'"\r\n]{1,220})['"]""", re.I)
+FILE_ERROR = re.compile(r"FileNotFoundError|ENOENT|no such file|file not found|failed to (?:open|load)|"
+                        r"could not (?:find|load|open)|can't open|cannot open|resource not found", re.I)
+
+
+def _session_text(ctx):
+    """Supplement captured trial logs with current, game-local logs for a real launch."""
+    chunks = [ctx.everything[-96000:]]
+    if ctx.run_started and not ctx.investigated:
+        for name in ("traceback.txt", "error.log", "Game.log", "game.log", "console.log", "script.log"):
+            path = ctx.exe.parent / name
+            try:
+                if path.is_symlink() or not path.is_file() or path.stat().st_mtime < ctx.run_started - 2:
+                    continue
+                with path.open("rb") as stream:
+                    stream.seek(max(0, path.stat().st_size - 32000))
+                    chunks.append(stream.read(32000).decode("utf8", "replace"))
+            except OSError:
+                continue
+    return chunks
+
+
+def _source_line(path, number):
+    if not path or not 1 <= number <= 100000:
+        return None
+    try:
+        if not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+            return None
+        with path.open("rb") as stream:
+            for index, line in enumerate(stream, 1):
+                if index == number:
+                    if len(line) > 2048 or b"\0" in line:
+                        return None
+                    return line.decode("utf8", "replace").strip()
+    except OSError:
+        pass
+    return None
+
+
+def script_findings(ctx):
+    """Trace a failure to a shipped script. Only return an operation and location, never source text."""
+    from ezgd.library.diagnose import Finding, Fix
+    root = ctx.exe.parent
+    if not ctx.entry.install_path or not root.resolve().is_relative_to(Path(ctx.entry.install_path).resolve()):
+        return []
+    seen, out = set(), []
+    for text in _session_text(ctx):
+        for frame in reversed(list(FRAME.finditer(text))[-12:]):
+            name, number = frame[1].replace("\\", "/"), int(frame[2])
+            where = f"{name}:{number}"
+            if where in seen:
+                continue
+            nearby = text[max(0, frame.start() - 600):frame.end() + 600]
+            if not ERROR.search(nearby):
+                continue
+            seen.add(where)
+            if len(seen) > 8:
+                return out
+            line = _source_line(local_path(root, name), number)
+            if not line or line.startswith(("#", "//", "--")):
+                continue
+            references = ASSET_LOAD.findall(line)
+            if len(references) == 1 and FILE_ERROR.search(nearby):
+                asset = references[0].replace("\\", "/")
+                pair = case_pair(root, asset)
+                if pair:
+                    src, dst = pair
+                    out.append(Finding("script-asset", "The script requests a differently named asset",
+                                       f"{where} requests {dst.name}. The installed file is named {src.name}.",
+                                       .92, [where, "File load failed at a script reference"],
+                                       Fix("asset_case", asset, "Add correctly named copy")))
+                    continue
+            action = "loads a resource" if references else "appears in the error trace"
+            out.append(Finding("script-location", "Game script identified",
+                               f"{where} {action}. A stack frame alone cannot establish a safe code change. "
+                               "Check the original game files or an update to the affected script.",
+                               .48, [where]))
+    return out

@@ -248,3 +248,55 @@ def test_rank_one_vote_per_game_and_ignore_changed_setup():
     ranked = rank_generated(generated, votes, "p")
     assert [r["gen_id"] for r in ranked] == ["b", "c", "a"]
     assert ranked[-1]["verified_games"] == 1
+
+
+@pytest.mark.parametrize("filename,frame", [
+    ("game/scene.rpy", 'File "game/scene.rpy", line 2'),
+    ("scripts/scene.py", 'File "scripts/scene.py", line 2'),
+    ("scene.js", "at loadScene (scene.js:2:9)"),
+    ("scene.gd", "at res://scene.gd:2"),
+    ("scene.lua", "scene.lua:2:"),
+    ("Assets/Scene.cs", "LoadScene (at Assets/Scene.cs:2)"),
+])
+async def test_log_to_script_to_asset(core, tmp_path, filename, frame):
+    from ezgd.library import repair_reports
+    script = b'# private\nload("Textures/Title.png") # secret source text\n'
+    e, root = install(core, tmp_path, {"Game/" + filename: script, "Game/Textures/title.PNG": b"image"})
+    evidence = dict(text="crash", exit_code=1, seconds=4, extra=frame + "\nFileNotFoundError")
+    report = await core.diagnose_game(e.id, evidence=evidence)
+    finding = next(f for f in report["findings"] if f["key"] == "script-asset")
+    assert finding["evidence"][0] == filename + ":2"
+    assert "secret source text" not in str(report)
+    assert filename not in repair_reports.share_text(report, {}, [])
+    await core.apply_fix(e.id, finding["fix"]["kind"], finding["fix"]["value"])
+    assert (root / "Game/Textures/Title.png").read_bytes() == b"image"
+    assert (root / "Game" / filename).read_bytes() == script
+
+
+async def test_current_traceback_only_and_no_arbitrary_script_edits(core, tmp_path):
+    import os
+    script = b'raise Exception("confidential")\n'
+    e, root = install(core, tmp_path, {"Game/start.py": script,
+                                      "Game/traceback.txt": b'Traceback\nFile "start.py", line 1\nValueError'},
+                      log="\n=== 2026-10-10 10:00:00 Proton\n=== exited with code 1 after 4s\n")
+    log = root / "Game/traceback.txt"
+    os.utime(log, (1800000000, 1800000000))
+    d = await core.diagnose_game(e.id)
+    finding = next(f for f in d["findings"] if f["key"] == "script-location")
+    assert not finding["fix"] and "confidential" not in str(d)
+    os.utime(log, (1, 1))
+    assert not any(f["key"].startswith("script-") for f in (await core.diagnose_game(e.id))["findings"])
+
+
+@pytest.mark.parametrize("ref", ["../other.py", "/other.py", "C:/other.py", "link.py", "other.exe", "long.py"])
+def test_untrusted_script_paths(tmp_path, ref):
+    from ezgd.library import game_files
+    root = tmp_path / "game"
+    root.mkdir()
+    (tmp_path / "other.py").write_text("open('Title.png')")
+    (root / "link.py").symlink_to(tmp_path / "other.py")
+    (root / "other.exe").write_text("open('Title.png')")
+    (root / "long.py").write_text("x" * 3000)
+    ctx = SimpleNamespace(exe=root / "game.exe", entry=SimpleNamespace(install_path=str(root)),
+                          run_started=0, everything=f'File "{ref}", line 1\nFileNotFoundError')
+    assert not game_files.script_findings(ctx)
