@@ -104,6 +104,24 @@ def failure(run):
 
 def rank_generated(generated, rows, pattern):
     """Only reuse a trial ID which this game generated independently."""
-    winners = {row.get("generator") for row in rows if row.get("pattern") == pattern
-               and row.get("player") is True and row.get("generator")}
-    return sorted(generated, key=lambda g: g.get("gen_id") not in winners)
+    votes = {}
+    for row in rows:
+        gid = row.get("generator")
+        if not gid or row.get("pattern") != pattern or row.get("confirmed_setup") is False:
+            continue
+        outcome = row.get("player")
+        if outcome is None and row.get("automatic") is False:
+            outcome = False
+        if outcome is None and row.get("play_verified") and not row.get("observed_issues"):
+            outcome = True
+        if isinstance(outcome, bool):
+            votes.setdefault(gid, {})[row.get("entry")] = 1 if outcome else -1
+
+    def ranked(item):
+        outcomes = votes.get(item.get("gen_id"), {})
+        if not outcomes:
+            return item
+        score = sum(outcomes.values()) / (len(outcomes) + 2)
+        return dict(item, effectiveness=score, verified_games=len(outcomes))
+
+    return sorted(map(ranked, generated), key=lambda item: -item.get("effectiveness", 0))

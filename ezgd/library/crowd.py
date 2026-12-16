@@ -62,6 +62,13 @@ def _anonymous_fix(fx: dict) -> dict | None:
     return c
 
 
+def confirmed(solved, rows):
+    """A trial-only fix stays local until a player confirms it on the matching setup."""
+    verified = {row["id"] for row in rows if row.get("id") and row.get("player") is True
+                and not row.get("rolled_back") and row.get("confirmed_setup")}
+    return [rec for rec in solved if not rec.get("attempt") or rec["attempt"] in verified]
+
+
 def reports(solved: list[dict], machine: dict, sent: set[str]) -> tuple[list[dict], list[str]]:
     """This computer's solved failures as anonymous records not sent before: (records, their ids)."""
     from ezgd.library import tracer

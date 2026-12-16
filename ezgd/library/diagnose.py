@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ezgd.library import advisor
+from ezgd.library import advisor, game_files
 from ezgd.library.executables import find_executables, rank
 from ezgd.library.models import LibraryEntry
 from ezgd.platform.launcher import is_windows_binary
@@ -210,6 +210,9 @@ _RUNTIME_DLLS: list[tuple[str, str, str]] = [
     (r"(msvcr120|msvcp120|vcomp120|mfc120u?)\.dll", "vcrun2013", "Microsoft Visual C++ 2013 runtime"),
     (r"(msvcr110|msvcp110|vcomp110|mfc110u?)\.dll", "vcrun2012", "Microsoft Visual C++ 2012 runtime"),
     (r"(msvcr100|msvcp100|vcomp100|mfc100u?)\.dll", "vcrun2010", "Microsoft Visual C++ 2010 runtime"),
+    (r"(msvcr80|msvcp80|mfc80u?)\.dll", "vcrun2005", "Microsoft Visual C++ 2005 runtime"),
+    (r"(dplayx|dpnet|dpnhpast)\.dll", "directplay", "DirectPlay"),
+    (r"(dmusic|dmime|dmloader|dmsynth)\.dll", "directmusic", "DirectMusic"),
     (r"(msvcr90|msvcp90)\.dll", "vcrun2008", "Microsoft Visual C++ 2008 runtime"),
     (r"d3dx9_\d+\.dll", "d3dx9", "DirectX 9 extensions (d3dx9)"),
     (r"d3dx10(_\d+)?\.dll", "d3dx10", "DirectX 10 extensions (d3dx10)"),
@@ -2155,7 +2158,7 @@ def r_network(c: Context) -> list[Finding]:
     return out
 
 
-RULES = [r_loading, r_error_box, r_screen_text, r_integrity, r_emulator, r_fix_archive, r_missing_dll, r_unimplemented, r_imports, r_dotnet, r_steam, r_steam_client, r_anticheat, r_vulkan, r_dx12, r_media,
+RULES = [game_files.findings, r_loading, r_error_box, r_screen_text, r_integrity, r_emulator, r_fix_archive, r_missing_dll, r_unimplemented, r_imports, r_dotnet, r_steam, r_steam_client, r_anticheat, r_vulkan, r_dx12, r_media,
          r_crash, r_minidump, r_prefix, r_quick_exit, r_native, r_system, r_protondb, r_old_prefix, r_advisor,
          r_overlay, r_empress, r_fonts, r_display, r_display_mode, r_disk, r_writable, r_onlinefix_missing, r_regression, r_exit_code, r_override_files,
          r_steam_reference, r_redist, r_engine_crash, r_mixed_prefix, r_heap, r_filesystem, r_play_crash, r_system_log, r_probe, r_performance, r_network]

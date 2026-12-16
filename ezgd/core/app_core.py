@@ -1811,6 +1811,9 @@ class AppCore:
         e = self.library.get(entry_id)
         if self._attempt:
             self._winning_generator = gen_id or ""
+            if gen_id and not self._pattern:
+                self._pattern = repair_planner.pattern(self.library.get(entry_id), self._attempt_symptom,
+                                                       self._first_diagnosis.get("findings") or [])
             self._trial_setup = repair_state.digest(overrides)
         if gen_id and problems and not self._attempt:
             exe = Path(e.executable) if e.executable else None
@@ -1991,7 +1994,7 @@ class AppCore:
         return rel.tag
 
     # fixes "Fix my game" applies on its own: strong evidence, reversible or additive, no admin rights, no download
-    AUTO_FIX_KINDS = ("repair_prefix", "repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive",
+    AUTO_FIX_KINDS = ("asset_case", "repair_prefix", "repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive",
                       "set_executable", "winetricks", "enable_fix", "launch_args", "restore_setup", "set_overrides",
                       "separate_prefix")
     AUTO_FIX_CONFIDENCE = 0.7
@@ -2047,7 +2050,7 @@ class AppCore:
             return
         rows = repair_reports.load(self._attempts_path())
         row = next((r for r in reversed(rows) if r.get("id") == attempt), None)
-        if row and (field == "player" or "player" not in row):
+        if row and (field in ("player", "confirmed_setup") or "player" not in row):
             row[field] = worked
             _save_json(self._attempts_path(), rows)
 
@@ -2087,6 +2090,7 @@ class AppCore:
             recent = self.repair_history(entry_id)["recent"]
             if not recent or recent[-1].get("id") != attempt or follow.get("attempt", attempt) != attempt:
                 raise SourceError("This repair has been superseded. Open the latest repair history.")
+            self._update_attempt(attempt, "confirmed_setup", self._matches_repair(entry_id, attempt))
             self._update_attempt(attempt, "player", worked)
             rec.update(attempt=attempt, symptom=recent[-1].get("symptom", ""))
             if not follow:
@@ -2112,6 +2116,8 @@ class AppCore:
                 repair_state.write(path, dict(sorted(profiles.items(), key=lambda item: item[1]["at"])[-24:]))
             except OSError:
                 log.exception("could not store verified launch profile")
+        if worked and attempt and self._matches_repair(entry_id, attempt):
+            self._publish_memory()
         if not worked and attempt:
             from ezgd.library import tracer
             tracer.forget(self._memory_path(), e.title, float(recent[-1].get("started", recent[-1]["at"])))
@@ -2646,8 +2652,10 @@ class AppCore:
         fx = tracer.proton_fix(p) if p is not None else None
         if fx is not None and not any(f.get("proton_kind") for f in fixes):
             fixes = [*fixes, fx]
-        tracer.remember(self._memory_path(), first, engine, title, fixes, overrides, labels)
-        self._publish_memory()
+        attempt = getattr(self, "_attempt", None)
+        tracer.remember(self._memory_path(), first, engine, title, fixes, overrides, labels, attempt=attempt)
+        if not attempt:
+            self._publish_memory()
 
     def _recall(self, cur, engine, e) -> list:
         """Failures solved before that look like ``cur`` (this computer's memory and everyone's)."""
@@ -2704,7 +2712,8 @@ class AppCore:
             sent_file = self.paths.data / "crowd_sent.json"
             sent = crowd.load_sent(sent_file)
             solved = tracer._load_memory(self._memory_path())["solved"]
-            records, ids = crowd.reports(solved, machine.profile(), sent)
+            eligible = crowd.confirmed(solved, repair_reports.load(self._attempts_path()))
+            records, ids = crowd.reports(eligible, machine.profile(), sent)
             if not records:
                 return 0
             body = json.dumps(crowd.seal({"v": 1, "records": records[:20]}, crowd_keys.ENCRYPT_KEY)).encode()
@@ -3378,7 +3387,7 @@ class AppCore:
                "Config backups remain beside the originals.")
         return msg + (" Preserved newer changes to " + ", ".join(skipped) if skipped else "")
 
-    FIX_LABELS = {"repair_prefix": "recovering the game's prefix", "repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
+    FIX_LABELS = {"asset_case": "recovering a game asset", "repair_prefix": "recovering the game's prefix", "repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
                   "winetricks": "installing a component", "enable_fix": "switching on a fix",
                   "set_executable": "choosing another executable", "add_args": "adding launch options",
                   "launch_args": "fixing the launch options", "proton": "switching Proton",
@@ -3393,6 +3402,15 @@ class AppCore:
             # these change the prefix (where the saves are): zip the saves first
             await asyncio.to_thread(self._protect_saves, entry_id)
         originals = {}
+        if kind == "asset_case":
+            from ezgd.library import game_files
+            entry = self.library.get(entry_id)
+            pair = game_files.case_pair(Path(entry.executable).parent, value)
+            if not pair or not entry.install_path or self.library.is_running(entry_id):
+                raise SourceError("Cannot safely restore this game asset.")
+            self.library._inside_game(entry, *pair)
+            edits = [{"path": str(pair[1])}]
+            originals = {pair[1]: None}
         if kind in ("edit", "write_file"):
             edits = json.loads(value) if kind == "edit" else [json.loads(value)]
             self.library._inside_game(self.library.get(entry_id), *(item["path"] for item in edits))

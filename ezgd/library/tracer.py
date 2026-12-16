@@ -1132,7 +1132,7 @@ def has_evidence(sig: dict) -> bool:
 
 
 def remember(path: Path, t: Trace, engine: str | None, game: str, fixes: list[dict], overrides: dict,
-             labels: list[str], machine: dict | None = None) -> None:
+             labels: list[str], machine: dict | None = None, *, attempt: str | None = None) -> None:
     """A failure that was solved: its fingerprint, what solved it (``fixes``: GeneratedFix dicts that rebuild
     the change for any game; ``overrides``: the exact change, reused only for the same game) and the computer it
     happened on (the same-looking failure can have another cause elsewhere)."""
@@ -1143,7 +1143,7 @@ def remember(path: Path, t: Trace, engine: str | None, game: str, fixes: list[di
     data = _load_memory(path)
     data["solved"] = [r for r in data["solved"] if not (r.get("game") == game and _sig_id(r.get("sig", {})) ==
                                                         _sig_id(sig))]
-    data["solved"].append({"sig": sig, "game": game, "fixes": fixes, "overrides": overrides, "labels": labels,
+    data["solved"].append({"sig": sig, "attempt": attempt, "game": game, "fixes": fixes, "overrides": overrides, "labels": labels,
                            "at": _time.time(), "machine": machine if machine is not None else _this_machine()})
     _save_memory(path, data)
 

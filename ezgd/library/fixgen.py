@@ -368,7 +368,8 @@ def _audio(ctx, symptom: str) -> list[GeneratedFix]:
     out = [GeneratedFix("audio:latency", "Larger audio buffer",
                         "Crackling or missing sound under PipeWire is often a too-small buffer; this sets "
                         "PULSE_LATENCY_MSEC=90 for the game.", env={"PULSE_LATENCY_MSEC": "90"})]
-    shipped = [p.name.lower() for p in ctx.exe.parent.glob("xaudio2_*.dll")]
+    shipped = [p.name.lower() for p in ctx.exe.parent.iterdir()
+               if re.fullmatch(r"xaudio2_[0-9]+(?:redist)?\.dll", p.name, re.I) and p.is_file()]
     if shipped:
         out.append(GeneratedFix("audio:native-xaudio", "Use the game's own XAudio2",
                                 f"The game ships {', '.join(shipped)}; loading it instead of Wine's version fixes "
@@ -638,6 +639,32 @@ def _d3d8(ctx, symptom, findings, deep) -> list[GeneratedFix]:
                          options=["dxvk_d3d8"])]
 
 
+def _legacy_media(ctx, symptom, findings, deep):
+    info = _pe(ctx)
+    imports = set(info.imports + info.delay_imports) if info else set()
+    out = []
+    if _troubled(ctx, symptom, findings, deep) and "ddraw.dll" in imports:
+        out.append(GeneratedFix("legacy:ddraw", "Test Wine's built-in DirectDraw",
+                                "The game imports DirectDraw. Test without the local graphics wrapper.",
+                                dll_overrides={"ddraw": "b"}))
+    text = ctx.everything[-128000:]
+    for key, pattern, modules, verbs in (
+            ("directplay", r"DirectPlay|dplayx", {"dplayx.dll", "dpnet.dll"}, ["directplay"]),
+            ("directmusic", r"DirectMusic|dmloader", {"dmusic.dll", "dmloader.dll"}, ["directmusic"]),
+            ("directshow", r"DirectShow|quartz|IGraphBuilder", {"quartz.dll", "devenum.dll"},
+             ["devenum", "quartz"])):
+        if re.search(rf"(?im)^.*(?:{pattern}).{{0,96}}(?:fail|error|not registered|not found|not implemented)", text):
+            out.append(GeneratedFix("media:" + key, "Test " + key + " components in the copy",
+                                    "The game log reports a component failure" +
+                                    (" and the executable imports it." if imports & modules else "."),
+                                    winetricks=verbs))
+    if (symptom == "no_sound" or "openal" in text.lower()) and "openal32.dll" in imports:
+        out.append(GeneratedFix("audio:openal", "Test the OpenAL audio runtime",
+                                "The game loads OpenAL. Check whether installing it restores audio.",
+                                winetricks=["openal"]))
+    return out
+
+
 def _wow64(ctx, symptom, findings, deep) -> list[GeneratedFix]:
     info = _pe(ctx)
     if info is None or not info.is32 or not _troubled(ctx, symptom, findings, deep):
@@ -730,6 +757,7 @@ def generate(ctx, findings: list[dict], symptom: str = "", learned: list[dict] |
     if any(f["key"] == "display-mode" for f in findings):      # it could not switch the screen mode: windowed
         fixes += _windowed(ctx, "black_screen")
     fixes += _unity_graphics_jobs(ctx, symptom, findings)
+    fixes += _legacy_media(ctx, symptom, findings, deep)
     fixes += _audio(ctx, symptom)
     fixes += _memory(ctx, symptom if not deep else "crash_later", findings)
     fixes += _community(ctx)

@@ -139,7 +139,8 @@ def test_cross_game_pattern_and_older_profile(tmp_path):
     (Path(e.executable).parent / "UnityPlayer.dll").touch()
     key = planner.pattern(e, "black_screen", [])
     generated = [dict(gen_id="a"), dict(gen_id="b")]
-    assert key and planner.rank_generated(generated, [dict(pattern=key, player=True, generator="b")], key)[0] == generated[1]
+    ranked = planner.rank_generated(generated, [dict(pattern=key, player=True, generator="b")], key)
+    assert key and ranked[0]["gen_id"] == "b" and ranked[0]["effectiveness"] > 0
     profiles = {"old": dict(install=e.added_at, settings=dict(executable=e.executable), symptom="", at=1)}
     assert not planner.prior_setup(profiles, "new", [], e, "")[0]
     assert planner.prior_setup(profiles, "new", [dict(key="regression")], e, "")[0] == profiles["old"]
@@ -187,3 +188,63 @@ async def test_identical_strategy_failures(core, tmp_path, monkeypatch, mode, ex
         core._repair_steps = []
         runs = await core._run_candidates(e.id, candidates, adaptive=False)
         assert len(runs) == expected + 1 and runs[-1]["label"] == "other"
+
+
+@pytest.mark.parametrize("library,verb", [("msvcr80.dll", "vcrun2005"), ("dplayx.dll", "directplay"),
+                                           ("dmloader.dll", "directmusic")])
+def test_legacy_dependency(library, verb):
+    assert diagnose._runtime_for(library)[0] == verb
+
+
+def test_media_evidence(tmp_path):
+    entry, _ = game(tmp_path, ["ddraw.dll", "quartz.dll", "openal32.dll"])
+    ctx = SimpleNamespace(entry=entry, exe=Path(entry.executable), everything="DirectShow stream failed")
+    found = {item.gen_id: item for item in fixgen._legacy_media(ctx, "no_start", [], False)}
+    assert found["media:directshow"].winetricks == ["devenum", "quartz"]
+    assert found["legacy:ddraw"].dll_overrides == {"ddraw": "b"}
+    ctx.everything = ""
+    assert [item.gen_id for item in fixgen._legacy_media(ctx, "no_sound", [], False)] == ["audio:openal"]
+
+
+async def test_repair_case_and_undo(core, tmp_path):
+    log = "\n=== 2026-10-10 10:00:00 Proton\nFailed to load 'Title.png'\n=== exited with code 1 after 4s\n"
+    e, root = install(core, tmp_path, {"Game/title.PNG": b"image"}, log=log)
+    result = await core.fix_my_game(e.id, test=False)
+    assert result["applied"] and (root / "Game/Title.png").read_bytes() == b"image"
+    await core.undo_last_repair(e.id)
+    assert not (root / "Game/Title.png").exists()
+    assert (root / "Game/title.PNG").read_bytes() == b"image"
+
+
+@pytest.mark.parametrize("name", ["../Title.png", "/Title.png", "Title.exe", "Title.js", "Title.dll",
+                                   "linked/Title.png", "Title.png"])
+def test_ambiguous_or_unsafe_case_correction(tmp_path, name):
+    from ezgd.library import game_files
+    root = tmp_path / "game"
+    root.mkdir()
+    for filename in ("title.png", "TITLE.PNG", "title.js", "title.exe", "title.dll"):
+        (root / filename).write_bytes(b"x")
+    (tmp_path / "title.png").write_bytes(b"outside")
+    (root / "linked").symlink_to(tmp_path)
+    assert game_files.case_pair(root, name) is None
+
+
+def test_only_share_after_matching_confirmation():
+    from ezgd.library import crowd
+    solved = [dict(attempt="case")]
+    for values in ({}, dict(player=False), dict(player=True, confirmed_setup=False),
+                   dict(player=True, confirmed_setup=True, rolled_back=True)):
+        assert not crowd.confirmed(solved, [dict(id="case", **values)])
+    assert crowd.confirmed(solved, [dict(id="case", player=True, confirmed_setup=True)]) == solved
+
+
+def test_rank_one_vote_per_game_and_ignore_changed_setup():
+    from ezgd.library.repair_planner import rank_generated
+    generated = [dict(gen_id="a"), dict(gen_id="b"), dict(gen_id="c")]
+    votes = [dict(generator="a", pattern="p", entry=1, player=True)] * 20 + [
+        dict(generator="a", pattern="p", entry=1, player=False),
+        dict(generator="b", pattern="p", entry=2, player=True),
+        dict(generator="c", pattern="p", entry=3, player=False, confirmed_setup=False)]
+    ranked = rank_generated(generated, votes, "p")
+    assert [r["gen_id"] for r in ranked] == ["b", "c", "a"]
+    assert ranked[-1]["verified_games"] == 1

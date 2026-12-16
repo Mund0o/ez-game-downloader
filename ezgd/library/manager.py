@@ -2379,7 +2379,11 @@ class LibraryManager:
         for g in gen:
             cands.insert(1 if g.get("learned_from") else len(cands), {
                 "label": g["label"] + (f" (worked for {g['learned_from']})" if g.get("learned_from") else ""),
-                "overrides": g["overrides"], "gen_id": g["gen_id"], "generated": True})
+                "overrides": g["overrides"], "gen_id": g["gen_id"], "generated": True,
+                "effectiveness": g.get("effectiveness", 0),
+                "why": (f"Based on outcomes in {g['verified_games']} game(s) with this failure."
+                        if g.get("verified_games") else g.get("why", ""))})
+        cands[1:] = sorted(cands[1:], key=lambda item: -item.get("effectiveness", 0))
         if getattr(self, "trial_symptom", "") in ("mods", "settings"):
             preferred = ("disable:", "mods:", "toggle:no-") if self.trial_symptom == "mods" else ("clean:",)
             cands[1:] = sorted(cands[1:], key=lambda c: not (c.get("gen_id") or "").startswith(preferred))
@@ -2459,7 +2463,7 @@ class LibraryManager:
         return dst, "a fresh prefix (no compatible prefix was available)"
 
     # runtimes worth carrying into a test prefix of another Proton (quick to install; .NET is not)
-    CARRY_VERBS = ("vcrun", "d3dx", "d3dcompiler", "xact", "xinput", "physx", "msxml", "vb6run", "xna", "faudio")
+    CARRY_VERBS = ("directplay", "directmusic", "quartz", "devenum", "openal", "vcrun", "d3dx", "d3dcompiler", "xact", "xinput", "physx", "msxml", "vb6run", "xna", "faudio")
 
     def _trial_base(self, entry_id: int, proton_name: str | None) -> Path | None:
         """A prepared prefix for testing ``proton_name`` (kept and reused: tests copy it in an instant)."""
@@ -3191,6 +3195,15 @@ class LibraryManager:
                 raise LibraryError(f"{value} is not installed.")
             self.update(entry_id, proton_version=value)
             return f"The game now uses {value}."
+        if kind == "asset_case":
+            from ezgd.library import game_files
+            if not e.install_path or not e.executable or self.is_running(entry_id):
+                raise LibraryError("Stop the game before repairing its assets.")
+            self._inside_game(e, e.executable)
+            try:
+                return game_files.correct_case(Path(e.executable).parent, value)
+            except (OSError, ValueError) as exc:
+                raise LibraryError(str(exc)) from exc
         if kind == "repair_prefix":
             return self.repair_prefix(entry_id)
         if kind == "reset_prefix":
