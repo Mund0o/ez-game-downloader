@@ -61,6 +61,12 @@ def findings(ctx):
     if not ctx.entry.install_path or not root.resolve().is_relative_to(Path(ctx.entry.install_path).resolve()):
         return []
     out, seen = [], set()
+    denial = DENIED.search(ctx.everything[-64000:])
+    if denial and readonly_config(root, denial[1]):
+        out.append(Finding("read-only-config", "A game settings file is read-only",
+                           "If you want this game to save its settings, allow writes for your account only. "
+                           "Keep it read-only if you locked these settings deliberately.",
+                           .84, [denial[0]], Fix("allow_settings_write", denial[1], "Allow settings changes")))
     for match in MISSING.finditer(ctx.everything[-64000:]):
         name = match[1].replace("\\", "/")
         if name in seen:
@@ -164,3 +170,33 @@ def script_findings(ctx):
                                "Check the original game files or an update to the affected script.",
                                .48, [where]))
     return out
+
+
+DENIED = re.compile(r"""(?:permission denied|access is denied|eacces):?\s+['"]([^'"\r\n]{1,220})['"]""", re.I)
+
+
+def readonly_config(root, name):
+    """Only offer a per-file change for a private, player-owned configuration."""
+    import stat
+    if not hasattr(os, "fchmod") or not name.lower().endswith((".ini", ".cfg")):
+        return None
+    path = local_path(root, name)
+    if path and path.is_file():
+        st = path.stat()
+        if (st.st_uid == os.getuid() and st.st_nlink == 1 and st.st_size <= LIMIT
+                and stat.S_IMODE(st.st_mode) in (0o400, 0o440, 0o444)):
+            return path
+    return None
+
+
+def allow_settings_write(root, name):
+    import stat
+    path = readonly_config(root, name)
+    if not path:
+        raise ValueError("The game settings file or permissions changed.")
+    with path.open("rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not readonly_config(root, name) or not os.path.samestat(st, path.stat()):
+            raise ValueError("The file changed during the check.")
+        os.fchmod(stream.fileno(), stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
+    return f"Allowed your account to update {path.name}."

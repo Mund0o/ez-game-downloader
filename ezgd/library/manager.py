@@ -3195,12 +3195,14 @@ class LibraryManager:
                 raise LibraryError(f"{value} is not installed.")
             self.update(entry_id, proton_version=value)
             return f"The game now uses {value}."
-        if kind == "asset_case":
+        if kind in ("asset_case", "allow_settings_write"):
             from ezgd.library import game_files
             if not e.install_path or not e.executable or self.is_running(entry_id):
                 raise LibraryError("Stop the game before repairing its assets.")
             self._inside_game(e, e.executable)
             try:
+                if kind == "allow_settings_write":
+                    return game_files.allow_settings_write(Path(e.executable).parent, value)
                 return game_files.correct_case(Path(e.executable).parent, value)
             except (OSError, ValueError) as exc:
                 raise LibraryError(str(exc)) from exc

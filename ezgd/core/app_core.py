@@ -1689,7 +1689,7 @@ class AppCore:
             family = repair_planner.strategy(cand)
             if (family and getattr(self, "_attempt", None) and self._mode != "deep"
                     and stalled.get(family, (None, 0))[1] >= 3 and not cand.get("adaptive")):
-                self._repair_steps.append(f"Skipped {cand['label']} after three identical failures. Deep retries it.")
+                self._repair_steps.append(f"Skipped {cand['label']} after three matching failures. Deep retries it.")
                 continue
             if (getattr(self, "_attempt", None) and self._resume_count and cand["overrides"]
                     and repair_state.digest(cand["overrides"]) in self._resume_failed):
@@ -3387,7 +3387,8 @@ class AppCore:
                "Config backups remain beside the originals.")
         return msg + (" Preserved newer changes to " + ", ".join(skipped) if skipped else "")
 
-    FIX_LABELS = {"asset_case": "recovering a game asset", "repair_prefix": "recovering the game's prefix", "repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
+    FIX_LABELS = {"allow_settings_write": "allowing the game to save settings",
+                  "asset_case": "recovering a game asset", "repair_prefix": "recovering the game's prefix", "repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
                   "winetricks": "installing a component", "enable_fix": "switching on a fix",
                   "set_executable": "choosing another executable", "add_args": "adding launch options",
                   "launch_args": "fixing the launch options", "proton": "switching Proton",
@@ -3649,6 +3650,12 @@ class AppCore:
                 self._explain_soon(entry_id, played, code)        # a failed start: say why right away
             return
         frozen = crashed or entry_id in getattr(self, "_freezes", {})
+        if code == 0 and not frozen and p.get("attempt"):
+            watch = self._play_checks.get(entry_id)
+            played_check = repair_state.read(self._state_file(entry_id, "played"))
+            if (watch and watch.attempt == p["attempt"] and (watch.timer == "menu" or watch.issues)
+                    or played_check.get("attempt") == p["attempt"] and played_check.get("timer") == "menu"):
+                return  # A long stay at the menu is not a verified repair.
         if not frozen and code in NORMAL_EXITS and (code != 0 or played < 120 or p.get("needs_player")):
             return  # wait for a session that tells us more
         try:

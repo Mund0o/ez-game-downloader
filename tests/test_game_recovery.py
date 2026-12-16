@@ -300,3 +300,33 @@ def test_untrusted_script_paths(tmp_path, ref):
     ctx = SimpleNamespace(exe=root / "game.exe", entry=SimpleNamespace(install_path=str(root)),
                           run_started=0, everything=f'File "{ref}", line 1\nFileNotFoundError')
     assert not game_files.script_findings(ctx)
+
+
+async def test_locked_config_is_an_explicit_choice(core, tmp_path):
+    import os
+    if not hasattr(os, "fchmod"):
+        pytest.skip("Linux permission check")
+    log = "\n=== 2026-10-10 10:00:00 Proton\nPermission denied: 'user.ini'\n=== exited with code 1 after 4s\n"
+    e, root = install(core, tmp_path, {"Game/user.ini": b"locked"}, log=log)
+    target = root / "Game/user.ini"
+    target.chmod(0o444)
+    result = await core.diagnose_game(e.id)
+    fx = next(f["fix"] for f in result["findings"] if f["key"] == "read-only-config")
+    assert fx["kind"] not in core.AUTO_FIX_KINDS and target.stat().st_mode & 0o777 == 0o444
+    await core.apply_fix(e.id, fx["kind"], fx["value"])
+    assert target.stat().st_mode & 0o777 == 0o644 and target.read_bytes() == b"locked"
+
+
+async def test_menu_time_never_credits_a_success(core, tmp_path, monkeypatch):
+    from ezgd.library import gameplay
+    import time
+    e, _ = install(core, tmp_path, {})
+    watch = gameplay.Watch("check", "")
+    watch.observe("Main menu", 20)
+    core._play_checks[e.id] = watch
+    pending = {str(e.id): dict(attempt="check", at=time.time())}
+    monkeypatch.setattr(core, "_matches_repair", lambda *a: pytest.fail("menu credited as a real launch"))
+    core._finish_session(e.id, 0, 1500, pending.copy())
+    del core._play_checks[e.id]
+    repair_state.write(core._state_file(e.id, "played"), watch.result(ended=True))
+    core._finish_session(e.id, 0, 1500, pending.copy())
