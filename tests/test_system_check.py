@@ -48,7 +48,8 @@ def test_the_dialog_installs_what_is_ticked(ui, qtbot, monkeypatch):
     assert "★ Highly recommended" in texts
     for key in ("gamemode", "mangohud", "gamescope"):
         dlg.checks[key].setChecked(False)
-    qtbot.waitUntil(lambda: "gamescope" not in dlg.plan_label.text(), timeout=5000)
+    qtbot.waitUntil(lambda: "Will install: umu-launcher" in dlg.plan_label.text()
+                      and "gamescope" not in dlg.plan_label.text(), timeout=5000)
     assert "Will install: umu-launcher" in dlg.plan_label.text() and dlg.install_btn.isEnabled()
     dlg.checks["umu"].setChecked(False)
     assert "Nothing selected" in dlg.plan_label.text() and not dlg.install_btn.isEnabled()
@@ -108,3 +109,26 @@ def test_the_dialog_shows_the_apps_own_7zip_without_a_tick(ui, qtbot, monkeypatc
     assert "Nothing selected" in dlg.plan_label.text()
     dlg._live.stop()
     dlg.reject()
+
+
+def test_old_package_plans_cannot_overwrite_new_selection():
+    from types import SimpleNamespace
+    from ezgd.ui.dialogs.system import SystemCheckDialog
+
+    pending, shown = [], []
+    button = SimpleNamespace(setEnabled=lambda enabled: None)
+    dlg = SimpleNamespace(_plan_request=0, selected={"gamescope", "umu"}, copy_btn=button, install_btn=button,
+                          plan_label=SimpleNamespace(setText=lambda text: None),
+                          bridge=SimpleNamespace(call=lambda keys, callback, **kwargs: pending.append(callback)),
+                          core=SimpleNamespace(system_install_plan=lambda keys: keys), _plan=shown.append)
+    SystemCheckDialog._refresh_plan(dlg)
+    dlg.selected.remove("gamescope")
+    SystemCheckDialog._refresh_plan(dlg)
+    pending[1]("only umu")
+    pending[0]("gamescope and umu")
+    assert shown == ["only umu"]
+    SystemCheckDialog._refresh_plan(dlg)
+    dlg.selected.clear()
+    SystemCheckDialog._refresh_plan(dlg)
+    pending[2]("only umu")
+    assert shown == ["only umu"]

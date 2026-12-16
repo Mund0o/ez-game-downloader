@@ -55,6 +55,7 @@ class SystemCheckDialog(QDialog):
         row.addWidget(bb)
         lay.addLayout(row)
         self._command = ""
+        self._plan_request = 0
         self.selected: set[str] = set()      # missing tools ticked for installing (all of them at first)
         self._seen: set[str] = set()         # missing tools already shown (a newly missing one starts ticked)
         self.checks: dict[str, QCheckBox] = {}
@@ -71,13 +72,22 @@ class SystemCheckDialog(QDialog):
         self.bridge.call(self.core.system_status(), self._status, owner=self)
 
     def _refresh_plan(self) -> None:
+        # Package discovery runs on worker threads. Older replies can arrive last.
+        self._plan_request += 1
+        request = self._plan_request
+        self._command = ""
+        self.install_btn.setEnabled(False)
+        self.copy_btn.setEnabled(False)
         if not self.selected:
-            self._command = ""
             self.plan_label.setText("Nothing selected — tick the tools you want to install.")
-            self.install_btn.setEnabled(False)
-            self.copy_btn.setEnabled(False)
             return
-        self.bridge.call(self.core.system_install_plan(sorted(self.selected)), self._plan, owner=self)
+        self.plan_label.setText("Checking selected tools…")
+
+        def ready(plan):
+            if request == self._plan_request:
+                self._plan(plan)
+
+        self.bridge.call(self.core.system_install_plan(sorted(self.selected)), ready, owner=self)
 
     def _toggle(self, key: str, on: bool) -> None:
         if on:
