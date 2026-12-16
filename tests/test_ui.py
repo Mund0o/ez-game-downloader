@@ -1605,3 +1605,34 @@ def test_library_search_never_launches_a_hidden_selection(ui, qtbot, tmp_path, m
     assert launched == ["Second"]
     page.filter.clear()
     assert page.current_id in page.entries
+
+
+def test_library_refresh_preserves_pending_selection_and_updates_running_filter(ui, monkeypatch):
+    from ezgd.library.models import LibraryEntry, LibraryStatus
+
+    win, _, _ = ui
+    page = win.pages["library"]
+    monkeypatch.setattr(page, "_render", lambda eid: setattr(page, "current_id", eid))
+    games = [LibraryEntry(title=f"Game {i:04}", id=i, status=LibraryStatus.INSTALLED,
+                          executable="/play", cover_url=f"cover{i}") for i in range(1, 501)]
+    page._loaded(games)
+    row = page.list.item(100)
+    page._last_select = time.monotonic()
+    page.list.setCurrentItem(row)
+    assert page._select_timer.isActive()
+    games[100].title += " updated"
+    page._loaded(games)
+    assert page.list.currentItem() is row and page.current_id == 101
+    assert "updated" in row.text() and not page._select_timer.isActive()
+    page.filter_kind.setCurrentIndex(page.filter_kind.findData("running"))
+    assert page.current_id is None
+    page._running_loaded([101])
+    assert page.current_id == 101 and "Running" in row.text()
+    page.game_state({"id": 101, "running": False})
+    assert row.isHidden() and page.current_id is None
+    page.select(200)
+    assert page.current_id == 200 and not page.list.currentItem().isHidden()
+    games[199].organize["favorite"] = True
+    page._loaded(games[:200])
+    assert page.list.currentRow() == 0 and page.current_id == 200
+    assert "cover500" not in page._cover_urls and len(page._rows) == 200

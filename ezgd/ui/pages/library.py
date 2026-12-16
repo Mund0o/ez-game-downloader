@@ -272,6 +272,8 @@ class LibraryPage(QWidget):
         self.actions = actions
         self.bridge = actions.bridge
         self.entries: dict[int, object] = {}
+        self._rows: dict[int, QListWidgetItem] = {}  # insertion order follows the sorted list
+        self._cover_urls: set[str] = set()
         self.env: dict = {"protons": [], "proton_details": [], "steam_root": None, "linux": False, "wine": False,
                           "steam_users": []}
         self.current_id: int | None = None
@@ -356,6 +358,7 @@ class LibraryPage(QWidget):
             "QListWidget::item:selected, QListWidget::item:hover { background: transparent; }"
         )
         self.list.setSpacing(2)
+        self.list.setUniformItemSizes(True)  # the delegate uses a fixed row height
         self.list.currentItemChanged.connect(self._selected)
         self._pending_id = None
         self._select_timer = QTimer(self)
@@ -421,9 +424,10 @@ class LibraryPage(QWidget):
         self.bridge.call(self.bridge.core.library_call("suspended_ids"), self._suspended_loaded, owner=self)
 
     def _suspended_loaded(self, ids: list[int]) -> None:
+        changed = self.suspended.symmetric_difference(ids)
         self.suspended = set(ids)
-        self._refresh_items()
-        if self.current_id in self.suspended:
+        self._refresh_items(changed)
+        if self.current_id in changed:
             self._render(self.current_id)
 
     def _env_loaded(self, env: dict) -> None:
@@ -432,25 +436,36 @@ class LibraryPage(QWidget):
             self._render(self.current_id)
 
     def _running_loaded(self, ids: list[int]) -> None:
+        changed = self.running.symmetric_difference(ids)
         self.running = set(ids)
-        self._refresh_items()
+        self._refresh_items(changed)
+        if changed and self.filter_kind.currentData() == "running":
+            self._apply_filter()
 
     def _loaded(self, entries: list) -> None:
         self.entries = {e.id: e for e in entries}
         self.actions.installed_keys = {e.dedup_key for e in entries}
-        keep = self.current_id
-        self.list.blockSignals(True)
-        self.list.clear()
+        self._cover_urls = {e.cover_url for e in entries if e.cover_url}
+        keep = self._pending_id if self._select_timer.isActive() else self.current_id
+        self._select_timer.stop()
         self._fill_kinds(entries)
         how = self.sort.currentData() or "recent"
-        for e in sorted(entries, key=lambda x: sort_key(x, how)):
-            it = QListWidgetItem()
-            it.setData(Qt.UserRole, e.id)
-            it.setSizeHint(QSize(180, _LibraryItemDelegate.ROW_H))
-            self.list.addItem(it)
-            if e.id == keep:
-                self.list.setCurrentItem(it)
-        self.list.blockSignals(False)
+        order = [e.id for e in sorted(entries, key=lambda x: sort_key(x, how))]
+        # Leave Qt's rows, scroll position and selection intact on a routine refresh.
+        self.list.blockSignals(True)
+        try:
+            if order != list(self._rows):
+                self._rows.clear()
+                self.list.clear()
+                for eid in order:
+                    it = QListWidgetItem()
+                    it.setData(Qt.UserRole, eid)
+                    self.list.addItem(it)
+                    self._rows[eid] = it
+            if keep in self._rows and self.list.currentItem() is not self._rows[keep]:
+                self.list.setCurrentItem(self._rows[keep])
+        finally:
+            self.list.blockSignals(False)
         self._refresh_items()
 
         visible_entries = [e for e in entries if not e.hidden]
@@ -465,7 +480,7 @@ class LibraryPage(QWidget):
         self.summary.setText("  ·  ".join(parts))
 
         self._apply_filter()
-        if keep in self.entries and keep == self.current_id and self.list.currentItem() is not None:
+        if keep in self._rows and self.list.currentItem() is self._rows[keep]:
             self._render(keep)
         elif not entries:
             self._show_empty()
@@ -496,11 +511,13 @@ class LibraryPage(QWidget):
             return theme.CURRENT.warning
         return theme.CURRENT.success
 
-    def _refresh_items(self) -> None:
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            e = self.entries.get(it.data(Qt.UserRole))
-            if e is None:
+    def _refresh_items(self, changed: set[int] | None = None) -> None:
+        if changed is not None and not changed:
+            return
+        for eid in self._rows if changed is None else changed:
+            it = self._rows.get(eid)
+            e = self.entries.get(eid)
+            if it is None or e is None:
                 continue
             status = self._status_text(e)
             src = theme.source_name(e.source) if e.source else "Imported"
@@ -523,7 +540,7 @@ class LibraryPage(QWidget):
         return STATUS_TEXT.get(str(e.status), str(e.status))
 
     def _cover_ready(self, url: str) -> None:
-        if any(e.cover_url == url for e in self.entries.values()):
+        if url in self._cover_urls:
             self.list.viewport().update()
             if self.current_id and self.entries.get(self.current_id) and \
                     self.entries[self.current_id].cover_url == url:
@@ -538,11 +555,8 @@ class LibraryPage(QWidget):
         q = self.filter.text().strip().lower()
         kind = self.filter_kind.currentData()
         first = None
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            e = self.entries.get(it.data(Qt.UserRole))
-            if e is None:
-                continue
+        for eid, it in self._rows.items():
+            e = self.entries[eid]
             ok = not q or q in e.title.lower()
             if kind == "hidden":
                 ok = ok and e.hidden
@@ -687,7 +701,9 @@ class LibraryPage(QWidget):
             e = self.entries.get(gid)
             if e is not None and played >= 60:
                 self.actions.toasts.show("Session ended", f"{e.title}: played {playtime_text(played)}.")
-        self._refresh_items()
+        self._refresh_items({gid})
+        if self.filter_kind.currentData() == "running":
+            self._apply_filter()
         if gid == self.current_id:
             self._render(gid)
 
@@ -1338,14 +1354,17 @@ class LibraryPage(QWidget):
         return page
 
     def select(self, entry_id: int) -> None:
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == entry_id:
-                self._last_select = 0.0
-                self.list.setCurrentRow(i)
-                if self.current_id != entry_id:
-                    self._select_timer.stop()
-                    self._render(entry_id)
-                return
+        item = self._rows.get(entry_id)
+        if item is None:
+            return
+        if item.isHidden():
+            self.filter.clear()
+            self.filter_kind.setCurrentIndex(self.filter_kind.findData("hidden") if self.entries[entry_id].hidden else 0)
+        self._last_select = 0.0
+        self.list.setCurrentItem(item)
+        if self.current_id != entry_id:
+            self._select_timer.stop()
+            self._render(entry_id)
 
     # ---------------------------------------------------------- interrupted installs
     def _show_interrupted(self, e, info: dict | None) -> None:
