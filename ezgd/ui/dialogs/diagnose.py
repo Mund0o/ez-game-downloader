@@ -254,6 +254,8 @@ class DiagnoseDialog(QDialog):
                 layout.addWidget(button("Undo last settings change", on_click=undo_saved))
             self.body.addWidget(self._section("Repair history · " + self.entry.title, content,
                                               expanded="player" not in latest and (latest["status"] in ("fixed", "trying") or latest.get("verify_play", False))))
+        if data.get("mod_undo"):
+            self.body.addWidget(button("Restore disabled add-ons", on_click=lambda: self._change_mods()))
         if data.get("script_undo"):
             def undo_scripts():
                 def done(msg):
@@ -263,6 +265,13 @@ class DiagnoseDialog(QDialog):
                 self.bridge.call(self.core.undo_script_repair(self.entry.id), done,
                                  lambda err: self.actions.fail("Could not restore scripts", err), owner=self)
             self.body.addWidget(button("Undo last script repair", on_click=undo_scripts))
+        measured = data.get("benchmark")
+        if measured and measured["cases"]:
+            self.body.addWidget(self._section("Super Deep results on this PC", label(
+                f"{measured['confirmed']}/{measured['cases']} confirmed repairs ({measured['rate']}%) · "
+                f"{measured['startup']} passed startup · {measured['gameplay']} passed gameplay · "
+                f"{measured['failed']} unresolved · {measured['unanswered']} awaiting confirmation. "
+                "Counts the latest check per game version, problem and hardware setup.", wrap=True)))
         if data.get("statistics"):
             text = ("Across games on this PC. Unanswered attempts count only in the overall total. Stopped and incomplete checks "
                     "are excluded.\n\n" + "\n\n".join(data["statistics"]))
@@ -408,10 +417,17 @@ class DiagnoseDialog(QDialog):
                                  lambda msg: (self.actions.toasts.show("Undo", msg), self.refresh()),
                                  lambda err: self.actions.fail("Could not undo these changes", err), owner=self)
             cl.addWidget(button("Undo settings changes", on_click=undo))
+        if v.get("attempt") and (v.get("analysis") or {}).get("conflict"):
+            cl.addWidget(button("Disable the conflicting add-ons", on_click=lambda: self._change_mods(v["attempt"])))
         self.body.insertWidget(0, c)
         self.summary.setText({"cancelled": "Stopped.", "seen": "Check complete.", "trying": "Awaiting gameplay.",
                               "fixed": "Done.", "changed": "Repairs applied.",
                               "nothing": "Nothing to repair automatically."}.get(v["status"], "Done — not fixed."))
+
+    def _change_mods(self, attempt=None):
+        self.bridge.call(self.core.change_verified_mods(self.entry.id, attempt),
+                         lambda msg: (self.actions.toasts.show("Add-ons", msg), self.refresh()),
+                         lambda err: self.actions.fail("Could not change add-ons", err), owner=self)
 
     def _install_ge(self, tag: str) -> None:
         self.ge_btn.setEnabled(False)

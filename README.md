@@ -710,6 +710,17 @@ and a test prefix. These copies isolate file edits but do not confine a running 
 A menu check establishes startup only. Gameplay observations and player feedback are recorded separately.
 The release gate also disables sending Super Deep outcomes. This separate sharing option defaults to off.
 
+Super Deep shares the launch-target checks, error tracing, crash memory, and late-crash
+follow-up used by other Diagnose modes. Failed tests can lead to additional fixes in the
+same trial setup. New archive recovery compares files against a matching installed build.
+A recovered prefix keeps the original beside it. If a plugin conflict is isolated, the
+player decides whether to disable the affected add-ons. Repair history can restore them.
+
+Repair results count one case per game, build, symptom and hardware setup. Unanswered and
+unresolved cases stay in the total. Confirming a repair requires feedback on the matching
+setup. A changed game, driver or Proton environment prompts another check. Local recipes
+rank independently generated options and cannot supply commands or file contents.
+
 For maintainers, the local data directory's `diagnosis/super-deep.json` can limit test launches
 (`launches` 3–40, default 24), script edits (`edits` 1–10, default 6) and successful runs
 (`confirmations` 2–5, default 2). Custom Proton builds require a local name-to-fingerprint

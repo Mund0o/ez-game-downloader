@@ -149,6 +149,10 @@ def _newest(paths) -> Path | None:
 
 def engine_of(exe: Path) -> str | None:
     d = exe.parent
+    if (d / "data.win").is_file() and (d / "options.ini").is_file():
+        return "GameMaker"
+    if (d / "bin/engine.dll").is_file() and any(d.glob("*/gameinfo.txt")):
+        return "Source"
     if (d / "UnityPlayer.dll").exists() or any(d.glob("*_Data/globalgamemanagers")):
         return "Unity"
     if re.search(r"-Win(64|32)-Shipping\.exe$", exe.name, re.I) or (d.parent.parent / "Engine").is_dir() or \

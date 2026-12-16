@@ -113,3 +113,36 @@ def preferences(entry, changes, evidence):
                                "Factory defaults for damaged fields", before, after)
         except (ValueError, RecursionError, OSError, configparser.Error):
             continue
+
+
+def specific(entry, evidence, symptom, choices, current):
+    """Keep the base Proton fixed for layer comparisons. Only use installed variants."""
+    engine = diagnose.engine_of(Path(entry.executable))
+    options = entry.launch_args or ""
+    result = []
+    if primary := renderer(entry, evidence):
+        result.append(primary)
+    display = re.search(r"(?i)(?:fullscreen|swapchain|display mode|resolution).*(?:fail|error|invalid)", evidence)
+    if display and not re.search(r"(?i)window|fullscreen|screen-width", options):
+        flags = {"Source": "-windowed -w 1280 -h 720", "Unity": "-screen-fullscreen 0 -screen-width 1280 -screen-height 720",
+                 "Unreal Engine": "-windowed -ResX=1280 -ResY=720", "Godot": "--windowed --resolution 1280x720",
+                 "RPG Maker / NW.js": "--window-size=1280,720"}
+        if engine in flags:
+            result.append(dict(label=f"{engine} safe display mode",
+                               overrides=dict(launch_args=advisor.with_game_args(options, flags[engine]))))
+        elif engine == "Ren'Py":
+            result.append(dict(label="Ren'Py windowed mode",
+                               overrides=dict(launch_args=fixgen.with_env(options, {"RENPY_DISABLE_FULLSCREEN": "1"}))))
+    legacy = re.search(r"(?i)dxvk|d3d(?:9|10|11)|dxgi", evidence)
+    modern = re.search(r"(?i)vkd3d|d3d12", evidence)
+    if current and (legacy or modern):
+        for choice in choices:
+            name = choice["overrides"].get("proton_version", "")
+            if ((legacy and name.startswith(current.name + " + DXVK "))
+                    or (modern and name.startswith(current.name + " + VKD3D-Proton "))):
+                result.append(choice)
+    if legacy and not modern and (engine in ("GameMaker", "Source") or symptom == "black_screen"):
+        cfg = entry.compat_config.to_dict()
+        cfg["options"] = sorted(set(cfg["options"]) | {"wined3d"})
+        result.append(dict(label=f"{engine or 'DirectX'} via WineD3D", overrides={"compat": cfg}))
+    return result

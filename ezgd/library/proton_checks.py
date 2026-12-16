@@ -31,7 +31,7 @@ def graphics_logs(directory):
     return "\n".join(chunks)[-96000:]
 
 
-def fingerprint(tool, cancel=None):
+def fingerprint(tool, cancel=None, *, base=None):
     """Pin a custom distribution's contents, including the location of internal links."""
     root = tool.path.resolve()
     rows = []
@@ -44,7 +44,8 @@ def fingerprint(tool, cancel=None):
             trial_lab.check_cancel(cancel)
             path = Path(parent) / name
             if path.is_symlink():
-                if not path.resolve(strict=True).is_relative_to(root):
+                resolved = path.resolve(strict=True)
+                if not resolved.is_relative_to(root) and (not base or not resolved.is_relative_to(base.resolve())):
                     raise ValueError("External Proton link")
                 content = "link:" + os.readlink(path)
             elif path.is_dir():
@@ -67,7 +68,16 @@ def allowed(library, tool, pins, cancel):
                 and any(tool.path.resolve() == (lib / "steamapps/common").resolve() / tool.name
                         for lib in steam.library_folders(root))):
             return True
-        return bool(pins.get(tool.name)) and fingerprint(tool, cancel) == pins[tool.name]
+        if not pins.get(tool.name):
+            return False
+        from ezgd.library import dxlayers
+        base = dxlayers.base_of(tool.path)
+        if base:
+            parent = next((p for p in library.protons() if p.path.resolve() == base.resolve()
+                           and not dxlayers.base_of(p.path)), None)
+            if not parent or not allowed(library, parent, pins, cancel):
+                return False
+        return fingerprint(tool, cancel, base=base) == pins[tool.name]
     except InterruptedError:
         raise
     except (ValueError, RuntimeError, OSError):
@@ -86,9 +96,12 @@ def scan(entry, prefix, tool, evidence):
     executable = Path(entry.executable)
     local = _images(executable.parent)
     providers, cache, missing, gaps = {}, {}, {}, []
-    queue, seen = [executable], set()
+    dependencies, seen = [], set()
+    queue = [(executable, [executable.name], None)]
+    logged_missing = {name.lower() for name in re.findall(
+        r"(?im)\b([\w.-]+\.dll)\b[^\n]{0,200}(?:not found|missing|bad exe format)", evidence)}
     while queue and len(seen) < 32:
-        path = queue.pop(0)
+        path, route, required = queue.pop(0)
         if path in seen or path.is_symlink():
             continue
         seen.add(path)
@@ -96,18 +109,26 @@ def scan(entry, prefix, tool, evidence):
         if not info or info.machine not in (pe.MACHINE_I386, pe.MACHINE_AMD64):
             continue
         bits = info.bits
+        if required and bits != required:
+            dependencies.append(dict(chain=route, issue="architecture mismatch", required=required, found=bits))
+            continue
         if bits not in providers:
             arch = "x86_64-windows" if bits == 64 else "i386-windows"
-            windows = prefix / "pfx/drive_c/windows"
+            windows = (prefix / "pfx" if (prefix / "pfx").is_dir() else prefix) / "drive_c/windows"
             dirs = [windows / ("syswow64" if bits == 32 else "system32")]
             if tool:
                 dirs += [tool.path / "files" / lib / "wine" / arch for lib in ("lib", "lib64")]
             providers[bits] = [_images(d) for d in dirs]
         for dll in dict.fromkeys(info.imports + info.delay_imports):
             if dll in local and dll in info.imports and local[dll] not in seen and len(queue) < 32:
-                queue.append(local[dll])
+                queue.append((local[dll], route + [dll], bits))
             runtime = diagnose._runtime_for(dll)
-            if not runtime and dll not in info.functions:
+            if not re.fullmatch(r"[\w.-]{1,160}", dll):
+                continue
+            if not runtime and dll not in info.functions and dll not in logged_missing and dll not in local:
+                if (dll in info.imports and not dll.startswith(("api-ms-", "ext-ms-"))
+                        and not any(dll in folder for folder in providers[bits])):
+                    dependencies.append(dict(chain=route + [dll], issue="provider not located", required=bits))
                 continue
             available = None
             for directory in [local, *providers[bits]]:
@@ -120,14 +141,17 @@ def scan(entry, prefix, tool, evidence):
                 if provider and provider.machine == info.machine:
                     available = provider
                     break
-            logged = re.search(r"(?im)^.*\b" + re.escape(dll) + r"\b.*(?:not found|missing|bad exe format)", evidence)
+            logged = dll in logged_missing
+            if not available and (logged or dll in info.imports):
+                dependencies.append(dict(chain=route + [dll], issue="load failure" if logged else "provider not located",
+                                         required=bits))
             if runtime and runtime[0] != "dotnet48" and (logged or (not available and dll in info.imports)):
                 missing[(runtime[0], bits, dll)] = runtime[1]
             if available and available.exports is not None:
                 for function in sorted(info.functions.get(dll, set()) - available.exports)[:16]:
                     gaps.append({"dll": dll, "function": function, "bits": bits, "optional": dll not in info.imports})
     requirements = [dict(verb=v, bits=b, dll=d, component=title) for (v, b, d), title in missing.items()]
-    return {"runtime": requirements, "api_gaps": gaps[:64],
+    return {"dependencies": dependencies[:128], "runtime": requirements, "api_gaps": gaps[:64],
             "unimplemented": re.findall(r"(?i)unimplemented function ([\w.@-]{1,128})", evidence)[:20]}
 
 

@@ -2433,10 +2433,10 @@ class LibraryManager:
                     return pairs
         return pairs
 
-    def _trial_prefix(self, entry_id: int, n: int, proton_name: str | None = None) -> tuple[Path, str]:
+    def _trial_prefix(self, entry_id: int, n: int, proton_name: str | None = None, *, source=None) -> tuple[Path, str]:
         """A throw-away copy of the game's prefix (instant reflink copy where the filesystem supports it) — or of
         the prefix of the tested Proton's kind; a fresh one when that Proton cannot use either."""
-        src = self.prefix_source_for(entry_id, proton_name)
+        src = source or self.prefix_source_for(entry_id, proton_name)
         dst = self.paths.prefixes / f"trial-{entry_id}-{n}"
         if dst.exists():
             shutil.rmtree(dst, ignore_errors=True)
@@ -2543,7 +2543,11 @@ class LibraryManager:
         if self.is_running(entry_id):
             raise LibraryError("Stop the game first.")
         try:
-            prefix, how = self._trial_prefix(entry_id, n, cand["overrides"].get("proton_version"))
+            seed = getattr(trial_entry, "_recovery_prefix", None)
+            kwargs = {"source": seed} if seed else {}
+            prefix, how = self._trial_prefix(entry_id, n, cand["overrides"].get("proton_version"), **kwargs)
+            if seed:
+                how = "rebuilt prefix with migrated game data"
         except LibraryError as exc:
             return dict(cand, outcome="error", seconds=0, detail=str(exc), comparable=False)
         log_path = self.paths.logs / f"trial-{entry_id}.log"
@@ -2554,8 +2558,15 @@ class LibraryManager:
         try:
             if cancel is not None and cancel.is_set():
                 return dict(result, outcome="cancelled", detail="Stopped", seconds=0)
+            if getattr(trial_entry, "_profile_dirs", None):
+                from ezgd.library import environment_repair
+                environment_repair.directories(prefix, trial_entry._profile_dirs)
             edits = cand["overrides"].get("edits") or []
             if edits:                                  # config edits: on the trial copy, or undone right after
+                if trial_entry:
+                    from ezgd.library import advanced
+                    edits = advanced.remap(edits, self.get(entry_id), trial_entry,
+                                           self.prefix_dir(entry_id), prefix)
                 edited = fixgen.apply_edits(edits, (self.prefix_dir(entry_id), prefix))
             verbs = cand["overrides"].get("winetricks") or []
             if verbs:                                  # components / Windows version: into the copy, then test
@@ -2580,7 +2591,12 @@ class LibraryManager:
             if deep:
                 self._trace_calls_in(entry_id, prefix, cand["overrides"].get("proton_version"))
             opts = {"trial_entry": trial_entry} if trial_entry else {}
-            plan = self.launch_plan(entry_id, {**cand["overrides"], "prefix_dir": str(prefix)}, **opts)
+            launch = {**cand["overrides"], "prefix_dir": str(prefix)}
+            if trial_entry and launch.get("executable"):
+                from ezgd.library import advanced
+                launch["executable"] = str(advanced.redirect(Path(launch["executable"]),
+                                           Path(self.get(entry_id).install_path), Path(trial_entry.install_path)))
+            plan = self.launch_plan(entry_id, launch, **opts)
             plan.env = {**plan.env, **self.GRAPHICS_LOG_ENV,
                         "WINEDEBUG": self.DIAGNOSTIC_WINEDEBUG + (self.DEEP_WINEDEBUG if deep else "")}
             if trial_entry:
@@ -2783,7 +2799,7 @@ class LibraryManager:
             # A previous script traceback must not count as a reproduced failure.
             since = wall_start if self.script_trial == entry_id else time.time() - secs - 5
             try:
-                exe = Path(cand["overrides"].get("executable") or (trial_entry or self.get(entry_id)).executable or "")
+                exe = Path(launch.get("executable") or (trial_entry or self.get(entry_id)).executable or "")
                 name, eng = _dg.engine_logs(exe, prefix, _dg.engine_of(exe))
                 if name and Path(name).stat().st_mtime < since:
                     eng = ""                              # older than this test

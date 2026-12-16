@@ -1843,6 +1843,11 @@ class AppCore:
         report = await asyncio.to_thread(integrity.check, recs, pw, self.settings.settings.unrar_tool or None)
         if report.issues:
             protected = await asyncio.to_thread(script_repair.protected_paths, self.paths.data, self.library.get(entry_id))
+            disabled = repair_state.read(self._state_file(entry_id, "disabled-mods"))
+            if disabled.get("names"):
+                root = Path(self.library.get(entry_id).install_path)
+                report.issues = [i for i in report.issues if not any(
+                    (Path(i.dest) / i.rel).is_relative_to(root / name) for name in disabled["names"])]
             report.issues = [i for i in report.issues if i.kind != "damaged"
                              or (Path(i.dest) / i.rel).resolve() not in protected]
         return report
@@ -1874,6 +1879,15 @@ class AppCore:
                         step["text"] = findings[0]["explanation"]
             if not evidence and not getattr(self, "_attempt", None):
                 d["history"] = self.repair_history(entry_id)
+                if script_repair.SUPER_DEEP_READY:
+                    from ezgd.library import advanced
+                    latest = next((row for row in reversed(d["history"]["recent"]) if row.get("environment")), None)
+                    if latest:
+                        now = await asyncio.to_thread(advanced.environment, self.library, e)
+                        changed = advanced.drift(latest["environment"], now)
+                        if changed:
+                            d["facts"].insert(0, "Changed since the last Super Deep check · " + ", ".join(changed)
+                                               + ". Run Super Deep again to retest the previous repair.")
                 watch = self._play_checks.get(entry_id)
                 d["watching"] = watch is not None and watch.start is None
                 played = repair_state.read(self._state_file(entry_id, "played"))
@@ -2038,7 +2052,9 @@ class AppCore:
                 row["report"] = row.get("report", "") + "\n" + repair_reports.play_summary(played)
                 row["play_note"] = gameplay.describe(played)
         return {"recent": mine[-20:], "statistics": repair_reports.statistics(rows),
+                "benchmark": repair_reports.benchmark(rows) if script_repair.SUPER_DEEP_READY else None,
                 "script_undo": bool(script_repair.backups(self.paths.data, entry_id)),
+                "mod_undo": self._state_file(entry_id, "disabled-mods").is_file(),
                 "undo": self._state_file(entry_id, "undo").is_file()}
 
     def _save_attempt(self, entry_id, symptom, result):
@@ -2053,6 +2069,10 @@ class AppCore:
         rows.append({"setup": repair_state.digest(repairs.launch_settings(entry)), "build": repair_state.build(entry),
                      "pattern": self._pattern, "generator": self._winning_generator,
                      "trial_setup": getattr(self, "_trial_setup", ""),
+                     "mode": result.get("mode", "standard"),
+                     "menu_verified": bool(result.get("checked") == "repeated menu checks"),
+                     "recipe": result.get("recipe"),
+                     "environment": (result.get("analysis") or {}).get("environment"),
                      "scope": result.get("scope"),
                      "binary": result.get("binary"), "hardware": result.get("hardware"),
                      "context": self._initial_context, "failed": failed[-64:], "id": self._attempt,
@@ -2068,7 +2088,8 @@ class AppCore:
             return
         rows = repair_reports.load(self._attempts_path())
         row = next((r for r in reversed(rows) if r.get("id") == attempt), None)
-        if row and (field in ("player", "confirmed_setup") or "player" not in row):
+        if row and (field in ("player", "confirmed_setup", "rolled_back", "observed_issues", "play_verified")
+                    or "player" not in row):
             row[field] = worked
             _save_json(self._attempts_path(), rows)
 
@@ -2110,6 +2131,13 @@ class AppCore:
                 raise SourceError("This repair has been superseded. Open the latest repair history.")
             self._update_attempt(attempt, "confirmed_setup", self._matches_repair(entry_id, attempt))
             self._update_attempt(attempt, "player", worked)
+            if (recent[-1].get("recipe") and self._matches_repair(entry_id, attempt)
+                    and script_repair.SUPER_DEEP_READY):
+                from ezgd.library import advanced
+                try:
+                    await asyncio.to_thread(advanced.record_recipe, self.paths.data, recent[-1], worked)
+                except OSError:
+                    log.warning("Could not save the local Super Deep recipe.")
             rec.update(attempt=attempt, symptom=recent[-1].get("symptom", ""))
             if not follow:
                 follow = recent[-1]
@@ -2258,7 +2286,11 @@ class AppCore:
                         if pending.get(str(entry_id), {}).get("attempt") == self._attempt:
                             pending[str(entry_id)]["before"] = result["before"]
                             self._write_followups(pending)
-                if symptom in ("controller", "online", "load_save") and result["status"] in ("fixed", "seen"):
+                unavailable = any((run.get("probe") or {}).get("cause") in
+                                  {"none-connected", "unavailable", "steam-off", "firewall"}
+                                  for run in result.get("trials", []))
+                if (not unavailable and symptom in ("controller", "online", "load_save")
+                        and result["status"] in ("fixed", "seen")):
                     # Opening a device or socket cannot prove that the game accepted input or joined a match.
                     if result["status"] == "fixed":
                         result["status"] = "trying"
@@ -2282,6 +2314,9 @@ class AppCore:
                         result["failures"].append("Could not save Undo for the next app session.")
                 try:
                     if mode == "super_deep" and result.get("analysis"):
+                        from ezgd.library import advanced
+                        result["analysis"]["environment"] = await asyncio.to_thread(
+                            advanced.environment, self.library, self.library.get(entry_id))
                         repair_state.write(self._state_file(entry_id, "super-deep"),
                                            {"attempt": self._attempt, "analysis": result["analysis"]})
                     self._save_attempt(entry_id, symptom, result)
@@ -2375,18 +2410,20 @@ class AppCore:
         self._config_undo[entry_id] = (before["at"], {})
         step("Checking the game", "running", "files, Steam setup, fix archives, logs and your system")
         d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
-        if self._mode == "super_deep":
-            from ezgd.library.super_deep import Session
-            if not test or background or self._resume_count:
-                raise SourceError("Run Super Deep manually with testing enabled.")
-            return await Session(self, e, step).run(d, symptom, before)
+        advanced = self._mode == "super_deep"
+        if advanced and (not test or background or self._resume_count):
+            raise SourceError("Run Super Deep manually with testing enabled.")
         step("Checking the game", "done", d["summary"] + (f" — {self._watch_note()}" if self._watch_note() else ""))
         self._check_stop()
         # Repair a missing launch target before trying to collect launch evidence.
         for _ in range(2):
             if e.executable and Path(e.executable).is_file():
                 break
-            await self._auto_repair(entry_id, d["findings"], self._repair_applied, step, "Repairing")
+            targets = d["findings"]
+            if advanced:
+                targets = [f for f in targets if (f.get("fix") or {}).get("kind") in
+                           ("repair_files", "set_executable")]
+            await self._auto_repair(entry_id, targets, self._repair_applied, step, "Repairing")
             e = self.library.get(entry_id)
             d = await self.diagnose_game(entry_id, symptom)
         if not e.executable or not Path(e.executable).is_file():
@@ -2398,6 +2435,17 @@ class AppCore:
                 self._attempt_symptom = symptom
                 step("Checking the game", "done", "Detected " + symptom.replace("_", " "))
         late = self._late_crash(entry_id, symptom)
+        if advanced:
+            from ezgd.library.super_deep import Session
+            session = Session(self, e, step)
+            if symptom == "load_save":
+                from ezgd.library import crashes
+                record = crashes.latest(self.paths.data, entry_id, since=time.time() - 14 * 86400)
+                evidence = (crashes.evidence(record) or {}) if record else {}
+                if gameplay.failed_loading_save((evidence.get("text") or "") + (evidence.get("extra") or "")):
+                    late = record
+            session.late = late
+            return await session.run(d, symptom, before)
         if late is not None and test:
             # it crashed (or froze) while played, minutes in: a 45-second test cannot show that crash — start from
             # the real one, and let the next play sessions judge the change
@@ -2658,6 +2706,24 @@ class AppCore:
         from ezgd.library import tracer
         return tracer.trace(ev.get("text") or "", exe, exit_code=ev.get("exit_code"), seconds=ev.get("seconds"),
                             ran=ev.get("exit_code") is None, extra=ev.get("extra") or "")
+
+    def _trace_suspects(self, cur, e, engine, good):
+        """All repair modes use the last working run, trace analysis and local crash memory."""
+        from ezgd.library import tracer
+        chain, suspects = tracer.follow(cur, e, good)
+        if good:
+            diff, more = tracer.compare(good, cur)
+            chain += diff
+            suspects = more + suspects
+            if good.get("proton_build") and cur.setup.get("proton_build") and \
+                    good["proton_build"] != cur.setup["proton_build"]:
+                p = self._proton_with_build(good["proton_build"])
+                if p is not None:
+                    suspects.append(tracer.Suspect(f"proton-build:{p.name}", f"Use {p.name}",
+                                                   f"It worked with {good['proton_build']}, which is {p.name}.",
+                                                   0.8, overrides={"proton_version": p.name}))
+        suspects = self._recall(cur, engine, e) + suspects
+        return chain, suspects
 
     def _finding_suspects(self, entry_id: int, d: dict, trace) -> list:
         """What the regular checks found in the same run, as suspects to test (after the traced ones)."""
@@ -2956,19 +3022,7 @@ class AppCore:
         while n < self.FOLLOW_STEPS and not self._trial_cancel.is_set():
             n += 1
             name = f"Following the error {n}"
-            chain, suspects = tracer.follow(cur, e, good)
-            if good:
-                diff, more = tracer.compare(good, cur)
-                chain += diff
-                suspects = more + suspects
-                if good.get("proton_build") and cur.setup.get("proton_build") and \
-                        good["proton_build"] != cur.setup["proton_build"]:
-                    p = self._proton_with_build(good["proton_build"])
-                    if p is not None:
-                        suspects.append(tracer.Suspect(f"proton-build:{p.name}", f"Use {p.name}",
-                                                       f"It worked with {good['proton_build']}, which is {p.name}.",
-                                                       0.8, overrides={"proton_version": p.name}))
-            suspects = self._recall(cur, engine, e) + suspects
+            chain, suspects = self._trace_suspects(cur, e, engine, good)
             suspects += await self._layer_suspects(entry_id, cur)
             d = await self.diagnose_game(entry_id, symptom, evidence=ev)      # the regular checks, same run
             suspects += self._finding_suspects(entry_id, d, cur)
@@ -3184,7 +3238,7 @@ class AppCore:
                 best[k] = x
         return chain, sorted(best.values(), key=lambda x: -x.confidence)
 
-    async def _fix_late_crash(self, entry_id: int, rec: dict, symptom: str, step, before: dict) -> dict:
+    async def _fix_late_crash(self, entry_id: int, rec: dict, symptom: str, step, before: dict, lab=None) -> dict:
         """A crash (or freeze) minutes into playing: start from the real one. Each idea is checked with a hidden
         start (the game must still start as well as before); the first that does is applied for real, on trial —
         the next play session decides: past the old crash time → kept; the same crash → undone, the next idea."""
@@ -3210,8 +3264,9 @@ class AppCore:
             say("Following the crash", "no idea to try", "done")
             return verdict
         say("Checking", "how far it gets with its current setup (hidden start)")
-        await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
-                                       1, self._trial_cancel)
+        if lab is None:
+            await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
+                                   1, self._trial_cancel)
         ok: list = []
         n = 1
         for sx in suspects:
@@ -3222,9 +3277,15 @@ class AppCore:
                 continue
             n += 1
             say("Checking", f"{sx.title} — {sx.why} (does it still start?)")
-            r = await self._test_setup(entry_id, {"label": sx.title, "overrides": ov}, n,
-                                        self._trial_cancel)
-            fine = repairs.passed(r)
+            if lab:
+                if not lab.supported(ov):
+                    continue
+                r = await lab.test(sx.title, ov)
+                fine = lab.accept(r) and await lab.confirm(sx.title, ov)
+            else:
+                r = await self._test_setup(entry_id, {"label": sx.title, "overrides": ov}, n,
+                                           self._trial_cancel)
+                fine = repairs.passed(r)
             say("Checking", f"{'✓' if fine else '✗'} {sx.title}: {r['detail']}")
             if fine:
                 ok.append((sx, ov))
@@ -3235,11 +3296,15 @@ class AppCore:
             return verdict
         sx, ov = ok[0]
         problems = [f"crash:{tracer._sig_id(rec.get('fingerprint') or {})}"]
+        if lab:
+            await lab.verify_source()
         msg = await self.apply_trial(entry_id, ov, sx.gen_id, problems)
         queue = [{"key": x.key, "title": x.title, "overrides": x.changes(e), "gen_id": x.gen_id,
                   "fix": x.fix.to_dict() if x.fix is not None else None}
                  for x in suspects if x is not sx and x.changes(e)
                  and _change_key(x.changes(e), e.executable) != _change_key(ov, e.executable)][:6]
+        if lab:
+            queue = []  # every subsequent change must pass another isolated test
         fol = self._followups()
         fol[str(entry_id)] = {"what": [sx.title], "keys": [f"trial:{sx.key}"], "at": time.time(),
                               "attempt": self._attempt, "symptom": "crash_later",
@@ -3381,6 +3446,35 @@ class AppCore:
                 self._repair_failures.append(f"{f['title']} — {exc}")
                 log.warning("Repair failed for entry %s: %s", entry_id, exc)
                 step(name, "running", f"✗ {f['title']}: {exc}")
+
+    async def change_verified_mods(self, entry_id, attempt=None):
+        from ezgd.library import environment_repair
+        self._check_stop()
+        entry = self.library.get(entry_id)
+        report = None
+        if attempt is not None:
+            self._require_super_deep()
+            record = repair_state.read(self._state_file(entry_id, "super-deep"))
+            report = record.get("analysis") or {}
+            if (record.get("attempt") != attempt or not report.get("conflict")
+                    or report.get("build") != repair_state.build(entry) or not self._matches_repair(entry_id, attempt)):
+                raise SourceError("Run the add-on check again before making changes.")
+        if self.library.is_running(entry_id):
+            raise SourceError("Close the game before changing add-ons.")
+        try:
+            await asyncio.to_thread(environment_repair.toggle_mods, entry,
+                                    self._state_file(entry_id, "disabled-mods"), report)
+        except (OSError, ValueError) as exc:
+            raise SourceError(str(exc)) from exc
+        if report:
+            self._update_attempt(attempt, "status", "trying")
+            self._update_attempt(attempt, "change", "Disabled verified conflicting add-ons")
+            self._update_attempt(attempt, "menu_verified", True)
+        else:
+            recent = self.repair_history(entry_id)["recent"]
+            if recent and recent[-1].get("change") == "Disabled verified conflicting add-ons":
+                self._update_attempt(recent[-1]["id"], "rolled_back", True)
+        return "Conflicting add-ons disabled. Repair history can restore them." if report else "Add-ons restored."
 
     async def undo_last_repair(self, entry_id):
         self._check_stop()
@@ -3677,7 +3771,9 @@ class AppCore:
                                        previous_crash=pending.get("previous_crash", False))
                 self._play_checks[eid] = watch
             if eid in self._freezes:
-                watch.issues.add("freeze")
+                state = watch.stall(elapsed)
+                if state in ("freeze", "memory-pressure"):
+                    watch.issues.add(state)
             if await asyncio.to_thread(watch.sample, self.library, self.library.get(eid), elapsed):
                 await self._finish_play_check(eid, watch)
 
@@ -3744,6 +3840,10 @@ class AppCore:
         if not recent or recent[-1].get("id") != attempt:
             return False
         entry = self.library.get(entry_id)
+        if recent[-1].get("environment"):
+            from ezgd.library import advanced
+            if advanced.drift(recent[-1]["environment"], advanced.environment(self.library, entry)):
+                return False
         return (recent[-1].get("build") == repair_state.build(entry)
                 and recent[-1].get("setup") == repair_state.digest(repairs.launch_settings(entry)))
 
@@ -3933,6 +4033,10 @@ class AppCore:
             if not old:
                 continue
             idle = old[-1][1] == ticks
+            if idle and (watch := self._play_checks.get(eid)) and watch.advanced:
+                state = watch.stall(self.library.session_seconds(eid) or 0)
+                if state in ("loading-progress", "shader-compilation"):
+                    continue
             if idle and eid not in self._freezes:
                 snap = await asyncio.to_thread(crashes.snapshot, pids)
                 self._freezes[eid] = {"at": time.time(), "snap": snap}
@@ -4253,6 +4357,23 @@ class AppCore:
             return "Your next session is measured (frame times, no overlay) — play a while, then open Diagnose."
         if kind == "repair_files":
             rep = await self.integrity_report(entry_id)
+            if rep and getattr(self, "_mode", "") == "super_deep" and self._attempt:
+                from ezgd.library import advanced
+                # Mutable settings and game data have their own copy-first verification.
+                root = Path(e.install_path)
+                allowed = []
+                for issue in rep.issues:
+                    file = Path(issue.dest) / issue.rel
+                    if file.suffix.lower() not in {".exe", ".dll", ".pck", ".win", ".vpk", ".uasset", ".bank"}:
+                        continue
+                    try:
+                        advanced.redirect(file, root, root)
+                    except ValueError:
+                        continue
+                    if not any(part.lower() in {"userdata", "mods", "plugins", "saves", "saved"}
+                               for part in file.relative_to(root).parts):
+                        allowed.append(issue)
+                rep.issues = allowed
             if rep is None or not rep.issues:
                 return "No damaged files were found any more."
             pw = await self.entry_password(entry_id)
@@ -4275,7 +4396,8 @@ class AppCore:
             self.library._auto_onlinefix_overrides(self.library.get(entry_id))   # a fix's proxy DLLs need it
             self.emit("library_changed", entry_id)
             gone = ""
-            if self.settings.settings.delete_archive_after_extract:
+            if (self.settings.settings.delete_archive_after_extract
+                    and not (getattr(self, "_mode", "") == "super_deep" and self._attempt)):
                 root = self.post.app_folder_of(archive)
                 if root is not None and await asyncio.to_thread(self.post._delete_archive, archive, root):
                     gone = " The archive was deleted (Settings: delete the archive after extracting)."

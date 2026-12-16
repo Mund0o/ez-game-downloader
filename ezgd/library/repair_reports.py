@@ -97,7 +97,7 @@ def history_text(rows: list[dict]) -> str:
     return "\n\n".join(lines)
 
 
-CAUSES = {"memory-growth", "fps-drop", "recurring-crash", "none-connected", "disconnected", "lost-handle", "unavailable", "none-seen", "doubled",
+CAUSES = {"memory-pressure", "memory-growth", "fps-drop", "recurring-crash", "none-connected", "disconnected", "lost-handle", "unavailable", "none-seen", "doubled",
           "doubled-steam", "ok", "steam-off", "firewall", "tls", "listening-only", "no-network",
           "not-seen", "silent", "no-stream", "muted-output", "muted-stream", "other-output", "save-load",
           "save-load-suspected", "join-failed", "controller-interruption", "freeze", "crash", "unknown"}
@@ -185,3 +185,29 @@ def save(folder: Path, text: str) -> Path:
                                      suffix=".txt", delete=False) as out:
         out.write(text)
     return Path(out.name)
+
+
+def benchmark(rows):
+    """One latest non-cancelled Super Deep result per game, build, symptom and hardware."""
+    cases = {}
+    for row in rows:
+        if row.get("mode") != "super_deep" or row.get("status") == "cancelled":
+            continue
+        key = (row.get("entry"), row.get("build"), row.get("symptom"), row.get("hardware"))
+        cases[key] = row
+    by_symptom = {}
+    total = dict(cases=0, startup=0, gameplay=0, confirmed=0, failed=0, unanswered=0)
+    for row in cases.values():
+        player = row.get("player") if row.get("confirmed_setup") is True else None
+        failed = (player is False or row.get("rolled_back") or row.get("automatic") is False
+                  or row.get("status") in ("not_fixed", "error") or row.get("observed_issues"))
+        outcome = dict(cases=1, startup=int(bool(row.get("menu_verified"))),
+                       gameplay=int(bool(row.get("play_verified")) and not failed),
+                       confirmed=int(player is True and not failed), failed=int(bool(failed)),
+                       unanswered=int(player is None and not failed))
+        summary = by_symptom.setdefault(row.get("symptom", ""), dict.fromkeys(total, 0))
+        for k, count in outcome.items():
+            summary[k] += count
+            total[k] += count
+    return dict(total, by_symptom=by_symptom,
+                rate=round(100 * total["confirmed"] / total["cases"], 1) if cases else None)

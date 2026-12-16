@@ -134,6 +134,11 @@ def _python(tree, line, number, error):
         if getattr(node, "lineno", 0) != number or node.end_lineno != number:
             continue
         start = len(line.encode()[:node.col_offset].decode())
+        if (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+                and isinstance(node.value, ast.Name) and node.value.id == "sys" and node.attr == "maxint"
+                and "AttributeError: module 'sys' has no attribute 'maxint'" in error
+                and line.startswith("sys.maxint", start)):
+            yield "python-maxsize", start, "sys.maxint", "sys.maxsize"
         if isinstance(node, ast.ImportFrom) and not node.level and node.module == "collections":
             missing = re.search(r"""ImportError: cannot import name ['"](\w+)['"] from ['"]collections['"]""", error)
             names = {alias.name for alias in node.names}
@@ -166,6 +171,11 @@ def _python(tree, line, number, error):
 
 # These substitutions preserve the argument list and do not introduce imports.
 CALLS = (
+    (".js", "js-parse-float", "Number.parseFloat", "parseFloat", r"TypeError: Number\.parseFloat is not a function"),
+    (".gd", "godot-amplitude", "db2linear", "db_to_linear", r"Function ['\"]db2linear\(\)['\"] not found"),
+    (".gd", "godot-decibels", "linear2db", "linear_to_db", r"Function ['\"]linear2db\(\)['\"] not found"),
+    (".gd", "godot-microseconds", "OS.get_ticks_usec", "Time.get_ticks_usec",
+     r"""(?:[Nn]onexistent function|[Ss]tatic function) ["']get_ticks_usec(?:\(\))?["'].*\bOS\b"""),
     (".lua", "lua-mod", "math.mod", "math.fmod", r"attempt to call (?:a nil value \(field 'mod'\)|field 'mod' \(a nil value\))"),
     (".js", "js-parse-int", "Number.parseInt", "parseInt", r"TypeError: Number\.parseInt is not a function"),
     (".gd", "godot-snap", "stepify", "snapped", r"Function ['\"]stepify\(\)['\"] not found"),
@@ -230,35 +240,62 @@ def _edits(path, root, text, line, number, error):
 
 
 def _imported_asset(entry, name, number, error, text):
-    """Follow one unambiguous Python import to a literal in a sibling constants file."""
+    """Follow bounded, unambiguous references. Never call a function from the game."""
     tree = ast.parse(text)
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.lineno == number
              and n.end_lineno == number and isinstance(n.func, ast.Name)
              and n.func.id in {"load", "loadImage", "loadTexture", "Image", "open"}
-             and not n.keywords and len(n.args) == 1 and isinstance(n.args[0], ast.Name)]
+             and not n.keywords and len(n.args) == 1]
     if len(calls) != 1:
         return
-    key = calls[0].args[0].id
-    if not key.isupper() or sum(isinstance(n, ast.Name) and n.id == key for n in ast.walk(tree)) != 1:
+    expr = calls[0].args[0]
+    target, source, seen = name, text, set()
+    before = _read(_target(entry, name))
+    for _ in range(8):
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            break
+        function = isinstance(expr, ast.Call) and not expr.args and not expr.keywords
+        ref = expr.func if function else expr
+        if not isinstance(ref, ast.Name) or (not function and not ref.id.isupper()):
+            return
+        key = ref.id
+        if (target, key) in seen or sum(isinstance(n, ast.Name) and n.id == key
+                and isinstance(n.ctx, ast.Load) for n in ast.walk(tree)) > 1:
+            return
+        seen.add((target, key))
+        bindings = []
+        for n in tree.body:
+            if isinstance(n, ast.ImportFrom) and not n.level and n.module and n.module.isidentifier():
+                bindings.extend((n.module, a.name) for a in n.names if (a.asname or a.name) == key)
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                if n.targets[0].id == key and not function:
+                    bindings.append(n.value)
+            if (function and isinstance(n, ast.FunctionDef) and n.name == key and not n.decorator_list
+                    and len(n.body) == 1 and isinstance(n.body[0], ast.Return)
+                    and not (n.args.args or n.args.posonlyargs or n.args.kwonlyargs or n.args.vararg or n.args.kwarg)):
+                bindings.append(n.body[0].value)
+        if len(bindings) != 1:
+            return
+        value = bindings[0]
+        if isinstance(value, tuple):
+            module, symbol = value
+            target = str(Path(target).with_name(module + ".py"))
+            before = _read(_target(entry, target))
+            source = before.decode("utf-8-sig")
+            tree = ast.parse(source)
+            if not all(isinstance(n, (ast.Assign, ast.ImportFrom, ast.FunctionDef)) for n in tree.body):
+                return
+            expr = ast.Name(id=symbol, ctx=ast.Load())
+            if function:
+                expr = ast.Call(func=expr, args=[], keywords=[])
+        else:
+            expr = value
+    else:
         return
-    imports = [i for i in tree.body if isinstance(i, ast.ImportFrom) and i.module and not i.level
-               and i.module.isidentifier() and any(a.name == key and not a.asname for a in i.names)]
-    if len(imports) != 1 or imports[0].lineno >= number:
+    literal = expr
+    if literal.lineno != literal.end_lineno or (target == name and literal.lineno == number):
         return
-    target = str(Path(name).with_name(imports[0].module + ".py"))
-    if name == target:
-        return
-    before = _read(_target(entry, target))
     encoding = "utf-8-sig" if before.startswith(b"\xef\xbb\xbf") else "utf-8"
-    source = before.decode(encoding)
-    constants = ast.parse(source)
-    if not all(isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
-               and isinstance(n.value, ast.Constant) for n in constants.body):
-        return
-    values = [n.value for n in constants.body if n.targets[0].id == key]
-    if len(values) != 1 or not isinstance(values[0].value, str):
-        return
-    literal = values[0]
     raw = literal.value
     if (not re.fullmatch(r"[a-zA-Z0-9_ ./-]{1,180}", raw)
             or raw not in game_files.MISSING.findall(error)

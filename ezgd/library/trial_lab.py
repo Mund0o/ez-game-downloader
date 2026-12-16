@@ -116,12 +116,13 @@ def installation(entry, scratch, cancel=None, *, disabled=(), patches=()):
         yield trial
 
 
-def references(entry, records, password, tool, cancel, scratch):
+def references(entry, records, password, tool, cancel, scratch, stage=None, staged=None):
     """Hash-match immutable assets and collect factory settings. Last archive wins.
     A difference may be intentional, so never restore arbitrary archive files to the live tree.
     """
     root = root_of(entry).resolve()
     items, notes = {}, []
+    payloads = {}
     for record in records:
         path, dest = Path(record["archive"]), Path(record["dest"]).resolve()
         if path.is_symlink() or not path.is_file():
@@ -159,13 +160,14 @@ def references(entry, records, password, tool, cancel, scratch):
         group = {}
         for file in files:
             _, rel, size = items[file]
-            if (file.is_symlink() or not file.is_file()
+            if (file.is_symlink() or (file.exists() and not file.is_file())
                     or not file.resolve().is_relative_to(root)):
                 continue
-            if not size or size < 0 or max(size, file.stat().st_size) > remaining:
+            actual = file.stat().st_size if file.is_file() else 0
+            if not size or size < 0 or max(size, actual) > remaining:
                 notes.append("Skipped oversized or unknown-size files")
                 continue
-            remaining -= max(size, file.stat().st_size)
+            remaining -= max(size, actual)
             group[rel] = (file, size)
         if not group:
             continue
@@ -178,14 +180,23 @@ def references(entry, records, password, tool, cancel, scratch):
                     check_cancel(cancel)
                     if source.is_symlink() or not source.is_file() or source.stat().st_size != size:
                         continue
-                    original = digest(file, cancel)
+                    original = digest(file, cancel) if file.is_file() else None
                     checked += 1
-                    if digest(source, cancel) == original:
+                    archived = digest(source, cancel)
+                    if archived == original:
                         if file == exe:
                             verified.add(path)
                     else:
                         name = file.relative_to(root).as_posix()
                         origins[name] = path
+                        if (stage and file.suffix.lower() in {".pak", ".assets", ".bundle", ".png", ".ogg"}
+                                and not any(part.startswith(".") or part.lower() in
+                                            {"mods", "plugins", "saves", "saved", "userdata", "workshop"}
+                                            for part in Path(name).parts)
+                                and not file.with_name(file.name + ".old").exists()):
+                            cached = stage / str(len(payloads))
+                            shutil.copyfile(source, cached)
+                            payloads[name] = cached, archived
                         changes[name] = (original, source.read_bytes() if size <= 1024 * 1024 and
                                          file.suffix.lower() in {".ini", ".cfg", ".json"} else None)
             except archives.ArchiveError:
@@ -194,6 +205,8 @@ def references(entry, records, password, tool, cancel, scratch):
         if payload and origins[name] not in verified:
             notes.append("No matching archived executable for factory preferences")
             changes[name] = (sha, None)
+    if staged is not None:
+        staged.update({name: item for name, item in payloads.items() if origins[name] in verified})
     return checked, changes, sorted(set(notes))
 
 

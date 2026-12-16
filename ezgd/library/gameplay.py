@@ -59,6 +59,11 @@ class Watch:
     previous_crash: bool = False
     trends: list = field(default_factory=list)
     measured_at: float = 0
+    last_activity: int = -1
+    activity: str = ""
+    retry_after: int = 0
+    retries: int = 0
+    missing_since: int | None = None
 
     def __post_init__(self):
         self.probe = probes.Probe(self.symptom) if self.symptom in ("controller", "online", "no_sound") else None
@@ -66,6 +71,36 @@ class Watch:
         self.pad = self.probe if self.symptom == "controller" else None
         if self.advanced and not self.pad:
             self.pad = probes.Probe("controller")
+
+    def retry_controller(self, library, entry, elapsed):
+        """Only reconnect a lost Steam virtual pad handle, never switch a native layout."""
+        if (not self.pad or self.pad.pad_check_failed or self.pad.opened or not self.pad.pad_losses
+                or entry.controller_profile == "native" or not any(p["virtual"] for p in self.pad.pads)):
+            self.missing_since = None
+            return
+        if self.missing_since is None:
+            self.missing_since = elapsed
+        if elapsed - self.missing_since < 10 or elapsed < self.retry_after or self.retries >= 3:
+            return
+        from ezgd.library.manager import LibraryError
+        self.retry_after = elapsed + 45
+        layout = library.input_layout
+        if layout.held or layout.watched != {entry.id}:
+            return
+        try:
+            self.retries += 1
+            library.reconnect_controller(entry.id)
+        except (LibraryError, OSError):
+            self.issues.add("controller-interruption")
+
+    def stall(self, elapsed):
+        if not self.advanced:
+            return "freeze"
+        if self.last_activity >= 0 and elapsed - self.last_activity < 45:
+            return self.activity
+        if re.search(r"(?i)out of (?:video )?memory|memory allocation failed", self.last_log[-4096:]):
+            return "memory-pressure"
+        return "freeze"
 
     def track(self, seconds, mb, perf):
         if self.trends and seconds < self.trends[-1][0] + 30:
@@ -125,6 +160,8 @@ class Watch:
         if self.advanced and self.start is not None:
             if self.pad and self.pad is not self.probe:
                 self.pad.sample(pids)
+            if self.symptom == "controller":
+                self.retry_controller(library, entry, elapsed)
             if not self.trends or self.seconds >= self.trends[-1][0] + 30:
                 perf = None
                 try:
@@ -140,6 +177,16 @@ class Watch:
         return self.seconds >= WINDOW
 
     def observe(self, text, elapsed=None):
+        if self.advanced and elapsed is not None:
+            for line in reversed(text[-2048:].splitlines()):
+                if line in self.last_log[-4096:]:
+                    continue
+                if re.search(r"(?i)compil.*shader|shader.*compil|building.*pipeline", line):
+                    self.activity, self.last_activity = "shader-compilation", elapsed
+                    break
+                if re.search(r"(?i)(?:loading|streaming|preparing).*\d+\s*%", line):
+                    self.activity, self.last_activity = "loading-progress", elapsed
+                    break
         self.last_log = text
         if elapsed is not None and ENTERED.search(text):
             self.entered(elapsed, "game")
@@ -176,7 +223,7 @@ class Watch:
                 "issues": sorted(issues), "peak_mb": self.peak_mb, "ended": ended,
                 "samples": self.samples, "symptom": self.symptom,
                 "disconnects": self.pad.pad_losses if self.pad else 0,
-                **({"trend": self.trends} if self.advanced else {}),
+                **({"trend": self.trends, "controller_retries": self.retries} if self.advanced else {}),
                 "connections": self.probe.connections if self.probe else 0}
 
 
