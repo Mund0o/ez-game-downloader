@@ -200,6 +200,7 @@ class QuickMenu(OwnAppId, QWidget):
         self.volume: int | None = None
         self.session: int | None = None
         self._pad_note = ""
+        self._report_note = ""
         self.busy = ""                     # "Suspending…" while an action is under way
         self.friends: dict | None = None   # Steam friends (core.steam_friends), asked for when the menu opens
         self.friends_error = ""
@@ -310,6 +311,7 @@ class QuickMenu(OwnAppId, QWidget):
 
     def _open(self, game, by_key: bool = False) -> None:
         self.game = game
+        self._report_note = ""
         self.opened_at = time.monotonic()
         self.view = "main"
         self._wide = 0.0
@@ -551,6 +553,30 @@ class QuickMenu(OwnAppId, QWidget):
         self._wide = float(v)
         self.update()
 
+    def _save_controller_report(self):
+        from ezgd.library import controller_log
+        from ezgd.ui.dialogs.controllers import download_folder
+        game = self.game
+        if game is None or self._report_note == "Saving…":
+            return
+
+        def show(message):
+            if self.game is game:
+                self._report_note = str(message)
+                self._build()
+                self.update()
+
+        def save(status):
+            try:
+                path = controller_log.save_report(download_folder(), controller_log.report(status))
+                show(f"Downloads / {path.name}")
+            except OSError as exc:
+                show(f"Could not save report. {exc}")
+
+        show("Saving…")
+        bridge = self.couch.bridge
+        bridge.call(bridge.core.library_call("controller_status", game.id), save, show, owner=self)
+
     def _retry_pad(self) -> None:
         game = self.game
         if game is None or self._pad_note == "Checking Steam Input…":
@@ -631,6 +657,10 @@ class QuickMenu(OwnAppId, QWidget):
             if sys.platform.startswith("linux") and not sus and self.couch.actions.settings.get("steam_input_layout", True):
                 rows.append(Row("reconnect", "Reconnect controller",
                                 self._pad_note or "Ask Steam for the gamepad layout again", action=self._retry_pad))
+            if sys.platform.startswith("linux"):
+                rows.append(Row("controller_report", "Save controller report",
+                                self._report_note or "Device IDs and connection events to Downloads · no upload",
+                                action=self._save_controller_report))
             if self.volume is not None:
                 val = "Muted" if self.volume == 0 else f"{self.volume} %"
                 rows.append(Row("volume", "Game volume", "", "choice", val,

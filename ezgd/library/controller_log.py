@@ -85,3 +85,62 @@ class Timeline:
                     except (ValueError, TypeError, RecursionError):
                         continue
         return rows[-LIMIT:]
+
+
+def guidance(state: dict) -> str:
+    if not state["enabled"]:
+        return "Automatic layouts are off. Enable controller layouts in Settings to use Steam Input recovery."
+    if state["unreadable"]:
+        return "Linux detected a controller the app cannot read. Check device permissions and reconnect it."
+    if not state["steam"]:
+        return "Steam is offline. Start it if your controller needs Steam Input."
+    if state["pads"]:
+        return "A Steam gamepad exists. Check in-game input. Some games only see pads connected at startup."
+    if not state["own"]:
+        return "No matching shortcut. Use Add to Steam in the game menu and choose the Gamepad template in Steam."
+    if state["delay"] is not None:
+        return f"No virtual pad yet. Checking again in about {state['delay']} seconds."
+    return "No virtual pad now. Steam can create one at launch. Native gamepads may work without one."
+
+
+def _value(key, value):
+    if value is None:
+        return "unknown"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if key == "devices":
+        return ", ".join(f"{x >> 16:04x}:{x & 65535:04x}" for x in value) if isinstance(value, list) and value else "none"
+    if key == "valve":
+        return ", ".join(f"28de:{x:04x}" for x in value) if isinstance(value, list) and value else "none"
+    return str(value)
+
+
+def report(state: dict) -> str:
+    from datetime import datetime, timezone
+    from ezgd import __version__
+
+    lines = [f"EZ Game Downloader {__version__} | Linux controller report v1", guidance(state), "",
+             "Current state (device IDs are vendor:product, virtual pads are system-wide)"]
+    for key in ("running", "steam", "enabled", "overlay", "through_steam", "devices", "unreadable", "valve",
+                "pads", "own", "fallback", "opt_in", "layout", "delay"):
+        lines.append(f"{key.replace('_', ' ')} = {_value(key, state.get(key))}")
+    lines += ["", "Recent events for this game (UTC, oldest first)"]
+    if not state["events"]:
+        lines.append("No events yet. Start the game and reproduce the issue, then save a new report.")
+    for stamp, event, data in state["events"]:
+        when = datetime.fromtimestamp(stamp / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        detail = "  ".join(f"{k}={_value(k, v)}" for k, v in data.items())
+        lines.append(f"{when}  {EVENTS[event]}  {detail}".rstrip())
+    return "\n".join(lines)
+
+
+def save_report(folder: Path, text: str) -> Path:
+    """A new private text file on each click, even if two saves occur within one second."""
+    import tempfile
+
+    folder.mkdir(parents=True, exist_ok=True)
+    prefix = time.strftime("EZGD-controller-%Y%m%d-%H%M%S-")
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=prefix, suffix=".txt", mode="w", encoding="utf-8",
+                                     delete=False) as f:
+        f.write(text)
+    return Path(f.name)

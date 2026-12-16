@@ -638,6 +638,7 @@ class LibraryPage(QWidget):
         if e is None:
             return
         m = QMenu(self)
+        self._controller_menu(m, e)
         self._organize_menu(m, e)
         m.exec(self.list.viewport().mapToGlobal(pos))
 
@@ -2172,6 +2173,15 @@ class LibraryPage(QWidget):
                                                              "success"),
                          lambda err: self.actions.fail("Could not suspend the game", err), owner=self)
 
+    def _controller_menu(self, menu, e):
+        if self.env.get("linux"):
+            def show():
+                from ezgd.ui.dialogs.controllers import ControllerDialog
+                dialog = ControllerDialog(self.actions, e, self)
+                dialog.exec()
+                dialog.deleteLater()
+            menu.addAction("Controller diagnostics…", show)
+
     def _more_menu(self, e, anchor) -> None:
         m = QMenu(self)
         if e.id in self.suspended:
@@ -2181,6 +2191,7 @@ class LibraryPage(QWidget):
                 m.addAction("Reconnect controller", lambda: self.actions.reconnect_controller(e.id))
             m.addAction("Suspend (freeze) the game", lambda: self._suspend(e))
             m.addAction("It froze — stop it and keep what happened", lambda: self._froze(e))
+        self._controller_menu(m, e)
         self._organize_menu(m, e)
         m.addSeparator()
         m.addAction("Fixes…", lambda: self._open_fixes(e)).setEnabled(bool(e.executable))

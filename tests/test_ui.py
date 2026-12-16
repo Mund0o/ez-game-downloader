@@ -1636,3 +1636,25 @@ def test_library_refresh_preserves_pending_selection_and_updates_running_filter(
     page._loaded(games[:200])
     assert page.list.currentRow() == 0 and page.current_id == 200
     assert "cover500" not in page._cover_urls and len(page._rows) == 200
+
+
+def test_copy_and_save_controller_report(ui, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from ezgd.ui.dialogs import controllers
+
+    win, core, _ = ui
+    monkeypatch.setattr(controllers, "download_folder", lambda: tmp_path)
+    e = win.bridge.run_sync(core.library_call("import_folder", "My private game", str(tmp_path)))
+    core.library.controller_log.record(e.id, "lost")
+    dlg = controllers.ControllerDialog(win.actions, e, win)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.waitUntil(dlg.save.isEnabled)
+    dlg.copy.click()
+    dlg.save.click()
+    text = dlg.saved.read_text()
+    assert text == QApplication.clipboard().text() == dlg.preview.toPlainText()
+    assert "Virtual gamepad disappeared" in text and "My private game" not in text
+    assert dlg.show_file.isVisible()
+    dlg.accept()
+    assert not dlg.refresh.isActive()

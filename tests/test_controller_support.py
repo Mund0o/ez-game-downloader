@@ -42,3 +42,20 @@ def test_trace_session_changes_and_exit(steam_pc, tmp_path):
         ended(core, e.id)
     assert events()[0] == "direct" and events()[-1] == "exit"
     assert "Private title" not in str(lib.controller_status(e.id)["events"])
+
+
+def test_report_uses_only_controller_data(steam_pc, tmp_path, monkeypatch):
+    core, s = steam_pc
+    e = game(core, tmp_path, "Secret Title")
+    monkeypatch.delenv("EZGD_NO_GAMEPADS", raising=False)
+    monkeypatch.setattr(controller_log.gamepads, "gamepad_info",
+                        lambda: [("/home/tester/data", "Private gamepad name", 0x1234, 0x5678, 0)])
+    (core.paths.logs / f"game-{e.id}.log").write_text("token=secret")
+    s.log.write_text("do not share")
+    core.library.controller_log.record(e.id, "retry", layout=123, steam_id="private")
+    text = controller_log.report(core.library.controller_status(e.id))
+    assert "1234:5678" in text and "Automatic reconnect requested" in text
+    assert all(secret not in text.lower() for secret in ("private", "secret", "do not share", "/home", str(tmp_path)))
+    p = controller_log.save_report(tmp_path, text)
+    assert p.read_text() == text and p.stat().st_mode & 0o077 == 0
+    assert p != controller_log.save_report(tmp_path, text)
