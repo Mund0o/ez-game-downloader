@@ -163,3 +163,98 @@ def test_digital_pad_and_recent_session(tmp_path):
     events = [(1, ev, {}) for ev in ("direct", "timeout", "exit", "steam", "lost", "retry", "present", "exit")]
     notes = controller_log.game_diagnosis({"profile": "native", "events": events})
     assert "Virtual gamepad disappeared" in notes[1] and "not ready" not in notes[1]
+
+
+def test_shareable_report_is_allowlisted(tmp_path):
+    from ezgd.library import repair_reports as reports
+    secret = "/home/tester/secret?auth=credentials"
+    d = {"symptom": "controller", "summary": secret, "controller_events": ["lost", secret, "retry"],
+         "run": {"seconds": 80, "exit_code": 1, "description": secret},
+         "findings": [{"title": secret, "fix": {"kind": "winetricks", "value": secret}, "confidence": 0.9}]}
+    r = {"label": secret, "overrides": {"launch_args": secret}, "outcome": "ran", "picture": "black",
+         "stuck": True, "detail": secret}
+    text = reports.share_text(d, {"status": "not_fixed", "failures": [secret]}, [r])
+    assert "secret" not in text and "launch options" in text and "stuck" in text and "retry" not in text
+    assert "Virtual gamepad disappeared" in text and "Automatic reconnect" in text
+    file = reports.save(tmp_path, text)
+    assert file.read_text() == text and file != reports.save(tmp_path, text)
+    assert file.stat().st_mode & 0o077 == 0
+
+
+async def test_attempt_history_and_feedback(core, tmp_path, monkeypatch):
+    from ezgd.library import repair_reports as reports
+    from ezgd.sources.base import SourceError
+    e, _ = install(core, tmp_path, {})
+
+    async def diagnosis(*args, **kwargs):
+        return {"summary": "setting", "findings": [{"key": "one", "title": "Windowed mode",
+                "confidence": 0.9, "fixable": True, "explanation": "A display problem",
+                "fix": {"kind": "launch_args", "value": "-windowed", "label": "Launch in a window"}}]}
+
+    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    first = await core.fix_my_game(e.id, "black_screen", test=False)
+    assert first["status"] == "changed" and "A display problem" in " ".join(first["steps"])
+    assert "No feedback" in core.repair_history(e.id)["statistics"][0]
+    await core.record_outcome(e.id, True, attempt=first["attempt"])
+    history = core.repair_history(e.id)
+    assert "1/1" in history["statistics"][0] and "Verified by player" in reports.history_text(history["recent"])
+    second = await core.fix_my_game(e.id, "black_screen", test=False)
+    assert second["status"] == "nothing"
+    with pytest.raises(SourceError):
+        await core.record_outcome(e.id, False, attempt=first["attempt"])
+    assert core.fix_stats()["rate"] == 100
+    assert "2 attempts" in core.repair_history(e.id)["statistics"][0]
+
+
+def test_only_confirmed_feedback_counts_in_percentages():
+    from ezgd.library.repair_reports import statistics
+    rows = [{"status": "fixed", "automatic": True}, {"status": "cancelled"}, {"status": "fixed", "player": True},
+            {"status": "not_fixed"}, {"status": "fixed", "player": False}]
+    line, = statistics(rows)
+    assert "1/2" in line and "50%" in line and "4 attempts" in line and "1 unresolved" in line
+
+
+async def test_backup_failure_prevents_install(core, tmp_path, monkeypatch):
+    e, _ = install(core, tmp_path, {})
+    calls = []
+
+    def failed(entry):
+        raise OSError("No space left")
+
+    monkeypatch.setattr(core, "_protect_saves", failed)
+    monkeypatch.setattr(core.library, "run_winetricks", lambda *a, **k: calls.append(a))
+    with pytest.raises(OSError):
+        await core.apply_trial(e.id, {"winetricks": ["vcrun2022"]})
+    assert not calls and not core._followups()
+
+
+async def test_late_crash_does_not_win_a_followup(core, tmp_path, monkeypatch):
+    from ezgd.library import crashes
+    e, _ = install(core, tmp_path, {})
+    core._expect_followup(e.id, "a change")
+    pending = core._followups()[str(e.id)]
+    monkeypatch.setattr(crashes, "capture", lambda *args, **kwargs: {"code": 0, "kind": "crash", "played": 150})
+    await core._after_play(e.id, 0, 150, follow=pending)
+    assert core.fix_stats()["rate"] == 0
+
+
+def test_report_dialog_preview_matches_saved_text(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QDialog, QPlainTextEdit, QPushButton
+    from ezgd.ui.dialogs import controllers, diagnose
+    monkeypatch.setattr(controllers, "download_folder", lambda: tmp_path)
+
+    def inspect(dialog):
+        preview = dialog.findChild(QPlainTextEdit)
+        assert preview.isReadOnly()
+        for name in ("Copy report", "Save report"):
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == name).click()
+        assert QApplication.clipboard().text() == next(tmp_path.glob("*.txt")).read_text() == preview.toPlainText()
+        dialog.close()
+
+    monkeypatch.setattr(QDialog, "exec", inspect)
+    parent = QDialog()
+    qtbot.addWidget(parent)
+    parent._verdict = {"share": "Tested twice"}
+    parent._diagnosis = {}
+    parent._runs = []
+    diagnose.DiagnoseDialog._share(parent)

@@ -3006,7 +3006,8 @@ class _Couch(OwnAppId):
 
     def _fixed(self, e, v: dict) -> None:
         applied = v.get("applied") or []
-        lines = [("Changed", a) for a in applied[:6]]
+        lines = [("Failed", a) for a in (v.get("failures") or [])[:3]]
+        lines += [("Changed", a) for a in applied[:6]]
         status = v.get("status")
         if status == "fixed":
             title = f"Appears fixed — {e.title} ran in the test"
@@ -3021,18 +3022,19 @@ class _Couch(OwnAppId):
                     else:
                         self.bridge.call(self.bridge.core.undo_fix_my_game(e.id, v.get("before", {})),
                                          lambda msg: self.toasts.show("Undone", msg), owner=self)
-                self.bridge.call(self.bridge.core.record_outcome(e.id, worked, applied), done, owner=self)
+                self.bridge.call(self.bridge.core.record_outcome(e.id, worked, applied, v.get("attempt")), done, owner=self)
             self.show_overlay(title, text, [("▶  Play now", lambda: (self._close_overlay(), self.play(e)), "play"),
                                             ("It works", lambda: answer(True), "primary"),
                                             ("Still broken — undo", lambda: answer(False), "ghost")], lines=lines)
             return
-        if status == "changed":
-            self.show_overlay("Repairs applied", "Start the game to see if it works now.",
+        if status in ("changed", "trying"):
+            self.show_overlay("Repairs applied", v.get("reason") or "Start the game to see if it works now.",
                               [("▶  Play now", lambda: (self._close_overlay(), self.play(e)), "play"),
                                ("Close", self._close_overlay, "ghost")], lines=lines)
             return
         reason = v.get("reason") or ("Nothing to repair automatically." if status == "nothing" else "")
-        self.show_overlay("Not fixed", reason + " The desktop's Diagnose (Library) shows every finding in detail.",
+        title = {"cancelled": "Stopped", "seen": "Test results"}.get(status, "Not fixed")
+        self.show_overlay(title, reason + " The desktop's Diagnose (Library) shows every finding in detail.",
                           [("Close", self._close_overlay, "primary")], lines=lines)
 
     def uninstall(self, e) -> None:

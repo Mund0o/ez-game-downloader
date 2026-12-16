@@ -37,7 +37,7 @@ from ezgd.installation.archives import detect_format, find_archives
 from ezgd.installation.volumes import set_status as vol_set_status, volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
-from ezgd.library import repairs
+from ezgd.library import repair_reports, repairs
 from ezgd.library.manager import LibraryManager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from ezgd.net import adblock, filterlists
@@ -1496,10 +1496,13 @@ class AppCore:
         self.library.trial_evidence.pop(entry_id, None)
         self.library.perf_baseline.pop(entry_id, None)
         self._slow_setups = set()
+        self._trial_log = []
+        self._attempt = None
         try:
             yield
         finally:
             self._testing_task = None
+            self._attempt = None
 
     def _check_stop(self):
         owner = getattr(self, "_testing_task", None)
@@ -1527,6 +1530,10 @@ class AppCore:
         if (self.library.trial_symptom == "black_screen" and result["outcome"] == "ran"
                 and result.get("picture") not in ("menu", "moving")):
             result.update(outcome="symptom", detail="Could not confirm a visible menu or moving picture.")
+        if cand.get("why"):
+            result["why"] = cand["why"]
+        if hasattr(self, "_trial_log"):
+            self._trial_log.append(result)
         if result.get("outcome") == "cancelled":
             cancel.set()
         self._check_stop()
@@ -1551,6 +1558,12 @@ class AppCore:
             raise SourceError("Stop the game first.")
         cands = self.library.trial_candidates(entry_id, findings, generated, deep=deep, protons=protons)
         found: list = [] if repairs is None else repairs
+        for cand in cands:
+            for finding in findings:
+                fx = finding.get("fix") or {}
+                if fx.get("label") and fx["label"] != "Apply" and cand["label"].startswith(fx["label"]):
+                    cand["why"] = finding.get("explanation") or finding["title"]
+                    break
         # stop at the first setup that works: the rest would only make you wait
         with self._watching(symptom):
             results = await self._run_candidates(entry_id, cands, stop_on_success=True, repairs=found,
@@ -1627,6 +1640,7 @@ class AppCore:
                                 "status": "running"})
             r = await self._test_setup(entry_id, cand, n, self._trial_cancel)
             r["gen_id"] = cand.get("gen_id")
+            r["adaptive"] = bool(cand.get("adaptive"))
             r["generated"] = bool(cand.get("generated"))
             r["combined"] = bool(cand.get("combined"))
             results.append(r)
@@ -1753,7 +1767,16 @@ class AppCore:
         d = await asyncio.to_thread(self.library.diagnose, entry_id, pdb, True, symptom,
                                     rep.to_dict() if rep else None, dest, community, evidence)
         try:
-            self._apply_learning(e, d.get("findings") or [])
+            findings = d.get("findings") or []
+            previous = findings[0] if findings else None
+            self._apply_learning(e, findings)
+            if previous and findings[0] is not previous:
+                d["summary"] = d["summary"].replace(previous["title"], findings[0]["title"])
+                for step in d.get("reasoning", []):
+                    if step["kind"] in ("next", "cause"):
+                        step["text"] = findings[0]["explanation"]
+            if not evidence and not getattr(self, "_attempt", None):
+                d["history"] = self.repair_history(entry_id)
         except Exception:                          # learning is a hint; never break the diagnosis
             log.exception("applying learned fix outcomes failed")
         if symptom == "controller":
@@ -1761,6 +1784,7 @@ class AppCore:
             try:
                 state = await asyncio.to_thread(self.library.controller_status, entry_id)
                 d["controller"] = controller_log.game_diagnosis(state)
+                d["controller_events"] = [event for _, event, _ in state["events"][-16:]]
             except Exception:
                 log.exception("controller check failed")
                 d["controller"] = ["Controller check unavailable. Open controller diagnostics to retry."]
@@ -1890,6 +1914,33 @@ class AppCore:
     def _outcomes_path(self) -> Path:
         return self.paths.data / "fix_outcomes.json"
 
+    def _attempts_path(self):
+        return self.paths.data / "repair_attempts.json"
+
+    def repair_history(self, entry_id):
+        rows = repair_reports.load(self._attempts_path())
+        mine = [row for row in rows if row.get("entry") == entry_id]
+        return {"recent": mine[-20:], "statistics": repair_reports.statistics(rows)}
+
+    def _save_attempt(self, entry_id, symptom, result):
+        rows = repair_reports.load(self._attempts_path())
+        change = result.get("kept") or " · ".join(result.get("applied") or [])
+        pending = self._followups().get(str(entry_id), {})
+        keys = pending.get("keys", []) if pending.get("attempt") == self._attempt else []
+        rows.append({"id": self._attempt, "entry": entry_id, "at": time.time(), "symptom": symptom,
+                     "status": result["status"], "change": change[:500], "keys": keys,
+                     "report": result.get("share", "")[:12000]})
+        _save_json(self._attempts_path(), rows[-2000:])
+
+    def _update_attempt(self, attempt, field, worked):
+        if not attempt:
+            return
+        rows = repair_reports.load(self._attempts_path())
+        row = next((r for r in reversed(rows) if r.get("id") == attempt), None)
+        if row and (field == "player" or "player" not in row):
+            row[field] = worked
+            _save_json(self._attempts_path(), rows)
+
     def fix_stats(self) -> dict:
         try:
             recs = json.loads(self._outcomes_path().read_text("utf-8"))
@@ -1901,7 +1952,8 @@ class AppCore:
         n, ok = len(latest), sum(latest.values())
         return {"games": n, "fixed": ok, "rate": round(100 * ok / n) if n else None}
 
-    async def record_outcome(self, entry_id: int, worked: bool, actions: list[str] | None = None) -> dict:
+    async def record_outcome(self, entry_id: int, worked: bool, actions: list[str] | None = None,
+                             attempt: str | None = None) -> dict:
         e = self.library.get(entry_id)
         p = self._outcomes_path()
         try:
@@ -1911,7 +1963,17 @@ class AppCore:
         rec = {"game": e.title, "worked": worked, "actions": actions or [], "at": time.time(),
                **self._outcome_context(e)}
         pending = self._followups()
-        follow = pending.pop(str(entry_id), {})
+        follow = pending.get(str(entry_id), {})
+        attempt = attempt or follow.get("attempt")
+        if attempt:
+            recent = self.repair_history(entry_id)["recent"]
+            if not recent or recent[-1].get("id") != attempt or follow.get("attempt", attempt) != attempt:
+                raise SourceError("This repair has been superseded. Open the latest repair history.")
+            self._update_attempt(attempt, "player", worked)
+            rec.update(attempt=attempt, symptom=recent[-1].get("symptom", ""))
+            if not follow:
+                follow = recent[-1]
+        pending.pop(str(entry_id), None)
         keys = follow.get("keys")
         if keys:
             rec["keys"] = keys
@@ -1928,6 +1990,9 @@ class AppCore:
         ``background``: the new-game check runs it (a press of the button stops that check first)."""
         async with self._testing(entry_id):
             with self._watching(symptom), self._watching_longer(entry_id):
+                self._attempt = secrets.token_hex(10)
+                self._attempt_symptom = symptom
+                self._repair_steps = []
                 self._repair_before = {}
                 self._repair_applied = []
                 self._repair_failures = []
@@ -1937,7 +2002,15 @@ class AppCore:
                 except RepairStopped:
                     result = dict(status="cancelled", reason="Stopped by you.", kept=None,
                                   applied=self._repair_applied, before=self._repair_before)
-                result["failures"] = self._repair_failures
+                result.update(failures=self._repair_failures, attempt=self._attempt, symptom=symptom,
+                              steps=self._repair_steps, runs=self._trial_log)
+                result["share"] = repair_reports.share_text(getattr(self, "_first_diagnosis", {}), result,
+                                                           self._trial_log)
+                try:
+                    self._save_attempt(entry_id, symptom, result)
+                except OSError:
+                    result.pop("attempt", None)
+                    result["failures"].append("Could not save repair history. Check free space.")
                 return result
 
     WATCH_MAX = 480                      # the longest a test watches a game that quits at random
@@ -1998,6 +2071,8 @@ class AppCore:
                 progress[0] = max(progress[0], at)
             elif status == "running":
                 progress[0] = max(progress[0], stage_at.get(name, progress[0]))
+            if detail:
+                self._repair_steps.append(f"{name} — {detail}")
             self.emit("fixmygame", {"id": entry_id, "step": name, "status": status, "detail": detail,
                                     "progress": round(progress[0], 3)})
         before = self._repair_before = {"launch_args": e.launch_args or "", "compat": e.compat_config.to_dict(),
@@ -2006,7 +2081,7 @@ class AppCore:
             self._config_undo = {}
         self._config_undo[entry_id] = (before["at"], {})
         step("Checking the game", "running", "files, Steam setup, fix archives, logs and your system")
-        d = await self.diagnose_game(entry_id, symptom)
+        d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
         step("Checking the game", "done", d["summary"] + (f" — {self._watch_note()}" if self._watch_note() else ""))
         self._check_stop()
         late = self._late_crash(entry_id, symptom)
@@ -2584,6 +2659,7 @@ class AppCore:
                 tested += 1
                 say(name, f"testing: {sx.title} — {sx.why}")
                 r, nev = await trial(sx.title, merged, deep="no_key" in sx.expect)
+                r["why"] = sx.why
                 if (r["outcome"] == "ran" and r.get("stuck") and not self._trial_cancel.is_set()
                         and self._key(merged) not in self._slow_setups and r.get("picture") not in ("frozen", "error")
                         and (r.get("seconds") or 0) < self.PATIENT_SECONDS):
@@ -2807,6 +2883,7 @@ class AppCore:
                  and _change_key(x.changes(e), e.executable) != _change_key(ov, e.executable)][:6]
         fol = self._followups()
         fol[str(entry_id)] = {"what": [sx.title], "keys": [f"trial:{sx.key}"], "at": time.time(),
+                              "attempt": self._attempt, "symptom": "crash_later",
                               "crash_after": rec.get("played") or 0, "kind": rec.get("kind"),
                               "sig": tracer._sig_id(rec.get("fingerprint") or {}), "before": before,
                               "current": {"key": sx.key, "title": sx.title, "overrides": ov, "gen_id": sx.gen_id,
@@ -2842,6 +2919,7 @@ class AppCore:
         if rec is None and played >= max(after * 1.5, after + 600):
             fol.pop(str(entry_id), None)
             self._write_followups(fol)
+            self._update_attempt(p.get("attempt"), "automatic", True)
             self._record_outcome(e.title, True, [cur.get("title", "the fix")], [f"trial:{cur.get('key')}"], e)
             if first is not None:
                 self._remember(first, engine, e.title, [cur["fix"]] if cur.get("fix") else [],
@@ -2855,6 +2933,7 @@ class AppCore:
             return
         # it crashed again: this change did not help — undone, the next idea set
         await self.undo_fix_my_game(entry_id, p.get("before") or {})
+        self._update_attempt(p.get("attempt"), "automatic", False)
         self._record_outcome(e.title, False, [cur.get("title", "the fix")], [f"trial:{cur.get('key')}"], e)
         if first is not None and cur.get("key"):
             tracer.remember_no_help(self._memory_path(), first, engine, e.title, [cur["key"]])
@@ -2914,9 +2993,11 @@ class AppCore:
         threshold = self.AUTO_FIX_CONFIDENCE if threshold is None else threshold
         for f in findings:
             fx = f.get("fix")
-            if not fx or fx["kind"] not in self.AUTO_FIX_KINDS or f["confidence"] < threshold:
+            if not fx or fx["kind"] not in self.AUTO_FIX_KINDS or min(
+                    f["confidence"], f.get("evidence_score", 1)) < threshold:
                 continue
             try:
+                step(name, "running", f"{f['title']} — {f.get('explanation') or 'Matched the diagnostic checks.'}")
                 if fx["kind"] == "winetricks":
                     step(name, "running", f"installing {fx['value']} (this can take a few minutes)")
                 msg = await self.apply_fix(entry_id, fx["kind"], fx["value"])
@@ -3069,11 +3150,15 @@ class AppCore:
     def _expect_followup(self, entry_id: int, what: str, keys: list[str] | None = None) -> None:
         d = self._followups()
         prev = d.get(str(entry_id), {})
+        attempt = getattr(self, "_attempt", None)
+        if prev.get("attempt") != attempt:
+            prev = {}
         whats = [w for w in prev.get("what", []) if w != what][-4:] + [what]
         all_keys = [k for k in prev.get("keys", []) if k not in (keys or [])][-8:] + list(keys or [])
-        symptom = getattr(self.library, "trial_symptom", "")
+        symptom = self._attempt_symptom if attempt else getattr(self.library, "trial_symptom", "")
         d[str(entry_id)] = {"what": whats, "keys": all_keys, "at": time.time(),
-                            "needs_player": bool(symptom), "symptom": symptom}
+                            "needs_player": symptom not in ("", "no_start"), "symptom": symptom,
+                            "attempt": attempt}
         try:
             _save_json(self._followup_path(), d)
         except OSError:
@@ -3115,6 +3200,8 @@ class AppCore:
             return
         what = " + ".join(p.get("what") or ["the fix"])
         keys = p.get("keys") or []
+        if p.get("attempt"):
+            self._update_attempt(p["attempt"], "automatic", code == 0 and not frozen)
         if code == 0 and not frozen:
             self._record_outcome(e.title, True, p.get("what") or [], keys, e)
             self.emit("notify", ("The game ran", f"{e.title} ran for {max(1, played // 60)} min after {what}. "
@@ -4423,6 +4510,7 @@ class AppCore:
             return
         ctx = self._outcome_context(e)
         failed_here: set[str] = set()
+        failed_elsewhere: dict[str, set[str]] = {}
         helped: dict[str, set[str]] = {}
         similar: dict[str, set[str]] = {}
         for r in recs:
@@ -4434,7 +4522,13 @@ class AppCore:
                     failed_here.add(k)
                 elif same and r.get("worked"):
                     failed_here.discard(k)
-                elif r.get("worked"):
+                elif not r.get("worked"):
+                    title = r.get("game", "")
+                    helped.get(k, set()).discard(title)
+                    similar.get(k, set()).discard(title)
+                    failed_elsewhere.setdefault(k, set()).add(title)
+                else:
+                    failed_elsewhere.get(k, set()).discard(r.get("game", ""))
                     helped.setdefault(k, set()).add(r.get("game", ""))
                     if (ctx.get("engine") and r.get("engine") == ctx["engine"]) or \
                             (ctx.get("source") and r.get("source") == ctx["source"]):
@@ -4445,14 +4539,22 @@ class AppCore:
             if not fx:
                 continue
             k = f"{fx.get('kind')}:{fx.get('value')}"
+            f["evidence_score"] = f["confidence"]
             if k in failed_here:
                 f["confidence"] = round(f["confidence"] * 0.5, 2)
                 f["learned"] = "You tried this for this game before — it did not help."
                 changed = True
+            elif failed_elsewhere.get(k):
+                losses, wins = len(failed_elsewhere[k]), len(helped.get(k, ()))
+                # Shrink sparse evidence toward zero, with a cap on its influence.
+                delta = 0.20 * (wins - losses) / (wins + losses + 3)
+                f["confidence"] = round(max(0.01, min(0.97, f["confidence"] + delta)), 2)
+                f["learned"] = f"Other games on this PC recorded {wins} successes and {losses} failures."
+                changed = True
             elif helped.get(k):
                 n_sim = len(similar.get(k, ()))
                 n = len(helped[k])
-                f["confidence"] = round(min(0.97, f["confidence"] + 0.06 * min(3, n) + 0.04 * min(3, n_sim)), 2)
+                f["confidence"] = round(min(0.97, f["confidence"] + min(0.15, 0.05 * n + 0.03 * n_sim)), 2)
                 like = " like this one" if n_sim else ""
                 f["learned"] = f"This fixed {n} other game{'s' if n != 1 else ''}{like} on this computer."
                 changed = True

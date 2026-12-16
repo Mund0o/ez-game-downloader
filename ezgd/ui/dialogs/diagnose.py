@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QScrollArea,
                                QVBoxLayout, QWidget)
 
+from ezgd.library import repair_reports
 from ezgd.library.repairs import passed
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_folder
@@ -60,6 +61,8 @@ class DiagnoseDialog(QDialog):
         self._findings: list[dict] = []
         self._generated: list[dict] = []
         self._generated_deep: list[dict] = []
+        self._diagnosis = {}
+        self._runs = []
         self._symptom = ""
         self._trial_rows: dict[int, object] = {}
         self.verdict_text = ""
@@ -137,6 +140,8 @@ class DiagnoseDialog(QDialog):
         menu.addAction("Open log folder", lambda: open_folder(self.core.paths.logs))
         self.more_btn.setMenu(menu)
         row.addWidget(self.more_btn)
+        self.report_btn = button("Share report", "copy", "ghost", on_click=self._share)
+        row.addWidget(self.report_btn)
         row.addStretch(1)
         row.addWidget(button("Close", variant="ghost", on_click=self.accept))
         lay.addLayout(row)
@@ -145,6 +150,86 @@ class DiagnoseDialog(QDialog):
         self._verdict: dict | None = None
         self._show_stats(self.core.fix_stats())
         self.refresh()
+
+    def _share(self):
+        from PySide6.QtWidgets import QApplication, QPlainTextEdit
+        from ezgd.ui.dialogs.controllers import download_folder
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Share a game diagnosis")
+        dialog.resize(650, 460)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Review the text below. Nothing is uploaded. Game names, paths, launch arguments "
+                               "and raw logs are excluded.", wrap=True))
+        report = QPlainTextEdit()
+        report.setReadOnly(True)
+        layout.addWidget(report, 1)
+        text = (self._verdict or {}).get("share") or repair_reports.share_text(
+            self._diagnosis, self._verdict, self._runs)
+        report.setPlainText(text)
+        recent = self._diagnosis.get("history", {}).get("recent", [])
+        if not self._verdict and recent and recent[-1].get("report"):
+            source = QComboBox()
+            source.addItems(["Current diagnosis", "Last repair attempt"])
+            source.currentIndexChanged.connect(
+                lambda i: report.setPlainText(recent[-1]["report"] if i else text))
+            layout.insertWidget(1, source)
+        note = label("", wrap=True, selectable=True)
+        note.setTextFormat(Qt.PlainText)
+        layout.addWidget(note)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+
+        def copy():
+            QApplication.clipboard().setText(report.toPlainText())
+            note.setText("Copied. Paste into your message and describe what happened in the game.")
+
+        def save():
+            try:
+                saved = repair_reports.save(download_folder(), report.toPlainText())
+            except OSError as exc:
+                note.setText(f"Could not save the report. Try Copy report. {exc}")
+                return
+            note.setText(f"Attach this file to your message\n{saved}")
+            show_file.show()
+
+        row.addWidget(button("Copy report", on_click=copy))
+        row.addWidget(button("Save report", variant="primary", on_click=save))
+        show_file = button("Show in folder", on_click=lambda: open_folder(download_folder()))
+        row.addWidget(show_file)
+        show_file.hide()
+        row.addStretch()
+        row.addWidget(button("Close", on_click=dialog.accept))
+        dialog.exec()
+
+    def _history(self, data):
+        recent = data.get("recent") or []
+        if recent:
+            content = QWidget()
+            layout = QVBoxLayout(content)
+            layout.addWidget(label(repair_reports.history_text(recent), wrap=True, selectable=True))
+            latest = recent[-1]
+            if latest["status"] in ("fixed", "changed", "trying") and "player" not in latest:
+                layout.addWidget(label("After playing, did the last repair solve the original problem?", wrap=True))
+                row = QHBoxLayout()
+                layout.addLayout(row)
+
+                def answer(worked):
+                    def done(stats):
+                        self._show_stats(stats)
+                        self.refresh()
+                    self.bridge.call(self.core.record_outcome(self.entry.id, worked, attempt=latest["id"]),
+                                     done, lambda err: self.actions.fail("Could not save feedback", err), owner=self)
+
+                row.addWidget(button("Yes, it works", on_click=lambda: answer(True)))
+                row.addWidget(button("Still broken", on_click=lambda: answer(False)))
+                row.addStretch()
+            self.body.addWidget(self._section("Repair history · " + self.entry.title, content,
+                                              expanded="player" not in latest and latest["status"] == "fixed"))
+        if data.get("statistics"):
+            text = ("Across games on this PC. Percentages use player answers only. Stopped and incomplete checks "
+                    "are excluded.\n\n" + "\n\n".join(data["statistics"]))
+            self.body.addWidget(self._section("Repair results by problem", label(text, wrap=True, selectable=True)))
 
     # ----------------------------------------------------------------- data
     def refresh(self) -> None:
@@ -163,9 +248,10 @@ class DiagnoseDialog(QDialog):
         if confirm and QMessageBox.question(
                 self, "Fix my game",
                 f"The assistant will check {self.entry.title}, repair what the evidence clearly points to (damaged "
-                "files, Steam setup, fix archives, missing runtimes — every change keeps a backup) and then start the "
+                "files, Steam setup, fix archives, missing runtimes) and then start the "
                 "game a few times in a throw-away copy of its prefix to find a setup that works. Game windows will "
-                "open and close. Start?") != QMessageBox.Yes:
+                "open and close. Undo restores launch settings and unchanged small config files in this session. "
+                "File repairs, runtime installations and registry changes remain. Start?") != QMessageBox.Yes:
             return
         clear_layout(self.body)
         self._fm_rows.clear()
@@ -220,6 +306,8 @@ class DiagnoseDialog(QDialog):
         if v["status"] == "fixed":
             head = label(f"Appears fixed — {self.entry.title} kept running with: {v['kept']}", "h2", wrap=True)
             head.setStyleSheet(f"color: {theme.CURRENT.success};")
+        elif v["status"] == "cancelled":
+            head = label("Stopped. Completed changes are listed below.", "h2", wrap=True)
         elif v["status"] == "trying":
             head = label(f"On trial: {v['kept']}", "h2", wrap=True)
             cl.addWidget(head)
@@ -232,6 +320,12 @@ class DiagnoseDialog(QDialog):
             head = label(f"✗ Not fixed: {v.get('reason', '')}", "h2", wrap=True)
             head.setStyleSheet(f"color: {theme.CURRENT.danger};")
         cl.addWidget(head)
+        if v.get("failures"):
+            cl.addWidget(label("Unsuccessful repairs\n" + "\n".join(v["failures"]), wrap=True, selectable=True))
+        if v.get("runs") or v.get("steps"):
+            detail = [repair_reports.describe(run) for run in v.get("runs", [])]
+            detail.extend(v.get("steps", []))
+            cl.addWidget(self._section("Attempts and reasons", label("\n\n".join(detail), wrap=True, selectable=True)))
         if v["applied"]:
             cl.addWidget(label("What was changed:\n" + "\n".join(f"• {a}" for a in v["applied"]), wrap=True,
                                selectable=True))
@@ -242,7 +336,7 @@ class DiagnoseDialog(QDialog):
             from pathlib import Path
             rep = Path(v["report"])
             row = QHBoxLayout()
-            row.addWidget(label(f"Every step is written down in {rep.name}", "small", wrap=True), 1)
+            row.addWidget(label(f"Local investigation log · {rep.name}", "small", wrap=True), 1)
             row.addWidget(button("Open the report", "folder", on_click=lambda: _open_file(rep)))
             cl.addLayout(row)
         if v.get("offer_ge"):
@@ -265,7 +359,8 @@ class DiagnoseDialog(QDialog):
             row.addStretch(1)
             cl.addLayout(row)
         self.body.insertWidget(0, c)
-        self.summary.setText({"fixed": "Done.", "changed": "Repairs applied.",
+        self.summary.setText({"cancelled": "Stopped.", "seen": "Check complete.", "trying": "Awaiting gameplay.",
+                              "fixed": "Done.", "changed": "Repairs applied.",
                               "nothing": "Nothing to repair automatically."}.get(v["status"], "Done — not fixed."))
 
     def _install_ge(self, tag: str) -> None:
@@ -287,7 +382,7 @@ class DiagnoseDialog(QDialog):
             else:
                 self.bridge.call(self.core.undo_fix_my_game(self.entry.id, v.get("before", {})),
                                  lambda msg: (self.actions.toasts.show("Undone", msg), self.refresh()), owner=self)
-        self.bridge.call(self.core.record_outcome(self.entry.id, worked, v.get("applied", [])), done, owner=self)
+        self.bridge.call(self.core.record_outcome(self.entry.id, worked, v.get("applied", []), v.get("attempt")), done, owner=self)
 
     def _symptom_changed(self, _i: int) -> None:
         self._symptom = self.symptom.currentData() or ""
@@ -295,6 +390,9 @@ class DiagnoseDialog(QDialog):
 
     def _show(self, d: dict) -> None:
         self.busy.hide()
+        self._diagnosis = d
+        self._verdict = None
+        self._runs = []
         self._findings = d["findings"]
         self._generated = d.get("generated") or []
         self._generated_deep = d.get("generated_deep") or []
@@ -312,6 +410,7 @@ class DiagnoseDialog(QDialog):
         causes = [f for f in d["findings"] if not f["key"].startswith(("exit:", "rule-error"))]
         top = causes[0] if causes and causes[0]["confidence"] >= 0.5 else None
         self.body.addWidget(self._answer_card(d, top))
+        self._history(d.get("history") or {})
         if d.get("reasoning"):
             self.body.addWidget(self._section("Why the assistant thinks so", self._reasoning(d["reasoning"]),
                                               expanded=False))
@@ -386,7 +485,7 @@ class DiagnoseDialog(QDialog):
             bar.setFixedSize(160, 8)
             bar.setTextVisible(False)
             sure.addWidget(bar)
-            sure.addWidget(label(f"{int(round(top['confidence'] * 100))}% sure", "small"))
+            sure.addWidget(label(f"Evidence score {int(round(top['confidence'] * 100))}/100", "small"))
             sure.addStretch(1)
             col.addLayout(sure)
         head.addLayout(col, 1)
@@ -705,6 +804,8 @@ class DiagnoseDialog(QDialog):
             row.setStyleSheet(f"color: {color};")
 
     def _trials_done(self, results: list[dict]) -> None:
+        self._runs = results
+        self._verdict = None
         from shiboken6 import isValid
         self._trials_finished()
         head = getattr(self, "_trial_head", None)
