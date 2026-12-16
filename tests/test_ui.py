@@ -1353,7 +1353,7 @@ def test_slow_popup_download_that_closes_itself_past_5s_succeeds_without_crashin
     import socketserver
     import threading
     import zipfile
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QDialog
     from ezgd.ui.dialogs import browser
     if not browser.AVAILABLE:
@@ -1418,7 +1418,11 @@ def test_slow_popup_download_that_closes_itself_past_5s_succeeds_without_crashin
             dlg = browser.open_browser_download(win.actions, g, f"http://127.0.0.1:{port}/", "SlowHost", details)
             dlg.resize(900, 650)
             got["dlg"] = dlg
-            dlg.page.loadFinished.connect(lambda _ok: QTimer.singleShot(100, dlg, lambda: _click_element(qtbot, dlg, "go")))
+            # Retiring the page loads about:blank. Click only on the initial host page.
+            dlg.page.loadFinished.connect(
+                lambda _ok: QTimer.singleShot(100, dlg, lambda: _click_element(qtbot, dlg, "go")),
+                Qt.ConnectionType.SingleShotConnection,
+            )
             dlg.went_away.connect(lambda: QTimer.singleShot(150, details, details.accept))
 
         QTimer.singleShot(50, open_from_details)
