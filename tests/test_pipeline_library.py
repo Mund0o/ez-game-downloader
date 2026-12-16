@@ -607,3 +607,27 @@ def test_mark_installed_keeps_chosen_folder_above_nested_executable(library, tmp
     assert saved.status is LibraryStatus.INSTALLED
     assert saved.install_path == str(root)
     assert saved.executable == str(exe)
+
+
+def test_relocate_moved_folder_and_review_legacy_binary_root(library, tmp_path):
+    from ezgd.ui.pages.library import _possible_root
+    root = tmp_path / "Game"
+    exe = root / "Binaries" / "Win64" / "Game.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    e = library.import_folder("Game", exe.parent)
+    e = library.mark_installed(e.id, executable=exe)
+    assert _possible_root(e) == root and library.get(e.id).install_path == str(exe.parent)
+    e = library.relocate(e.id, str(root))
+    assert _possible_root(e) is None
+    e.executable_trusted = True
+    library.repo.update(e)
+    moved = root.rename(tmp_path / "Moved")
+    e = library.relocate(e.id, str(moved))
+    assert e.executable == str(moved / exe.relative_to(root)) and not e.executable_trusted
+    assert e.status is LibraryStatus.INSTALLED
+    root.mkdir()
+    e = library.relocate(e.id, str(root))
+    assert not e.executable and e.status is LibraryStatus.EXTRACTED
+    with pytest.raises(LibraryError):
+        library.relocate(e.id, str(root / "missing"))

@@ -560,6 +560,32 @@ class LibraryManager:
         self.emit("library_changed", e.id)
         return e
 
+    def relocate(self, entry_id: int, folder: str) -> LibraryEntry:
+        """Change the saved location without moving files or trusting a replacement binary."""
+        e = self.get(entry_id)
+        root = Path(folder)
+        if not folder or not root.is_dir() or root.resolve() in (Path.home().resolve(), Path(root.resolve().anchor)):
+            raise LibraryError("Choose the folder containing this game.")
+        if self.is_running(entry_id) or e.status is LibraryStatus.EXTRACTING or e.release.get("updating"):
+            raise LibraryError("Wait for the game, installation or update to finish first.")
+        if e.executable:
+            exe = Path(e.executable)
+            if not (exe.is_file() and is_within(exe, root)):
+                relative = exe.name
+                if e.install_path and exe.is_relative_to(e.install_path):
+                    relative = exe.relative_to(e.install_path)
+                candidate = root / relative
+                if candidate.is_file() and is_within(candidate, root):
+                    e.executable = str(candidate)
+                else:
+                    e.executable = None
+                e.executable_trusted = False
+        e.install_path = str(root)
+        e.status = LibraryStatus.INSTALLED if e.executable else LibraryStatus.EXTRACTED
+        self.repo.update(e)
+        self.emit("library_changed", e.id)
+        return e
+
     def duplicates(self, entry: LibraryEntry | int) -> list[LibraryEntry]:
         if not isinstance(entry, LibraryEntry):
             entry = self.get(int(entry))

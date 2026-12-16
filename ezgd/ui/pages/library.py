@@ -33,6 +33,21 @@ FILTERS = [("all", "All games"), ("favorites", "★ Favourites"), ("ready", "Rea
 SORTS = [("recent", "Last played"), ("title", "A–Z"), ("added", "Newest"), ("playtime", "Most played")]
 
 
+def _possible_root(e) -> Path | None:
+    """Older setups sometimes saved the binary directory. Offer review, never widen it automatically."""
+    if not e.install_path or not e.executable:
+        return None
+    root = Path(e.install_path)
+    if Path(e.executable).parent != root:
+        return None
+    candidate = root
+    while candidate.name.casefold() in {"bin", "bin64", "binaries", "win64", "win32", "x64", "x86"}:
+        candidate = candidate.parent
+    if candidate == root or candidate in (Path.home(), Path(candidate.anchor)):
+        return None
+    return candidate
+
+
 def sort_key(e, how: str):
     """Favourites first, then the chosen order (shared with couch mode's Library)."""
     fav = 0 if e.favorite else 1
@@ -686,6 +701,12 @@ class LibraryPage(QWidget):
         if e.status is LibraryStatus.BROKEN:
             b = Banner("error", "Game files were not found at the saved folder. Locate the moved folder or remove it.")
             b.add_action("Locate folder…", lambda: self._change_install(e), "folder")
+            self._alert_box.addWidget(b)
+
+        elif e.status is LibraryStatus.INSTALLED and not running and (suggested := _possible_root(e)):
+            b = Banner("warning", f"The saved folder looks like a program subfolder. "
+                       f"Check the game folder before updating or uninstalling. Possible folder: {suggested}")
+            b.add_action("Review folder…", lambda: self._change_install(e, suggested), "folder")
             self._alert_box.addWidget(b)
 
         if e.status is not LibraryStatus.EXTRACTING:
@@ -2154,12 +2175,11 @@ class LibraryPage(QWidget):
         exe = self._exe_combo.currentData() if not e.executable else None
         self._call("mark_installed", e.id, path, exe, ok_text="Marked as installed")
 
-    def _change_install(self, e) -> None:
+    def _change_install(self, e, suggested=None) -> None:
         d = QFileDialog.getExistingDirectory(self, "Choose the installation folder",
-                                             e.install_path or e.download_path or str(Path.home()))
+                                             str(suggested or e.install_path or e.download_path or Path.home()))
         if d:
-            self.bridge.call(self.bridge.core.library_call("update", e.id, install_path=d),
-                             lambda _r: self.load(), lambda err: self.actions.fail("Library", err))
+            self._call("relocate", e.id, d, ok_text="Installation folder updated")
 
     def _extract(self, e) -> None:
         archive = self._archive_combo.currentData()

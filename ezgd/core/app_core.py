@@ -857,7 +857,7 @@ class AppCore:
                 "url": f"https://store.steampowered.com/search/?term={quote(info['name'])}"}
 
     async def library_call(self, method: str, *args, **kwargs) -> Any:
-        allowed = {"candidates", "set_executable", "mark_installed", "update", "launch", "add_to_steam",
+        allowed = {"candidates", "relocate", "set_executable", "mark_installed", "update", "launch", "add_to_steam",
                    "organize", "collections",
                    "remove", "import_folder", "duplicates", "allow_execute", "launch_plan", "get", "preview",
                    "stop", "running_ids", "suggest_overrides", "protonfix_status", "prefix_info", "prefix_tool",
