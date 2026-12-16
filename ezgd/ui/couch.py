@@ -1763,6 +1763,8 @@ class _Couch(OwnAppId):
                 Qt.Key_Backspace: "b", Qt.Key_Menu: "x", Qt.Key_PageUp: "lt",
                 Qt.Key_PageDown: "rt", Qt.Key_Tab: "rb", Qt.Key_Backtab: "lb", Qt.Key_Home: "home",
                 Qt.Key_Slash: "select"}.get(k)
+        if e.isAutoRepeat() and (steam or name) in ("a", "b", "home", "start", "select", "x", "lb", "rb"):
+            return  # A held Steam desktop key must not confirm the menu it just opened.
         if steam is not None:
             self.pad_family = "steam"             # Steam turns its controller into keys outside games
             self.command(steam)
@@ -1962,6 +1964,7 @@ class _Couch(OwnAppId):
     def _switch_tab(self, tab: int, force: bool = False) -> None:
         if tab == self.tab and not self.stack and not force:
             return
+        self.pads.cancel_repeat()
         self.stack.clear()
         self.tab = tab
         self.top_index = tab
@@ -2222,6 +2225,7 @@ class _Couch(OwnAppId):
     # ============================================================== overlays
     def show_overlay(self, title: str, text: str = "", buttons=None, lines=None, focus: int = 0,
                      cancel=None, tag: str = "") -> None:
+        self.pads.cancel_repeat()
         self.keyboard = None
         self.overlay = Overlay(title, text, list(buttons or [("OK", self.close_overlay, "primary")]), focus,
                                list(lines or []), cancel=cancel or self.close_overlay, tag=tag)

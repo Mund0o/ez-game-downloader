@@ -365,8 +365,10 @@ class LibraryPage(QWidget):
         self.list.itemDoubleClicked.connect(self._double_clicked)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._list_menu)
-        enter = QShortcut(QKeySequence(Qt.Key_Return), self.list, context=Qt.WidgetShortcut)
-        enter.activated.connect(lambda: self.list.currentItem() and self._double_clicked(self.list.currentItem()))
+        for key in (Qt.Key_Return, Qt.Key_Enter):
+            enter = QShortcut(QKeySequence(key), self.list, context=Qt.WidgetShortcut)
+            enter.setAutoRepeat(False)
+            enter.activated.connect(lambda: self.list.currentItem() and self._double_clicked(self.list.currentItem()))
         self.list.setToolTip("Double-click or press Enter on a ready game to play it")
         ll.addWidget(self.list, 1)
         split.addWidget(left)
@@ -403,7 +405,7 @@ class LibraryPage(QWidget):
     def _double_clicked(self, it: QListWidgetItem) -> None:
         """Double-click = Play, like Steam (only for games that are ready and not running)."""
         e = self.entries.get(it.data(Qt.UserRole))
-        if e is None or e.id in self.running or e.status.value != "installed" or not e.executable:
+        if it.isHidden() or e is None or e.id in self.running or e.status.value != "installed" or not e.executable:
             return
         if (e.setup or {}).get("state") in ("pending", "installing"):
             return
@@ -463,11 +465,9 @@ class LibraryPage(QWidget):
         self.summary.setText("  ·  ".join(parts))
 
         self._apply_filter()
-        if keep in self.entries:
+        if keep in self.entries and keep == self.current_id and self.list.currentItem() is not None:
             self._render(keep)
-        elif entries:
-            self.list.setCurrentRow(0)
-        else:
+        elif not entries:
             self._show_empty()
 
     def _entry_needs_setup(self, e) -> bool:
@@ -537,6 +537,7 @@ class LibraryPage(QWidget):
     def _apply_filter(self) -> None:
         q = self.filter.text().strip().lower()
         kind = self.filter_kind.currentData()
+        first = None
         for i in range(self.list.count()):
             it = self.list.item(i)
             e = self.entries.get(it.data(Qt.UserRole))
@@ -557,7 +558,22 @@ class LibraryPage(QWidget):
                 ok = ok and self._entry_needs_setup(e)
             elif kind == "running":
                 ok = ok and e.id in self.running
-            it.setHidden(not ok)
+            if ok and first is None:
+                first = it
+            if it.isHidden() == ok:
+                it.setHidden(not ok)
+        current = self.list.currentItem()
+        if current is None or current.isHidden():
+            self._select_timer.stop()
+            self._pending_id = None
+            self._last_select = 0.0
+            self.list.setCurrentItem(first)
+            if first is None:
+                self.current_id = None
+                self._render_gen = getattr(self, "_render_gen", 0) + 1
+                clear_now(self.dl)
+                if self.entries:
+                    self.dl.addWidget(EmptyState("library", "No matching games", "Try another search or filter."))
 
     def _fill_kinds(self, entries) -> None:
         names = sorted({c for e in entries for c in e.collections}, key=str.casefold)
@@ -1634,6 +1650,11 @@ class LibraryPage(QWidget):
                              lambda exc: self.actions.fail("Steam", exc), owner=self)
 
     def eventFilter(self, obj, ev) -> bool:                      # noqa: N802
+        if obj is self.filter and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter):
+            if self.list.currentItem() is not None:
+                self.list.setFocus(Qt.ShortcutFocusReason)
+                self.list.scrollToItem(self.list.currentItem())
+            return True
         if ev.type() == QEvent.Resize and obj is self.filter:
             self._place_filter_icon()
         if ev.type() == QEvent.Resize and obj is self.detail_scroll.viewport():
@@ -2137,6 +2158,8 @@ class LibraryPage(QWidget):
         if e.id in self.suspended:
             m.addAction("Resume the game", lambda: self._resume(e))
         elif e.id in self.running:
+            if self.env.get("linux") and self.actions.settings.get("steam_input_layout", True):
+                m.addAction("Reconnect controller", lambda: self.actions.reconnect_controller(e.id))
             m.addAction("Suspend (freeze) the game", lambda: self._suspend(e))
             m.addAction("It froze — stop it and keep what happened", lambda: self._froze(e))
         self._organize_menu(m, e)

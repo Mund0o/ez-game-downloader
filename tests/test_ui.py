@@ -1577,3 +1577,31 @@ def test_folder_opener_never_launches_game_or_opens_parent_of_missing_folder(qap
     misc.open_folder(missing)
     assert opened == [str(tmp_path)]
     assert str(missing) in warnings[1]
+
+
+def test_library_search_never_launches_a_hidden_selection(ui, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    win, core, _ = ui
+    for title in ("First", "Second"):
+        folder = tmp_path / title
+        folder.mkdir()
+        exe = folder / "play.exe"
+        exe.touch()
+        e = win.bridge.run_sync(core.library_call("import_folder", title, str(folder)))
+        win.bridge.run_sync(core.library_call("mark_installed", e.id, str(folder), str(exe)))
+    win.navigate("library")
+    page = win.pages["library"]
+    qtbot.waitUntil(lambda: page.list.count() == 2)
+    launched = []
+    monkeypatch.setattr(page.actions, "launch", lambda parent, game: launched.append(game.title))
+    page.filter.setText("Second")
+    page.filter.setFocus()
+    qtbot.keyClick(page.filter, Qt.Key_Down)
+    qtbot.keyClick(page.list, Qt.Key_Return)
+    assert launched == ["Second"]
+    page.filter.setText("missing")
+    assert page.list.currentItem() is None and page.current_id is None
+    qtbot.keyClick(page.list, Qt.Key_Return)
+    assert launched == ["Second"]
+    page.filter.clear()
+    assert page.current_id in page.entries

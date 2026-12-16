@@ -126,6 +126,7 @@ class CouchBrowser:
         self._esc.setContext(Qt.WindowShortcut)
         self._esc.activated.connect(self._escape)
         self.active = True
+        self.couch.pads.cancel_repeat()
         self.couch.pads.pointer_mode = True
         r = self.view_rect()
         self.pointer = QPointF(r.center())
@@ -173,6 +174,7 @@ class CouchBrowser:
             self.wc.keep_above(False)
         if not shiboken6.isValid(self.couch):
             return
+        self.couch.pads.cancel_repeat()
         self.couch.pads.pointer_mode = False
         self.couch.browser = None
         self.couch._away = None

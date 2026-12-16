@@ -251,7 +251,7 @@ class Forced:
 
     WATCH_SECONDS = 1.0            # how often Steam's logs are looked at while a game runs
     RETRY_SECONDS = 2.0            # between two requests for the game layout
-    MAX_TRIES = 8                  # requests in a row that Steam did not answer with the game layout: give up
+    MAX_TRIES = 8                  # after this burst, slow down until Steam answers
     ACK_SECONDS = 3.0              # how long Steam may take to switch to a forced layout (before the next link)
     STUCK_CHORD_SECONDS = 1.5      # the Steam button let go, its chord layout still Steam's that long: left on
 
@@ -375,6 +375,23 @@ class Forced:
             self._switch(unsigned(appid))
             return True
 
+    def reconnect(self, entry_id: int, appid: int) -> bool:
+        """Retry only a still-watched game. Never take the layout away from a different game."""
+        with self._lock:
+            if entry_id not in self.watched or self._current() not in (None, entry_id) or not self._up():
+                return False
+            if self._held and self._held[0] != entry_id:
+                return False
+            if self.games.get(entry_id) == unsigned(appid):
+                self._ask(self._appid)  # preserve the watcher's backoff during a long outage
+                return True
+            self._generation += 1
+            if not self.games:
+                self._remember(appid)
+            self.games[entry_id] = unsigned(appid)
+            self._switch(unsigned(appid))
+            return True
+
     def prefer(self, entry_id: int) -> None:
         """The player is back in this game (continued from the quick menu): its own layout again, when another
         game's is Steam's now."""
@@ -447,6 +464,7 @@ class Forced:
                 stuck_from = None
                 if last == self._appid:
                     self._tries = 0
+                    self._next_try = 0.0
             if last == CHORD and released and stuck_from is None:
                 stuck_from = time.monotonic()
             if last == CHORD and stuck_from is not None and time.monotonic() - stuck_from >= self.STUCK_CHORD_SECONDS:
@@ -465,10 +483,10 @@ class Forced:
             if not self.games or last not in (DESKTOP, BIG_PICTURE):
                 continue                   # (the chord while the button is held; a game Steam knows)
             now = time.monotonic()
-            if self._tries >= self.MAX_TRIES or now < self._next_try:
+            if now < self._next_try:
                 continue
             self._tries += 1
-            self._next_try = now + self.RETRY_SECONDS
+            self._next_try = now + (self.RETRY_SECONDS if self._tries < self.MAX_TRIES else 45.0)
             log.info("Steam lost the forced game layout while a game runs (Steam restarted?) — asking again")
             with self._lock:
                 if self.games:

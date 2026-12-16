@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -198,6 +199,7 @@ class QuickMenu(OwnAppId, QWidget):
         self.grid_focus = 0
         self.volume: int | None = None
         self.session: int | None = None
+        self._pad_note = ""
         self.busy = ""                     # "Suspending…" while an action is under way
         self.friends: dict | None = None   # Steam friends (core.steam_friends), asked for when the menu opens
         self.friends_error = ""
@@ -314,6 +316,7 @@ class QuickMenu(OwnAppId, QWidget):
         self._wide_anim.stop()
         self._release_wait = False                       # (opened again while it waited to close)
         self.busy = ""
+        self._pad_note = ""
         self._confirm_quit = 0.0
         self.volume = None
         self.session = None
@@ -548,6 +551,21 @@ class QuickMenu(OwnAppId, QWidget):
         self._wide = float(v)
         self.update()
 
+    def _retry_pad(self) -> None:
+        game = self.game
+        if game is None or self._pad_note == "Checking Steam Input…":
+            return
+
+        def show(message):
+            if self.game is game:
+                self._pad_note = str(message)
+                self._build()
+                self.update()
+
+        show("Checking Steam Input…")
+        bridge = self.couch.bridge
+        bridge.call(bridge.core.library_call("reconnect_controller", game.id), show, show, owner=self)
+
     def _refresh(self) -> None:
         if self.game is None:
             return
@@ -610,6 +628,9 @@ class QuickMenu(OwnAppId, QWidget):
             rows.append(self._friends_row())
             rows.append(Row("steamoverlay", "Steam overlay", "Steam's own over the game — its Steam button closes it",
                             action=self._steam_overlay))
+            if sys.platform.startswith("linux") and not sus and self.couch.actions.settings.get("steam_input_layout", True):
+                rows.append(Row("reconnect", "Reconnect controller",
+                                self._pad_note or "Ask Steam for the gamepad layout again", action=self._retry_pad))
             if self.volume is not None:
                 val = "Muted" if self.volume == 0 else f"{self.volume} %"
                 rows.append(Row("volume", "Game volume", "", "choice", val,

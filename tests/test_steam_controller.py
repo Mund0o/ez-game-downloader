@@ -540,3 +540,45 @@ def test_the_quick_menu_holds_the_pads_while_it_is_open(ui, qtbot, tmp_path, mon
     monkeypatch.undo()
     win.bridge.run_sync(core.library_call("stop_completely", a.id, 3))
     couch.force_close()
+
+
+def test_digital_retro_controller_and_mirrored_directions(qtbot, tmp_path):
+    from ezgd.ui import gamepad as gp
+    caps = tmp_path / "device" / "capabilities"
+    caps.mkdir(parents=True)
+    keys = (1 << gp.BTN_JOYSTICK) | sum(1 << code for code in gp.BTN_DPAD)
+    (caps / "abs").write_text("0")
+    (caps / "key").write_text(f"{keys:x}")
+    assert gp.is_gamepad(tmp_path)
+    (caps / "key").write_text(f"{keys | (1 << 30):x}")
+    assert not gp.is_gamepad(tmp_path)
+    g = gp.Gamepads()
+    got = []
+    g.action.connect(got.append)
+    pad = gp._Device("pad", "Retro", -1, keys=keys)
+    mirror = gp._Device("mirror", "Steam", -1)
+    g._event(pad, gp.EV_KEY, gp.BTN_JOYSTICK, 1)
+    g._event(pad, gp.EV_KEY, gp.BTN_JOYSTICK, 0)
+    g._event(pad, gp.EV_KEY, 0x221, 1)
+    g._event(mirror, gp.EV_ABS, gp.ABS_HAT0Y, 1)
+    g._event(mirror, gp.EV_ABS, gp.ABS_HAT0Y, 0)
+    assert g._held_by == "pad" and g._held == "down"
+    g._event(pad, gp.EV_KEY, 0x221, 0)
+    assert g._held is None and got == ["a", "down"]
+    g.stop()
+
+
+def test_diagonal_stick_moves_one_axis_and_disconnect_allows_fast_reconnect(qtbot):
+    from ezgd.ui import gamepad as gp
+    g = gp.Gamepads()
+    got = []
+    g.action.connect(got.append)
+    pad = gp._Device("pad", "Retro", -1)
+    pad.ranges = {gp.ABS_X: (-100, 100), gp.ABS_Y: (-100, 100)}
+    g._event(pad, gp.EV_ABS, gp.ABS_Y, 98)
+    g._event(pad, gp.EV_ABS, gp.ABS_X, 68)
+    assert got == ["down"]
+    g._let_go(pad.path)
+    g._event(gp._Device("new", "Pad", -1), gp.EV_KEY, 0x221, 1)
+    assert got == ["down", "down"]
+    g.stop()

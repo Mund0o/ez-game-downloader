@@ -355,6 +355,11 @@ class Actions(QObject):
         elif clicked is later:
             direct()
 
+    def reconnect_controller(self, entry_id: int) -> None:
+        self.bridge.call(self.core.library_call("reconnect_controller", entry_id),
+                         lambda message: self.toasts.show("Steam Input", message, "info"),
+                         lambda err: self.toasts.show("Steam Input", str(err), "warning"))
+
     # --------------------------------------------------------------- report
     def report(self, parent: QWidget, source: str, url: str | None, details: str) -> None:
         dlg = ReportDialog(source, url, details, parent)

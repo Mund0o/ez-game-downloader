@@ -122,7 +122,10 @@ def is_gamepad(sys_event_dir: Path) -> bool:
     except (OSError, ValueError):
         return False
     buttons = bool(keys >> BTN_GAMEPAD & 1 or keys >> BTN_JOYSTICK & 1)
-    return buttons and bool(axes >> ABS_X & 1 or axes >> ABS_HAT0X & 1)
+    # Some retro USB pads have a digital D-pad and no analog axes. Exclude keyboards
+    # advertising an entire key range (including emulated controller buttons).
+    digital = all(keys >> code & 1 for code in BTN_DPAD) and not (keys >> 30 & 1)
+    return buttons and bool(axes >> ABS_X & 1 or axes >> ABS_HAT0X & 1 or digital)
 
 
 def gamepad_nodes() -> list[tuple[str, str]]:
@@ -157,6 +160,7 @@ class _Device:
         self.vendor, self.product = vendor, product
         self.family = family_of(vendor, product, name)
         self.virtual = (vendor, product) == STEAM_VIRTUAL
+        self.joystick_buttons = bool(keys >> BTN_JOYSTICK & 1 and not keys >> BTN_GAMEPAD & 1)
         # analog triggers (ABS_Z / ABS_RZ) only where they are known to be triggers and there are no trigger buttons;
         # on other pads those axes can be the right stick
         self.analog_triggers = not (keys >> BTN_TL2 & 1) and (vendor in (0x045E, 0x28DE) or self.family == "xbox")
@@ -464,6 +468,7 @@ class Gamepads(QObject):
         if self._held is not None and self._held_by == path:
             self._held = self._held_by = None
             self._repeat.stop()
+        self._last = {k: v for k, v in self._last.items() if v[1] != path}
         for name, (owner, _at, down) in list(self._raw_owner.items()):
             if owner != path:
                 continue
@@ -507,6 +512,9 @@ class Gamepads(QObject):
                 dev.level[code] = value
         if typ == EV_KEY:
             name = BUTTONS.get(code) or BTN_DPAD.get(code)
+            if name is None and getattr(dev, "joystick_buttons", False):
+                name = {0: "a", 1: "b", 2: "x", 3: "x", 4: "lb", 5: "rb", 8: "select",
+                        9: "start"}.get(code - BTN_JOYSTICK)
             if name is None:
                 return
             if code in BTN_DPAD:
@@ -552,6 +560,11 @@ class Gamepads(QObject):
                     return
                 prev = dev.stick[code]
                 state = -1 if x < -0.6 else 1 if x > 0.6 else (prev if prev * x > 0.35 else 0)
+                # Lock to one axis through a diagonal. A wobbly second axis must not
+                # also move the selection sideways or take over repeat.
+                other = ABS_Y if code == ABS_X else ABS_X
+                if state and dev.stick[other]:
+                    return
                 if state != prev:
                     dev.stick[code] = state
                     neg, pos = ("left", "right") if code == ABS_X else ("up", "down")
@@ -559,15 +572,19 @@ class Gamepads(QObject):
 
     def _direction(self, dev: _Device, pressed: str | None, *releases: str) -> None:
         if pressed is None:
-            if self._held in releases:
-                self._held = None
-                self._repeat.stop()
+            if self._held_by == dev.path and self._held in releases:
+                self.cancel_repeat()
             return
-        self._emit(dev, pressed)
+        if not self._emit(dev, pressed):
+            return
         self._held, self._held_by = pressed, dev.path
         self._held_since = time.monotonic()
         self._repeat.setInterval(int(REPEAT_EVERY * 1000))
         self._repeat.start()
+
+    def cancel_repeat(self) -> None:
+        self._held = self._held_by = None
+        self._repeat.stop()
 
     def _tick(self) -> None:
         if self._held is None:
@@ -607,11 +624,12 @@ class Gamepads(QObject):
             self._home_timer.stop()
         self.button.emit(name, False)
 
-    def _emit(self, dev: _Device, name: str) -> None:
+    def _emit(self, dev: _Device, name: str) -> bool:
         now = time.monotonic()
         last = self._last.get(name)
         if last is not None and last[1] != dev.path and now - last[0] < DUPLICATE_WINDOW:
-            return                                # the same press reported by a second (virtual) device
+            return False                          # the same press reported by a second (virtual) device
         self._last[name] = (now, dev.path)
         self._set_family(self._family_for(dev))
         self.action.emit(name)
+        return True

@@ -438,3 +438,70 @@ def test_a_game_started_before_steam_gets_its_layout_once_steam_runs(steam_pc, t
     core.library.reap()
     assert forced(s) == [3555500021]                       # (once)
     ended(core, e.id)
+
+
+def test_steam_pad_retry_after_silent_launch_and_later_disconnect(steam_pc, tmp_path):
+    core, s = steam_pc
+    lib = core.library
+    s.valve = {0x1234}  # no product allow-list required
+    s.connected = False
+    e = game(core, tmp_path, "Retry Game")
+    shortcut = 3555500032
+    s.add_shortcut(shortcut, e.title, entry_id=e.id)
+    s.pads_for = {shortcut}
+    lib.launch(e.id, confirmed=True)
+    try:
+        lib.recover_controller()
+        lib.recover_controller()
+        assert forced(s) == [shortcut]
+        lib._pad_retry = (e.id, 0, 6)
+        lib.recover_controller()
+        lib.recover_controller()
+        assert forced(s) == [shortcut] * 2
+        assert lib._pad_retry[2] == 12
+        s.connected = True
+        lib._pad_retry = (e.id, 0, 45)
+        lib.recover_controller()
+        lib.recover_controller()
+        assert s.pads() and lib._pad_retry is None and forced(s) == [shortcut] * 3
+        s.active = DESKTOP  # pad disappeared, no layout event in the log
+        lib.recover_controller()
+        lib._pad_retry = (e.id, 0, 6)
+        lib.recover_controller()
+        assert s.pads() and forced(s) == [shortcut] * 4
+    finally:
+        ended(core, e.id)
+    assert not lib.input_layout.reconnect(e.id, shortcut)
+
+
+def test_late_steam_controller_uses_games_own_shortcut_and_manual_retry(steam_pc, tmp_path):
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path, "Late Pad")
+    shortcut = 3555500033
+    s.add_shortcut(shortcut, e.title, entry_id=e.id)
+    s.pads_for = {shortcut}
+    lib.launch(e.id, confirmed=True)
+    try:
+        lib.recover_controller()
+        assert forced(s) == [SPACEWAR] and lib._pad_retry is None
+        s.valve = {0x1142}
+        lib.recover_controller()
+        lib._pad_retry = (e.id, 0, 6)
+        lib.recover_controller()
+        assert forced(s) == [SPACEWAR, shortcut]
+        s.valve.clear()
+        assert "virtual gamepad" in lib.reconnect_controller(e.id)
+        assert forced(s)[-1] == shortcut
+        lib.recover_controller()  # a third-party pad is visible through Steam alone
+        s.active = DESKTOP
+        lib.recover_controller()
+        assert lib._pad_retry[0] == e.id
+        lib._pad_retry = (e.id, 0, 6)
+        lib.recover_controller()
+        assert s.pads() and forced(s) == [SPACEWAR, shortcut, shortcut, shortcut]
+        lib.settings.set("steam_input_layout", False)
+        with pytest.raises(Exception, match="Enable controller"):
+            lib.reconnect_controller(e.id)
+    finally:
+        ended(core, e.id)

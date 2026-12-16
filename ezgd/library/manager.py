@@ -435,6 +435,8 @@ class LibraryManager:
         self.closing = False                        # the app is shutting down: nothing new is started
         self._no_meter: set[int] = set()            # games MangoHud crashed in a test: their tests run without it
         self._suspended: dict[int, dict] = {}        # frozen games: {"at": monotonic, "pids": [...]}
+        self._pad_seen: set[int] = set()   # previously working Steam virtual pad for this game
+        self._pad_retry: tuple[int, float, int] | None = None  # game, next attempt, delay
         self._layout_later: dict[int, tuple] = {}    # started before Steam ran: (log, plan) for their layout
         self._frozen_seconds: dict[int, float] = {}  # time a running game spent frozen (not playtime)
         if recover:
@@ -1274,10 +1276,82 @@ class LibraryManager:
                      "goes on" if running else "ended")
         return done
 
+    def _controller_target(self, entry_id: int) -> int | None:
+        # Prefer a working layout found by the launch probe. A late connection can arrive after
+        # launch selected the desktop-suppression layout (480), which makes no virtual gamepad.
+        current = self.input_layout.games.get(entry_id)
+        if current and current != steaminput.GAME_LAYOUT:
+            return current
+        shortcut = (self._steam_seen.get(entry_id) or {}).get("shortcut")
+        if shortcut:
+            return int(shortcut)
+        e = self.get(entry_id)
+        root = self.steam_root()
+        if root:
+            mine, _ = steam.layout_shortcuts(root, entry_id=e.id, title=e.title, game_exe=e.executable,
+                                              game_dir=e.install_path)
+            if mine:
+                return mine[0][0]
+        return None
+
+    def recover_controller(self) -> None:
+        """Check for a missing Steam gamepad, even if Steam logged a successful layout switch."""
+        if self.closing or not self.settings.settings.steam_input_layout or not steaminput.enabled():
+            self._pad_retry = None
+            return
+        active = self.input_layout.watched.difference(self._suspended)
+        if len(active) != 1 or self.input_layout.held:
+            self._pad_retry = None
+            return
+        eid = next(iter(active))
+        if steaminput.virtual_pads():
+            self._pad_seen.add(eid)
+            self._pad_retry = None
+            return
+        if eid not in self._pad_seen and not steam.valve_controllers():
+            self._pad_retry = None
+            return
+        now = time.monotonic()
+        if not self._pad_retry or self._pad_retry[0] != eid:
+            self._pad_retry = (eid, now + 6, 6)  # let the initial layout probe or a brief switch finish
+            return
+        _, due, delay = self._pad_retry
+        if now < due:
+            return
+        self._pad_retry = (eid, now + delay, min(45, delay * 2))
+        item = self._processes.get(eid)
+        if item and str(item[2].env.get("SteamAppId") or "0") != "0":
+            return  # Steam manages the game's native input actions
+        if not self.is_running(eid) or not steam.is_steam_running():
+            return
+        target = self._controller_target(eid)
+        if target and not steaminput.virtual_pads() and self.input_layout.reconnect(eid, target):
+            log.info("game %s: Steam gamepad missing, requested layout %s again", eid, target)
+
+    def reconnect_controller(self, entry_id: int) -> str:
+        """Explicit retry, also for third-party controllers managed through Steam Input."""
+        if not self.settings.settings.steam_input_layout or not steaminput.enabled():
+            raise LibraryError("Enable controller layouts in Settings first.")
+        if self.closing or not self.is_running(entry_id) or entry_id in self._suspended:
+            raise LibraryError("Resume the game before reconnecting the controller.")
+        if not steam.is_steam_running():
+            raise LibraryError("Open Steam and connect your controller first.")
+        target = self._controller_target(entry_id)
+        if not target:
+            raise LibraryError("Add this game to Steam and choose a Gamepad layout for its shortcut first.")
+        if not self.input_layout.reconnect(entry_id, target):
+            raise LibraryError("This game does not currently own the controller layout.")
+        if self._steam_made_pad():
+            return "Steam has a virtual gamepad. Return to the game to test it."
+        raise LibraryError("Steam has no virtual gamepad yet. Check Steam Input and the Gamepad template in Steam.")
+
     def _input_layout_ended(self, entry_id: int, how: str = "") -> None:
         """A game ended: a forced layout goes back to Steam with the last one — via the desktop layout when no game
         of the app is left (Steam keeps a forced layout until an X11 focus change otherwise)."""
         try:
+            self._pad_seen.discard(entry_id)
+            if self._pad_retry and self._pad_retry[0] == entry_id:
+                self._pad_retry = None
             others = [i for i in self.running_ids() if i != entry_id]
             if self.input_layout.end(entry_id, desktop=not others):
                 log.info("game %s%s ended: Steam chooses the controller layout again", entry_id, how)

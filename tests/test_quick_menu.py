@@ -132,7 +132,7 @@ def _running(win, core, tmp_path, qtbot, name):
 
 
 @linux_only
-def test_quick_menu_is_only_for_games_the_app_runs(ui, qtbot, tmp_path):
+def test_quick_menu_is_only_for_games_the_app_runs(ui, qtbot, tmp_path, monkeypatch):
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
     couch._home_held()                                    # nothing running (a game started in Steam itself is
@@ -144,6 +144,10 @@ def test_quick_menu_is_only_for_games_the_app_runs(ui, qtbot, tmp_path):
     q = couch.quick
     assert q.game.id == e.id
     assert [r.key for r in q.rows][:3] == ["resume", "switch", "couch"] and q.rows[-1].key == "quit"
+    monkeypatch.setattr(core.library, "reconnect_controller", lambda eid: f"Checked game {eid}")
+    next(r for r in q.rows if r.key == "reconnect").action()
+    qtbot.waitUntil(lambda: q._pad_note == f"Checked game {e.id}")
+    assert q.isVisible()
     q.grab()
     q.command("b")                                        # back to the game
     qtbot.waitUntil(lambda: not q.isVisible(), timeout=3000)
