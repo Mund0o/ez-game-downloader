@@ -59,3 +59,34 @@ def test_report_uses_only_controller_data(steam_pc, tmp_path, monkeypatch):
     p = controller_log.save_report(tmp_path, text)
     assert p.read_text() == text and p.stat().st_mode & 0o077 == 0
     assert p != controller_log.save_report(tmp_path, text)
+
+
+def test_pad_is_ready_before_spawn_and_failure_releases_layout(steam_pc, tmp_path, monkeypatch):
+    import pytest
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path)
+    s.valve = {0x1304}
+    s.add_shortcut(3555500036, e.title, entry_id=e.id)
+    s.pads_for = {3555500036}
+
+    def spawn(*_):
+        assert s.pads()
+        assert lib.controller_log.recent(e.id)[-1][1] == "ready"
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(lib, "_spawn", spawn)
+    with pytest.raises(OSError, match="spawn failed"):
+        lib.launch(e.id, confirmed=True)
+    assert not lib.input_layout.games and not lib.input_layout.watched
+    assert until(lambda: s.sent[-1].endswith("/0"))
+
+
+def test_steam_runner_waits_without_forcing_a_layout(steam_pc, tmp_path, monkeypatch):
+    core, s = steam_pc
+    lib = core.library
+    e = game(core, tmp_path)
+    s.valve = {0x1304}
+    monkeypatch.setattr(lib, "_steam_made_pad", lambda: False)
+    lib._prepare_controller(e, lib.launch_plan(e.id), via_steam=True, shortcut=3555500036)
+    assert not s.sent and lib.controller_log.recent(e.id)[-1][1] == "timeout"

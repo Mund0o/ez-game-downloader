@@ -198,6 +198,10 @@ def play(paths, entry_id: int) -> int:
                      f"{lib.setup_snapshot(e, plan)}\n{launcher.display_command(plan)}\n")
         if plan.pre:
             launcher.run_pre_launch(plan, log_path)
+        try:
+            lib._prepare_controller(e, plan, via_steam=True, shortcut=shortcut)
+        except Exception:
+            log.exception("controller readiness check failed")
         proc = launcher.spawn(plan, log_path)
         started = time.monotonic()
         running = paths.data / "running"

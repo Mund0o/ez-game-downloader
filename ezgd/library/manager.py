@@ -1043,13 +1043,27 @@ class LibraryManager:
             launcher.run_pre_launch(plan, log_path)       # raises LaunchError if an `&&` step fails
         with open(log_path, "rb") as fh:
             start = fh.seek(0, 2)
-        proc = self._spawn(plan, log_path)
+        prepared = None
+        if IS_LINUX:
+            self._trace_start(e.id, "direct")
+            try:
+                prepared = self._prepare_controller(e, plan)
+            except Exception:
+                log.exception("controller readiness check failed")
+                if e.id in self.input_layout.watched:
+                    self.input_layout.end(e.id)
+        try:
+            proc = self._spawn(plan, log_path)
+        except Exception:
+            self._input_layout_ended(e.id)
+            raise
         self._processes[e.id] = (proc, time.monotonic(), plan, log_path)
         if diagnostic:
             self._watch_error_box(e.id, proc, log_path, start)
-        if IS_LINUX:
-            self._trace_start(e.id, "direct")
-        self._game_input_layout(e, log_path, plan)
+        if prepared:
+            self._probe_layout(e, log_path, *prepared)
+        else:
+            self._game_input_layout(e, log_path, plan)
         e.executable_trusted = True
         e.last_played_at = time.time()
         e.play_count += 1
@@ -1110,6 +1124,49 @@ class LibraryManager:
         out["why"] = "a Valve controller: the game needs Steam's virtual pad"
         return out
 
+    def _choice(self, e, plan):
+        windows = bool(e.executable) and launcher.is_windows_binary(Path(e.executable))
+        proton = self._proton_for(e) if windows else None
+        return self.controller_layouts(e, dict(plan.env) if plan is not None else {}, windows,
+                                       proton.path if proton is not None else None)
+
+    def _prepare_controller(self, e, plan, *, via_steam=False, shortcut=None):
+        """Before spawn, give games that enumerate once a chance to see a virtual pad.
+        Steam play mode already has its own layout. Never force a second one from the runner.
+        """
+        if self.closing or not IS_LINUX or not steaminput.enabled() or not self.settings.settings.steam_input_layout:
+            return None
+        if str(plan.env.get("SteamAppId") or "0") != "0":
+            self.controller_log.record(e.id, "native")
+            return None
+        valve = bool(steam.valve_controllers())
+        if not valve and not (via_steam and shortcut and
+                              (steaminput.opted_in(self.steam_root(), shortcut) or 0) & steaminput.OTHERS):
+            return None
+        root = self.steam_root()
+        if not root or not steam.is_steam_running():
+            self.controller_log.record(e.id, "offline")
+            return None
+        self.controller_log.record(e.id, "check", pads=len(steaminput.virtual_pads()))
+        prepared = None
+        if not via_steam:
+            choice = self._choice(e, plan)
+            if choice["warn"] or not choice["layouts"]:
+                return None
+            target = choice["layouts"][0][0]
+            if target == steaminput.GAME_LAYOUT:
+                self.controller_log.record(e.id, "missing")
+                return None
+            since = steaminput.log_size(root)
+            self.controller_log.record(e.id, "request", layout=target, own=choice.get("own"))
+            self.input_layout.start(e.id, target)
+            prepared = (choice, root, since)
+        ready = self._steam_made_pad()
+        self.controller_log.record(e.id, "ready" if ready else "timeout")
+        if ready and not via_steam:
+            self._pad_expected.add(e.id)
+        return prepared
+
     def _game_input_layout(self, e: LibraryEntry, log_path: Path, plan: launcher.LaunchPlan | None = None) -> None:
         """A game started here that Steam does not know keeps Steam's desktop layout on the controller (the stick
         moves the mouse, the game gets no gamepad), and one that signs in as Spacewar gets Valve's layout for
@@ -1126,10 +1183,7 @@ class LibraryManager:
             self.controller_log.record(e.id, "disabled")
             self.input_layout.watch(e.id)
             return
-        windows = bool(e.executable) and launcher.is_windows_binary(Path(e.executable))
-        proton = self._proton_for(e) if windows else None
-        choice = self.controller_layouts(e, dict(plan.env) if plan is not None else {}, windows,
-                                         proton.path if proton is not None else None)
+        choice = self._choice(e, plan)
         if choice["warn"]:
             self.controller_log.record(e.id, "blocked")
             self.emit("notify", (f"The Steam Controller cannot reach {e.title}", choice["warn"]))
@@ -1145,6 +1199,9 @@ class LibraryManager:
         except Exception:
             log.exception("could not switch Steam's controller layout")
             return
+        self._probe_layout(e, log_path, choice, root, since)
+
+    def _probe_layout(self, e, log_path, choice, root, since):
         threading.Thread(target=self._check_layout, args=(e, log_path, choice, root, since), daemon=True,
                          name=f"steam-input-{e.id}").start()
 
