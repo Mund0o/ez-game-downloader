@@ -161,7 +161,9 @@ FACETS = [("proton", "Proton"), ("proton_build", "Proton build"), ("executable",
           ("dll_overrides", "DLL overrides"), ("use_runtime", "Steam Linux Runtime"), ("protonfixes", "protonfixes"),
           ("through_steam", "started through Steam"), ("overlay", "Steam overlay"),
           ("controller_profile", "controller profile"), ("controller_layout", "Steam Input layout"),
-          ("kernel", "Linux kernel")]
+          ("game_version", "game version"), ("binary_build", "game executable build"),
+          ("drivers", "graphics drivers"), ("session", "display session"),
+          ("config_stamp", "game configuration"), ("kernel", "Linux kernel")]
 
 
 def changes(good: Run, bad: Run) -> list[tuple[str, str, object, object]]:

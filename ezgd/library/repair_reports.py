@@ -18,7 +18,7 @@ TYPES = {"compat": "compatibility settings", "launch_args": "launch options", "e
          "edits": "configuration", "proton_version": "Proton version", "winetricks": "runtime",
          "registry": "registry"}
 RESULTS = {"ran", "crashed", "exited", "cancelled", "error", "symptom"}
-VISUALS = {"menu", "moving", "frozen", "black", "unknown", "error"}
+VISUALS = {"menu", "loading", "moving", "frozen", "black", "unknown", "error"}
 KINDS = {"repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive", "set_executable",
          "winetricks", "enable_fix", "launch_args", "restore_setup", "set_overrides", "separate_prefix",
          "reset_prefix", "add_args", "proton", "measure"}
@@ -66,7 +66,10 @@ def statistics(rows: list[dict]) -> list[str]:
         wins = sum(r["player"] for r in answered)
         unresolved = sum(r.get("status") == "not_fixed" and "player" not in r for r in attempts)
         rate = f"{wins}/{len(answered)} player-confirmed ({wins / len(answered):.0%})" if answered else "No feedback yet"
-        lines.append(f"{group} — {rate} · {len(attempts)} attempts · {unresolved} unresolved without feedback")
+        total = len(attempts)
+        lines.append(f"{group} — {wins}/{total} confirmed successes ({wins / total:.0%}) across {total} attempts"
+                     f" · {total - len(answered)} unanswered · {unresolved} unresolved without feedback"
+                     f" · Among replies: {rate}")
     return lines
 
 
@@ -77,11 +80,35 @@ def history_text(rows: list[dict]) -> str:
         status = STATES.get(row.get("status"), "Incomplete")
         if "player" in row:
             status = "Verified by player" if row["player"] else "Player reported failure"
+        elif row.get("observed_issues"):
+            status = "Gameplay check needs review"
         elif "automatic" in row:
             status = "Clean session, unconfirmed" if row["automatic"] else "Failed in gameplay"
         topic = SYMPTOMS.get(row.get("symptom"), "Automatic diagnosis")
         lines.append(f"{when} · {topic} · {status}\n{row.get('change') or 'No setup kept'}")
+        if row.get("play_note"):
+            lines.append(row["play_note"])
     return "\n\n".join(lines)
+
+
+CAUSES = {"none-connected", "disconnected", "lost-handle", "unavailable", "none-seen", "doubled",
+          "doubled-steam", "ok", "steam-off", "firewall", "tls", "listening-only", "no-network",
+          "not-seen", "silent", "no-stream", "muted-output", "muted-stream", "other-output", "save-load",
+          "save-load-suspected", "join-failed", "controller-interruption", "freeze", "crash", "unknown"}
+MILESTONES = {"Proton started", "graphics started", "game window opened", "drawing frames", "game loaded"}
+
+
+def play_summary(played):
+    if not played or type(played.get("seconds")) is not int:
+        return ""
+    lines = [f"Gameplay observation · {played['seconds']}s"]
+    if played.get("timer") in ("player", "game", "menu", "launch"):
+        lines.append("timed from " + played["timer"])
+    for field in ("samples", "peak_mb", "disconnects", "connections"):
+        if type(played.get(field)) is int:
+            lines.append(f"{field} = {played[field]}")
+    lines.extend(cause for cause in played.get("issues", []) if cause in CAUSES)
+    return " · ".join(lines)
 
 
 def share_text(diagnosis: dict, verdict: dict | None, runs: list[dict]) -> str:
@@ -90,6 +117,10 @@ def share_text(diagnosis: dict, verdict: dict | None, runs: list[dict]) -> str:
     symptom = v.get("symptom", diagnosis.get("symptom"))
     lines = [f"EZ Game Downloader {__version__} · {platform.system()}",
              SYMPTOMS.get(symptom, "Unspecified problem"), STATES.get(v.get("status"), "Diagnosis only")]
+    if v.get("mode") in ("quick", "standard", "deep"):
+        lines.append("Mode · " + v["mode"])
+    if summary := play_summary(diagnosis.get("played")):
+        lines.append(summary)
     run = diagnosis.get("run") or {}
     for field in ("seconds", "exit_code"):
         if type(run.get(field)) is int:
@@ -101,6 +132,13 @@ def share_text(diagnosis: dict, verdict: dict | None, runs: list[dict]) -> str:
         if kind in KINDS:
             lines.append(f"Suggested {kind} · evidence {f['confidence']:.0%}")
     lines.append(f"Applied actions = {len(v.get('applied') or [])} · failed actions = {len(v.get('failures') or [])}")
+    categories = {"permission": "Access denied", "denied": "Access denied", "space": "Storage",
+                  "backup": "Backup", "prefix": "Proton prefix", "winetricks": "Runtime install",
+                  "runtime": "Runtime install", "archive": "Archive", "timeout": "Timeout",
+                  "timed out": "Timeout", "config": "Configuration", "installer": "Installer"}
+    for failure in (v.get("failures") or [])[:12]:
+        category = next((label for word, label in categories.items() if word in str(failure).lower()), "Other")
+        lines.append("Failed action · " + category)
     from ezgd.library.controller_log import EVENTS
     if symptom == "controller":
         events = [EVENTS[event] for event in diagnosis.get("controller_events", []) if event in EVENTS]
@@ -116,6 +154,15 @@ def share_text(diagnosis: dict, verdict: dict | None, runs: list[dict]) -> str:
                  picture if picture in VISUALS else "no picture data"]
         if type(seconds) is int:
             parts.append(f"{seconds}s")
+        if (r.get("probe") or {}).get("cause") in CAUSES:
+            parts.append(r["probe"]["cause"])
+        parts.extend(step for step in r.get("progress", []) if step in MILESTONES)
+        for field in ("fps", "low1", "spikes_per_min"):
+            value = (r.get("perf") or {}).get(field)
+            if type(value) in (int, float):
+                parts.append(f"{field}={value:.1f}")
+        if r.get("comparable") is False:
+            parts.append("different test environment")
         if r.get("stuck"):
             parts.append("stuck")
         if r.get("confirmed"):

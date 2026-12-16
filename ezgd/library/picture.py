@@ -23,6 +23,13 @@ MENU = re.compile(r"\b(press any (key|button)|press (start|enter|a)\b|new game|c
 MENU_WEAK = re.compile(r"\b(play|options|settings|quit|exit|credits|extras|online|co-?op)\b", re.I)
 
 
+LOADING = re.compile(r"\b(?:loading(?:\s+(?:game|level|world|map|save|assets))?|please wait|compiling shaders)\b", re.I)
+
+
+def menu_visible(text):
+    return bool(MENU.search(text)) or len({m.group().lower() for m in MENU_WEAK.finditer(text)}) >= 3
+
+
 @dataclass
 class Look:
     at: int                                   # seconds into the test
@@ -118,7 +125,7 @@ def analyze(img, at: int, read_text: bool = True) -> Look:
         look.text = [" ".join(ln.split()) for ln in text.splitlines() if len(ln.strip()) >= 3][:40]
         look.errors = [ln for ln in error_lines(text) if STRONG.search(ln)]
         joined = " ".join(look.text)
-        look.menu = bool(MENU.search(joined)) or len(set(m.group(0).lower() for m in MENU_WEAK.finditer(joined))) >= 3
+        look.menu = menu_visible(joined)
     return look
 
 
@@ -134,6 +141,8 @@ def judge(looks: list[Look]) -> tuple[str, str]:
     if menu is not None:
         words = next((t for t in menu.text if MENU.search(t)), menu.text[0] if menu.text else "")
         return "menu", f"it showed its menu (“{words[:60]}”) after {menu.at}s"
+    if len(seen) >= 3 and all(LOADING.search(" ".join(lk.text)) for lk in seen[-3:]):
+        return "loading", "still on a loading screen across three checks"
     if all(lk.black for lk in seen):
         return "black", f"its picture stayed black ({len(seen)} looks)"
     last = [lk for lk in seen if not lk.black][-2:]

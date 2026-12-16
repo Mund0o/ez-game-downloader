@@ -1196,6 +1196,20 @@ def _latest(c: Context):
     return last if last.started == c.run.started else None
 
 
+def r_loading(c: Context) -> list[Finding]:
+    from ezgd.library import gameplay
+    tail = c.everything[-24000:]
+    if gameplay.SAVE_ERROR.search(tail):
+        return [Finding("save-load", "The game reported a save loading error",
+                        "Back up your saves, then try an earlier slot. Check the game version and required mods "
+                        "before saving over the affected slot.", 0.9, ["Save read or compatibility error"])]
+    if gameplay.failed_loading_save(tail) and c.run.exit_code not in (0, None, -15, 143):
+        return [Finding("save-load-suspected", "The game stopped while loading a save",
+                        "Try a different save or start a new game without overwriting your existing slot.",
+                        0.55, ["Save loading near the end of the log"])]
+    return []
+
+
 def r_regression(c: Context) -> list[Finding]:
     """The game worked before and fails now: what changed in between is the prime suspect."""
     import json as _json
@@ -2110,7 +2124,7 @@ def r_network(c: Context) -> list[Finding]:
     return out
 
 
-RULES = [r_error_box, r_screen_text, r_integrity, r_emulator, r_fix_archive, r_missing_dll, r_unimplemented, r_imports, r_dotnet, r_steam, r_steam_client, r_anticheat, r_vulkan, r_dx12, r_media,
+RULES = [r_loading, r_error_box, r_screen_text, r_integrity, r_emulator, r_fix_archive, r_missing_dll, r_unimplemented, r_imports, r_dotnet, r_steam, r_steam_client, r_anticheat, r_vulkan, r_dx12, r_media,
          r_crash, r_minidump, r_prefix, r_quick_exit, r_native, r_system, r_protondb, r_old_prefix, r_advisor,
          r_overlay, r_empress, r_fonts, r_display, r_display_mode, r_disk, r_writable, r_onlinefix_missing, r_regression, r_exit_code, r_override_files,
          r_steam_reference, r_redist, r_engine_crash, r_mixed_prefix, r_heap, r_filesystem, r_play_crash, r_system_log, r_probe, r_performance, r_network]

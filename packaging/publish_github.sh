@@ -11,6 +11,8 @@ tarball=dist/EZGameDownloader-linux-x86_64.tar.gz
 [ -f "$tarball" ] || { echo "Build first: packaging/build_linux.sh" >&2; exit 1; }
 built=$(tar -xzOf "$tarball" EZGameDownloader/ezgd >/dev/null 2>&1 && echo ok || true)
 [ -n "$built" ] || { echo "$tarball does not contain EZGameDownloader/ezgd" >&2; exit 1; }
+# Replay previous diagnostic failures before signing a release.
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q tests/test_diagnosis_replay.py tests/test_repair_decisions.py
 (cd dist && sha256sum EZGameDownloader-linux-x86_64.tar.gz > SHA256SUMS)
 # signed with the release key (packaging/sign_release.py): installed copies install nothing unsigned
 .venv/bin/python packaging/sign_release.py "$tarball" "$version" >/dev/null

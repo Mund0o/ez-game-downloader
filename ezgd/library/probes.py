@@ -161,22 +161,33 @@ class Probe:
         self.streams: dict = {}          # index → {sink, playing, volume, muted}
         self.opened: dict = {}           # node → device
         self.pads: list[dict] = []
+        self.pad_losses = 0
+        self.had_pad = False
+        self.pad_check_failed = False
         self.started = time.time()
         self.ports: set = set()          # online: where the game listens
         self.connections = 0             # … and how many sockets talked to someone
 
     def sample(self, pids: set[int]) -> None:
         if not pids:
+            if self.symptom == "controller":
+                self.pad_check_failed = True
             return
         self.samples += 1
         try:
             if self.symptom == "no_sound":
                 self._sample_audio(pids)
             elif self.symptom == "controller":
-                if not self.pads:
-                    self.pads = connected_pads()
-                for dev in opened_inputs(pids):
-                    self.opened.setdefault(dev["node"], dev)
+                self.pad_check_failed = True
+                pads = connected_pads()
+                active = {p["physical"] for p in pads}
+                opened = {d["node"]: d for d in opened_inputs(pids) if d["pad"] and d["physical"] in active}
+                previous = {device["physical"] for device in self.opened.values()}
+                if previous - {device["physical"] for device in opened.values()}:
+                    self.pad_losses += 1
+                self.had_pad |= bool(pads)
+                self.pads, self.opened = pads, opened
+                self.pad_check_failed = False
             elif self.symptom == "online":
                 from ezgd.library import netprobe
                 socks = netprobe.sockets(pids)
@@ -231,6 +242,9 @@ class Probe:
         if errors and netprobe.is_tls(errors):
             return {**out, "ok": False, "cause": "tls",
                     "detail": f"its secure (TLS) connections failed under Wine (“{errors[0]}”)"}
+        if self.ports and not self.connections:
+            return {**out, "ok": None, "cause": "listening-only",
+                    "detail": "the game opened a port, but no remote connection was observed"}
         if not self.connections and not self.ports:
             return {**out, "ok": None, "cause": "no-network",
                     "detail": "it opened no network connection in the test run — it may connect only from its "
@@ -270,10 +284,18 @@ class Probe:
         return {**out, "ok": True, "cause": "ok", "detail": f"the game plays sound into {where}"}
 
     def _controller_result(self) -> dict:
-        pads = self.pads or connected_pads()
+        pads = self.pads if self.samples else connected_pads()
         opened = [d for d in self.opened.values() if d["pad"]]
         out = {"symptom": "controller", "facts": {"connected": [p["name"] for p in pads],
                                                    "opened": [f"{d['name']} ({d['kind']})" for d in opened]}}
+        out["facts"]["disconnects"] = self.pad_losses
+        if self.pad_check_failed:
+            return {**out, "ok": None, "cause": "unavailable", "detail": "controller check unavailable"}
+        if not pads and self.had_pad:
+            return {**out, "ok": False, "cause": "disconnected", "detail": "the controller disconnected during play"}
+        if self.pad_losses and not opened:
+            return {**out, "ok": False, "cause": "lost-handle",
+                    "detail": "the game lost its controller and has not opened it again"}
         if not pads:
             return {**out, "ok": None, "cause": "none-connected",
                     "detail": "no controller is connected — plug it in (or switch it on) and test again"}
@@ -431,10 +453,18 @@ def smoother(after: dict, before: dict) -> tuple[bool, str]:
     without being worse otherwise.)"""
     lo = after["low1"] / before["low1"] if before.get("low1") else 1.0
     fps = after["fps"] / before["fps"] if before.get("fps") else 1.0
-    hitch = (after["spikes"] + 1) / (before["spikes"] + 1)
-    better = (lo >= 1.15 or fps >= 1.15 or hitch <= 0.67) and lo >= 0.9 and fps >= 0.9
+    def rate(p):
+        if p.get("seconds"):
+            return p["spikes"] * 60 / p["seconds"]
+        return p.get("spikes_per_min")
+
+    old, new = rate(before), rate(after)
+    comparable = old is not None and new is not None
+    fewer = comparable and before["spikes"] >= 3 and new <= old * 2 / 3
+    worse = comparable and after["spikes"] >= 3 and new > max(1, old * 1.1)
+    better = (lo >= 1.15 or fps >= 1.15 or fewer) and lo >= 0.9 and fps >= 0.9 and not worse
     how = f"1 % low {before['low1']:.0f} → {after['low1']:.0f} FPS, average {before['fps']:.0f} → {after['fps']:.0f}, " \
-          f"hitches {before['spikes']} → {after['spikes']}"
+          + (f"hitches/min {old:.1f} → {new:.1f}" if comparable else "hitch rate unavailable")
     return better, how
 
 

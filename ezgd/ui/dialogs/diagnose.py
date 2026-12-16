@@ -83,6 +83,14 @@ class DiagnoseDialog(QDialog):
                                 "fixes than a crash)")
         self.symptom.currentIndexChanged.connect(self._symptom_changed)
         srow.addWidget(self.symptom)
+        self.mode = QComboBox()
+        self.mode.setAccessibleName("Diagnosis depth")
+        for key in ("quick", "standard", "deep"):
+            self.mode.addItem(key.title(), key)
+        self.mode.setCurrentIndex(1)
+        self.mode.setToolTip("Quick · up to four short tests. Standard · follow the evidence. "
+                             "Deep · include additional setups and Proton versions from the first search.")
+        srow.addWidget(self.mode)
         srow.addStretch(1)
         self.fix_btn = button("Fix my game", "wrench", "primary", on_click=self._fix_my_game,
                               tooltip="Checks everything (and starts the game once to look, when the logs are not "
@@ -209,8 +217,11 @@ class DiagnoseDialog(QDialog):
             layout = QVBoxLayout(content)
             layout.addWidget(label(repair_reports.history_text(recent), wrap=True, selectable=True))
             latest = recent[-1]
-            if latest["status"] in ("fixed", "changed", "trying") and "player" not in latest:
-                layout.addWidget(label("After playing, did the last repair solve the original problem?", wrap=True))
+            if (latest["status"] in ("fixed", "changed", "trying") or latest.get("verify_play")) and "player" not in latest:
+                prompt = {"controller": "Did the game respond to your controller during play?",
+                          "online": "Could you join and play a multiplayer session?"}
+                layout.addWidget(label(prompt.get(latest.get("symptom"),
+                                       "After playing, did the last repair solve the original problem?"), wrap=True))
                 row = QHBoxLayout()
                 layout.addLayout(row)
 
@@ -224,10 +235,16 @@ class DiagnoseDialog(QDialog):
                 row.addWidget(button("Yes, it works", on_click=lambda: answer(True)))
                 row.addWidget(button("Still broken", on_click=lambda: answer(False)))
                 row.addStretch()
+            if data.get("undo"):
+                def undo_saved():
+                    self.bridge.call(self.core.undo_last_repair(self.entry.id),
+                                     lambda msg: (self.actions.toasts.show("Undo", msg), self.refresh()),
+                                     lambda err: self.actions.fail("Could not restore settings", err), owner=self)
+                layout.addWidget(button("Undo last settings change", on_click=undo_saved))
             self.body.addWidget(self._section("Repair history · " + self.entry.title, content,
-                                              expanded="player" not in latest and latest["status"] == "fixed"))
+                                              expanded="player" not in latest and (latest["status"] in ("fixed", "trying") or latest.get("verify_play", False))))
         if data.get("statistics"):
-            text = ("Across games on this PC. Percentages use player answers only. Stopped and incomplete checks "
+            text = ("Across games on this PC. Unanswered attempts count only in the overall total. Stopped and incomplete checks "
                     "are excluded.\n\n" + "\n\n".join(data["statistics"]))
             self.body.addWidget(self._section("Repair results by problem", label(text, wrap=True, selectable=True)))
 
@@ -250,7 +267,9 @@ class DiagnoseDialog(QDialog):
                 f"The assistant will check {self.entry.title}, repair what the evidence clearly points to (damaged "
                 "files, Steam setup, fix archives, missing runtimes) and then start the "
                 "game a few times in a throw-away copy of its prefix to find a setup that works. Game windows will "
-                "open and close. Undo restores launch settings and unchanged small config files in this session. "
+                "open and close. Testing stops at a recognized menu. Diagnose checks 20 minutes of gameplay on your "
+                "next launch. If gameplay isn’t detected, choose ‘I’m in gameplay’ in Diagnose. "
+                "Undo restores launch settings and unchanged small config files, including after a restart. "
                 "File repairs, runtime installations and registry changes remain. Start?") != QMessageBox.Yes:
             return
         clear_layout(self.body)
@@ -270,11 +289,13 @@ class DiagnoseDialog(QDialog):
         self._trial_card = c2
         self.body.addWidget(c2)
         self.body.addStretch(1)
-        for b in (self.fix_btn, self.try_btn, self.deep_btn, self.diag_btn, self.more_btn, self.inv_btn):
+        for b in (self.mode, self.symptom, self.fix_btn, self.try_btn, self.deep_btn, self.diag_btn, self.more_btn, self.inv_btn):
             b.setEnabled(False)
         self.stop_btn.show()
         self.summary.setText("Working on it — this takes a few minutes.")
-        self.bridge.call(self.core.fix_my_game(self.entry.id, self._symptom), self._fix_done,
+        mode = self.mode.currentData()
+        options = {} if mode == "standard" else {"mode": mode}
+        self.bridge.call(self.core.fix_my_game(self.entry.id, self._symptom, **options), self._fix_done,
                          lambda e: (self._trials_finished(), self.fix_btn.setEnabled(True),
                                     self.summary.setText(f"Could not finish: {e}")), owner=self)
 
@@ -408,6 +429,11 @@ class DiagnoseDialog(QDialog):
         self.summary.setText(steps.get("what") or d["summary"].split(". ")[0] + ".")
         self.summary.setToolTip(d["summary"])
         self._set_facts(d["facts"])
+        if d.get("watching"):
+            def mark():
+                self.bridge.call(self.core.mark_gameplay(self.entry.id), self.summary.setText,
+                                 lambda err: self.actions.fail("Play check", err), owner=self)
+            self.body.addWidget(button("I’m in gameplay · start 20-minute check", on_click=mark))
         if d.get("controller"):
             self.body.addWidget(label("\n".join(d["controller"]), wrap=True, selectable=True))
         if any(f["key"].startswith("rule-error:") for f in self._findings):
@@ -844,6 +870,8 @@ class DiagnoseDialog(QDialog):
             self._trial_box.addWidget(w)
 
     def _trials_finished(self) -> None:
+        self.mode.setEnabled(True)
+        self.symptom.setEnabled(True)
         self.try_btn.setEnabled(True)
         self.deep_btn.setEnabled(True)
         self.more_btn.setEnabled(True)

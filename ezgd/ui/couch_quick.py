@@ -647,6 +647,13 @@ class QuickMenu(OwnAppId, QWidget):
             sus = self._suspended(g)
             rows.append(Row("resume", "Resume game" if sus else "Back to the game", "It continues right where it was"
                             if sus else "", "primary", action=self.resume))
+            watch = getattr(self.couch.bridge.core, "_play_checks", {}).get(g.id)
+            if not sus and watch and watch.start is None:
+                def mark():
+                    bridge = self.couch.bridge
+                    bridge.call(bridge.core.mark_gameplay(g.id), lambda msg: self.resume(),
+                                lambda err: self._flash_note(str(err)), owner=self)
+                rows.append(Row("resume", "I’m in gameplay", "Start the 20-minute check", action=mark))
             rows.append(Row("switch", "Switch game", "This game waits, suspended, right where you are",
                             action=self.open_switch))
             rows.append(Row("couch", "Go to couch mode", "Suspends the game while you look around",

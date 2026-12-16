@@ -141,6 +141,8 @@ def merge_overrides(a: dict, b: dict) -> dict | None:
     edits = (a.get("edits") or []) + (b.get("edits") or [])
     if edits:
         values = {}
+        if any(e.get("kind") == "clean_ini" for e in edits) and len(edits) > 1:
+            return None
         for edit in edits:
             key = (edit.get("path"), edit.get("section"), edit.get("key"))
             if key in values and values[key] != edit.get("value"):
@@ -759,7 +761,8 @@ class LibraryManager:
                 build = None
         cfg = e.compat_config
         d = plan.description or ""
-        snap = {"proton": p.name if p else None, "proton_build": build, "executable": e.executable,
+        from ezgd.library import repair_state
+        snap = {**repair_state.system_changes(e), "proton": p.name if p else None, "proton_build": build, "executable": e.executable,
                 "launch_args": e.launch_args or "", "fixes": sorted(cfg.fixes), "options": sorted(cfg.options),
                 "dll_overrides": cfg.dll_overrides, "use_runtime": cfg.use_runtime, "protonfixes": cfg.protonfixes,
                 "through_steam": "through Steam" in d,
@@ -1574,7 +1577,7 @@ class LibraryManager:
             log.exception("could not hand the controller layout back to Steam")
 
     BOX_CLOSE_AFTER = 2.0          # seconds an error pop-up of a diagnostic run stays before the game is closed
-    SCREEN_LOOKS = (8, 24, 40)     # seconds into a test / diagnostic run when the game's screen is read
+    SCREEN_LOOKS = (5, 10, 15, 20, 25, 30, 35, 40)     # seconds into a test / diagnostic run when the game's screen is read
 
     def _watch_error_box(self, entry_id: int, proc, log_path: Path, start: int) -> None:
         """A diagnostic run: when the game opens an error pop-up, its text is in the log — close the game, so the
@@ -2354,6 +2357,9 @@ class LibraryManager:
             cands.insert(1 if g.get("learned_from") else len(cands), {
                 "label": g["label"] + (f" (worked for {g['learned_from']})" if g.get("learned_from") else ""),
                 "overrides": g["overrides"], "gen_id": g["gen_id"], "generated": True})
+        if getattr(self, "trial_symptom", "") in ("mods", "settings"):
+            preferred = ("disable:", "mods:", "toggle:no-") if self.trial_symptom == "mods" else ("clean:",)
+            cands[1:] = sorted(cands[1:], key=lambda c: not (c.get("gen_id") or "").startswith(preferred))
         seen, out = set(), []
         for c in cands:
             k = repr(sorted((k, repr(v)) for k, v in c["overrides"].items()))
@@ -2490,7 +2496,7 @@ class LibraryManager:
         """Launch the game once with ``cand`` in a test prefix; report whether it crashed, exited or kept running.
         ``seconds``: how long it may run (a slow first start gets more); ``deep``: record registry lookups too;
         ``hidden``: off-screen and muted, its pictures judged (default: the setting, where the desktop allows it);
-        ``early``: done as soon as its picture shows its menu (the quick check of a new game)."""
+        ``early``: sample more often during short checks. Every trial stops at a detected menu."""
         r = self._run_trial_once(entry_id, cand, n, cancel, seconds=seconds, deep=deep, hidden=hidden, early=early)
         if r.get("meter_crash") and not (cancel is not None and cancel.is_set()):
             # MangoHud itself crashed in the game: never blame the setup for that — the game is tested again without
@@ -2610,8 +2616,12 @@ class LibraryManager:
                 if early and limit <= 30:              # a quick check: a look every few seconds
                     looks = [t for t in (6, 11, 16, 21) if t < limit - 1] + [limit - 2]
                 else:
-                    looks = list(self.SCREEN_LOOKS) + ([t for t in (60, 90, limit - 5) if t < limit] if limit > 50 else [])
+                    looks = list(self.SCREEN_LOOKS)
+                    if looks and limit > 50:
+                        looks.extend(range(50, limit, 10))
                 on_screen = False
+                visible_menu = False
+                loading_checks = 0
                 wins: list = []
                 checked = 0.0
                 while time.monotonic() - started < limit:
@@ -2649,11 +2659,17 @@ class LibraryManager:
                                         fh.write("".join(screenread.PREFIX + ln + "\n" for ln in look.errors))
                                     on_screen = True
                                     break
-                                if early and look.menu:    # it reached its menu: nothing more to wait for
+                                if look.menu:
                                     break
-                        elif screenread.stopped_on_error(screenread.look(log_path)):
-                            on_screen = True
-                            break
+                        else:
+                            lines = screenread.look(log_path)
+                            if screenread.stopped_on_error(lines):
+                                on_screen = True
+                                break
+                            if "ezgd-menu" in lines:
+                                visible_menu = True
+                                break
+                            loading_checks = loading_checks + 1 if "ezgd-loading" in lines else 0
                     time.sleep(0.5)
                 if hs is not None:
                     hs.stop()
@@ -2669,6 +2685,10 @@ class LibraryManager:
                 break
             secs = int(time.monotonic() - started)
             shown, shown_why = picture.judge(pics) if pics else ("unknown", "")
+            if visible_menu:
+                shown, shown_why = "menu", "main menu detected"
+            elif loading_checks >= 3:
+                shown, shown_why = "loading", "still on a loading screen across three checks"
             if last_img is not None:
                 result["picture_file"] = picture.thumbnail(
                     last_img, self.paths.data / "investigations" / f"trial-{entry_id}-{n}.jpg")
@@ -2766,7 +2786,7 @@ class LibraryManager:
                 stuck = result["startup"] == "unconfirmed" or bool(box.notice)
                 result.update(outcome="ran", seconds=secs, stuck=stuck,
                               detail=f"kept running for {secs}s without crashing"
-                              + (f" — {shown_why}" if shown in ("menu", "black", "frozen") else
+                              + (f" — {shown_why}" if shown in ("menu", "black", "frozen", "loading") else
                                  {True: f" — {fv['text']}" if fv["text"] else ", drawing frames",
                                   False: ", but drew no frames (black screen?)", None: ""}[frames])
                               + ("" if shown == "menu" else " — got to the game" if "game loaded" in progress else
@@ -2783,6 +2803,8 @@ class LibraryManager:
                 self._judge_symptom(entry_id, result, cand, symptom, seen, perf)
             with open(log_path, "a", encoding="utf-8") as fh:
                 fh.write(f"=== trial result: {result['outcome']} — {result['detail']}\n")
+        except OSError as exc:
+            result.update(outcome="error", seconds=0, detail=str(exc), comparable=False)
         except (LibraryError, launcher.LaunchError) as exc:
             result.update(outcome="error", seconds=0, detail=str(exc))
         finally:

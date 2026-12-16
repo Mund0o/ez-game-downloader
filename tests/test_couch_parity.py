@@ -101,3 +101,41 @@ def test_fix_my_game_testing_can_be_stopped(ui, qtbot, tmp_path, monkeypatch):
     assert couch.overlay.text.startswith("Stopping the test")
     couch.overlay = None
     couch.force_close()
+
+
+def test_controller_diagnosis_menu_and_report(ui, qtbot, tmp_path, monkeypatch):
+    win, core, _ = ui
+    entry = _extracted(win, core, tmp_path)
+    couch = _open_couch(win, qtbot)
+    calls = []
+
+    async def repair(eid, symptom, test, mode):
+        calls.append((eid, symptom, mode))
+        return dict(status="trying", reason="Check input while playing.")
+
+    async def history(eid):
+        return {"recent": [{"id": "1", "at": 1, "status": "trying", "symptom": "controller",
+                            "report": "\n".join(str(i) for i in range(30))}]}
+
+    monkeypatch.setattr(core, "fix_my_game", repair)
+    monkeypatch.setattr(core, "game_repair_history", history)
+    couch.fix_game(entry)
+    couch.overlay.focus = next(i for i, row in enumerate(couch.overlay.buttons) if "gamepad" in row[0])
+    couch.command("a")
+    assert couch.overlay.title == "Diagnosis depth"
+    couch.command("down")
+    couch.command("a")
+    couch.command("a")
+    qtbot.waitUntil(lambda: calls == [(entry.id, "controller", "deep")])
+    qtbot.waitUntil(lambda: couch.overlay.title == "Repairs applied")
+    couch._repair_history(entry)
+    qtbot.waitUntil(lambda: couch.overlay.title == "Repair history")
+    couch.overlay.focus = 2
+    couch.command("a")
+    assert couch.overlay.lines[0][1] == "0"
+    couch.command("down")
+    couch.command("a")
+    assert couch.overlay.lines[0][1] == "4"
+    couch.grab()
+    assert not couch._paint_failed
+    couch.force_close()

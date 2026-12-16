@@ -37,7 +37,7 @@ from ezgd.installation.archives import detect_format, find_archives
 from ezgd.installation.volumes import set_status as vol_set_status, volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
-from ezgd.library import repair_reports, repairs
+from ezgd.library import gameplay, repair_reports, repair_state, repairs
 from ezgd.library.manager import LibraryError, LibraryManager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from ezgd.net import adblock, filterlists
@@ -52,6 +52,10 @@ from ezgd.sources.registry import SourceRegistry
 from ezgd.sources.reporting import write_report
 
 log = logging.getLogger(__name__)
+
+
+class QuickCheckComplete(Exception):
+    """The short test budget ended without enough evidence to keep a setup."""
 
 
 class RepairStopped(Exception):
@@ -170,6 +174,7 @@ class AppCore:
         self._torrent_overrides = torrent_overrides or {}
         self._emit: Emit = lambda name, payload: None
         self._prepared: dict[str, PreparedDownload] = {}
+        self._play_checks: dict[int, gameplay.Watch] = {}
         self._config_undo: dict[int, tuple[float, dict]] = {}
         self._testing_task = None
         self._attempt = None
@@ -283,6 +288,7 @@ class AppCore:
                           asyncio.create_task(self._crowd_loop())]
         await asyncio.to_thread(self._forget_old_sharing)
         self.started = True
+        self._bg_tasks.append(asyncio.create_task(self._resume_diagnosis()))
         log.info("core started (db schema v%d, %d cached games)", db.schema_version, self.games.count())
 
     async def shutdown(self) -> None:
@@ -659,6 +665,10 @@ class AppCore:
                     await asyncio.to_thread(self.library.recover_controller)
             except Exception:
                 log.exception("game reaper failed")
+            try:
+                await self._sample_play_checks()
+            except Exception:
+                log.exception("gameplay observation failed")
             try:
                 self._keep_awake()
             except Exception:
@@ -1518,6 +1528,10 @@ class AppCore:
         self._check_stop()
         self.library.trial_evidence.get(entry_id, {}).pop(n, None)
         key = self._key(cand["overrides"])
+        if getattr(self, "_attempt", None) and self._mode == "quick":
+            if len(self._trial_log) >= 4:
+                raise QuickCheckComplete
+            kw.update(seconds=30, early=True)
         if key in self._slow_setups:
             kw["seconds"] = self.PATIENT_SECONDS
         result = await asyncio.to_thread(self.library.run_trial, entry_id, cand, n, cancel, **kw)
@@ -1533,10 +1547,16 @@ class AppCore:
         if (self.library.trial_symptom == "black_screen" and result["outcome"] == "ran"
                 and result.get("picture") not in ("menu", "moving")):
             result.update(outcome="symptom", detail="Could not confirm a visible menu or moving picture.")
+        if self.library.trial_symptom == "loading" and result["outcome"] == "ran" and result.get("picture") != "menu":
+            result.update(outcome="symptom", detail="Loading never reached a confirmed menu within the test window.")
         if cand.get("why"):
             result["why"] = cand["why"]
         if hasattr(self, "_trial_log"):
             self._trial_log.append(result)
+        if (getattr(self, "_attempt", None) and cand["overrides"] and result.get("comparable", True)
+                and result.get("outcome") in ("crashed", "exited", "symptom")):
+            self._resume_failed.add(repair_state.digest(cand["overrides"]))
+            self._checkpoint(entry_id)
         if result.get("outcome") == "cancelled":
             cancel.set()
         self._check_stop()
@@ -1559,7 +1579,17 @@ class AppCore:
         self._stops_with_the_app()
         if self.library.is_running(entry_id):
             raise SourceError("Stop the game first.")
-        cands = self.library.trial_candidates(entry_id, findings, generated, deep=deep, protons=protons)
+        with self._watching(symptom):
+            cands = self.library.trial_candidates(entry_id, findings, generated, deep=deep, protons=protons)
+        from ezgd.library.repairs import launch_settings
+        entry = self.library.get(entry_id)
+        profile_key = repair_state.digest([repair_state.build(entry), symptom])
+        profile = repair_state.read(self._state_file(entry_id, "profiles")).get(profile_key)
+        if profile and isinstance(profile.get("settings"), dict) and profile["settings"] != launch_settings(entry):
+            settings = {k: v for k, v in profile["settings"].items() if k in ("compat", "launch_args", "proton_version")}
+            cands = [cand for cand in cands if cand["overrides"] != settings]
+            cands.insert(1, {"label": "Player-verified setup for this game version", "overrides": settings,
+                             "why": "You confirmed this setup for the same game build and problem."})
         found: list = [] if repairs is None else repairs
         for cand in cands:
             for finding in findings:
@@ -1630,12 +1660,23 @@ class AppCore:
         from ezgd.library.repairs import candidate, changes_setup, passed
         results = []
         cands = list(cands)
+        if getattr(self, "_attempt", None) and self._past_failures:
+            # Retry old failures last. A changed dependency can make them viable again.
+            def failed_before(cand):
+                return bool(cand["overrides"]) and repair_state.digest(cand["overrides"]) in self._past_failures
+            cands.sort(key=failed_before)
+            for cand in cands:
+                if failed_before(cand):
+                    cand["why"] = "This failed on the same setup recently. Retrying after untried options."
         queued = {self._key(c["overrides"]) for c in cands}
         added = 0
         total = first - 1 + len(cands)
         n = first - 1
         while cands:
             cand = cands.pop(0)
+            if (getattr(self, "_attempt", None) and self._resume_count and cand["overrides"]
+                    and repair_state.digest(cand["overrides"]) in self._resume_failed):
+                continue
             if cand["overrides"] and stop_on_success and not changes_setup(
                     self.library.get(entry_id), cand["overrides"]):
                 continue
@@ -1713,6 +1754,11 @@ class AppCore:
         self._check_stop()
         if self.library.is_running(entry_id):
             raise SourceError("Close the game before applying this setup.")
+        for edit in edits:
+            if edit.get("kind") == "clean_ini":
+                prefix = self.library.prefix_dir(entry_id).resolve()
+                if not Path(edit["path"]).resolve().is_relative_to(prefix):
+                    raise SourceError("The settings file is outside this game's prefix.")
         if regs or verbs:
             await asyncio.to_thread(self._protect_saves, entry_id)
             self._check_stop()
@@ -1740,6 +1786,8 @@ class AppCore:
         if exe and exe != self.library.get(entry_id).executable:
             self.library.set_executable(entry_id, exe)
         self._expect_followup(entry_id, "the setup from the test", self._override_keys(overrides))
+        if self._attempt:
+            await self._checkpoint_changes(entry_id)
         e = self.library.get(entry_id)
         if gen_id and problems:
             exe = Path(e.executable) if e.executable else None
@@ -1785,6 +1833,12 @@ class AppCore:
                         step["text"] = findings[0]["explanation"]
             if not evidence and not getattr(self, "_attempt", None):
                 d["history"] = self.repair_history(entry_id)
+                watch = self._play_checks.get(entry_id)
+                d["watching"] = watch is not None and watch.start is None
+                played = repair_state.read(self._state_file(entry_id, "played"))
+                if played:
+                    d["played"] = played
+                    d["facts"].insert(0, gameplay.describe(played))
         except Exception:                          # learning is a hint; never break the diagnosis
             log.exception("applying learned fix outcomes failed")
         if symptom == "controller":
@@ -1925,19 +1979,41 @@ class AppCore:
     def _attempts_path(self):
         return self.paths.data / "repair_attempts.json"
 
+    def _state_file(self, entry_id, kind):
+        return self.paths.data / "diagnosis" / f"{kind}-{int(entry_id)}.json"
+
+    async def game_repair_history(self, entry_id):
+        return self.repair_history(entry_id)
+
     def repair_history(self, entry_id):
         rows = repair_reports.load(self._attempts_path())
         mine = [row for row in rows if row.get("entry") == entry_id]
-        return {"recent": mine[-20:], "statistics": repair_reports.statistics(rows)}
+        played = repair_state.read(self._state_file(entry_id, "played"))
+        for row in mine[-20:]:
+            if isinstance(row.get("player"), bool):
+                answer = "worked" if row["player"] else "still broken"
+                row["report"] = row.get("report", "") + "\nPlayer feedback · " + answer
+            if played and row.get("id") == played.get("attempt"):
+                row["report"] = row.get("report", "") + "\n" + repair_reports.play_summary(played)
+                row["play_note"] = gameplay.describe(played)
+        return {"recent": mine[-20:], "statistics": repair_reports.statistics(rows),
+                "undo": self._state_file(entry_id, "undo").is_file()}
 
     def _save_attempt(self, entry_id, symptom, result):
         rows = repair_reports.load(self._attempts_path())
         change = result.get("kept") or " · ".join(result.get("applied") or [])
         pending = self._followups().get(str(entry_id), {})
         keys = pending.get("keys", []) if pending.get("attempt") == self._attempt else []
-        rows.append({"id": self._attempt, "entry": entry_id, "at": time.time(), "symptom": symptom,
+        failed = [repair_state.digest(run["overrides"]) for run in self._trial_log
+                  if run.get("overrides") and run.get("comparable", True)
+                  and (run.get("rejected") or run.get("outcome") in ("crashed", "exited", "symptom"))]
+        entry = self.library.get(entry_id)
+        rows.append({"setup": repair_state.digest(repairs.launch_settings(entry)), "build": repair_state.build(entry),
+                     "context": self._initial_context, "failed": failed[-64:], "id": self._attempt,
+                     "entry": entry_id, "at": time.time(), "symptom": symptom,
                      "started": self._repair_before.get("at", time.time()),
                      "status": result["status"], "change": change[:500], "keys": keys,
+                     "verify_play": result.get("verify_play", False),
                      "report": result.get("share", "")[:12000]})
         _save_json(self._attempts_path(), rows[-2000:])
 
@@ -1962,6 +2038,10 @@ class AppCore:
                 legacy.pop(title, None)
                 latest[r["entry"]] = bool(r.get("worked"))
         latest.update(legacy)
+        # Include games that reached a verdict but never generated a positive follow-up.
+        for attempt in repair_reports.load(self._attempts_path()):
+            if attempt.get("entry") is not None and attempt.get("status") in ("not_fixed", "fixed", "changed", "trying"):
+                latest.setdefault(attempt["entry"], False)
         n, ok = len(latest), sum(latest.values())
         return {"games": n, "fixed": ok, "rate": round(100 * ok / n) if n else None}
 
@@ -1994,28 +2074,108 @@ class AppCore:
         p.parent.mkdir(parents=True, exist_ok=True)
         _save_json(p, recs[-2000:])
         self._write_followups(pending)
+        if attempt and recent[-1].get("build") == repair_state.build(e):
+            path = self._state_file(entry_id, "profiles")
+            profiles = repair_state.read(path)
+            key = repair_state.digest([recent[-1]["build"], recent[-1].get("symptom")])
+            if worked and recent[-1].get("setup") == repair_state.digest(repairs.launch_settings(e)):
+                profiles[key] = {"settings": repairs.launch_settings(e), "at": time.time(), "attempt": attempt}
+            elif not worked and profiles.get(key, {}).get("attempt") == attempt:
+                del profiles[key]
+            try:
+                repair_state.write(path, dict(sorted(profiles.items(), key=lambda item: item[1]["at"])[-24:]))
+            except OSError:
+                log.exception("could not store verified launch profile")
         if not worked and attempt:
             from ezgd.library import tracer
             tracer.forget(self._memory_path(), e.title, float(recent[-1].get("started", recent[-1]["at"])))
         log.info("fix outcome for %s: %s", e.title, "worked" if worked else "did not work")
         return self.fix_stats()
 
+    async def _resume_diagnosis(self):
+        """Resume a confirmed investigation only on the same install and launch configuration."""
+        path = self.paths.data / "diagnosis" / "interrupted.json"
+        saved = repair_state.read(path)
+        if not saved:
+            return
+        try:
+            eid = int(saved["entry"])
+            entry = self.library.get(eid)
+            if time.time() - saved["at"] > 86400 or saved["context"] != repair_state.context(entry, saved["symptom"]):
+                path.unlink(missing_ok=True)
+                return
+            if self.library.is_running(eid) or self._testing_task or self.library.closing:
+                return
+            if saved.get("resumes", 0) >= 1:
+                self.emit("notify", ("Diagnosis interrupted again", "Open Diagnose to retry manually."))
+                return
+            self.emit("notify", ("Resuming diagnosis", entry.title))
+            result = await self.fix_my_game(eid, saved["symptom"], mode=saved.get("mode", "standard"), resume=saved)
+            self.emit("notify", ("Diagnosis finished", repair_reports.STATES.get(result["status"], "Check history")))
+        except (SourceError, LibraryError, OSError, ValueError, TypeError, KeyError):
+            log.exception("Unable to resume diagnosis")
+
+    async def _checkpoint_changes(self, entry_id):
+        if not self._checkpoint_enabled or not self._repair_before:
+            return
+        entry = self.library.get(entry_id)
+        before = dict(self._repair_before, after=repairs.launch_settings(entry))
+        try:
+            await asyncio.to_thread(repair_state.save_undo, self._state_file(entry_id, "undo"),
+                                    entry, before, self._journal(entry_id))
+        except OSError:
+            self._repair_failures.append("Could not persist a settings backup.")
+        self._repair_context = repair_state.context(entry, self._attempt_symptom)
+        self._resume_failed.clear()
+        self._checkpoint(entry_id)
+
+    def _checkpoint(self, entry_id):
+        if not self._checkpoint_enabled:
+            return
+        try:
+            repair_state.write(self.paths.data / "diagnosis" / "interrupted.json",
+                               {"entry": entry_id, "at": time.time(), "context": self._repair_context,
+                                "symptom": self._attempt_symptom, "mode": self._mode,
+                                "resumes": self._resume_count, "failed": sorted(self._resume_failed)})
+        except OSError:
+            self._checkpoint_enabled = False
+            self._repair_failures.append("Could not save progress for restart.")
+
     async def fix_my_game(self, entry_id: int, symptom: str = "", test: bool = True,
-                          background: bool = False) -> dict:
+                          background: bool = False, mode: str = "standard", resume: dict | None = None) -> dict:
         """One button: check, repair what has strong evidence, test setups, and give one answer.
         ``background``: the new-game check runs it (a press of the button stops that check first)."""
         async with self._testing(entry_id):
             with self._watching(symptom), self._watching_longer(entry_id):
                 self._attempt = secrets.token_hex(10)
+                if mode not in ("quick", "standard", "deep"):
+                    raise SourceError("Unknown diagnosis mode.")
+                self._mode = mode
+                self._resume_count = 1 if resume else 0
+                self._resume_failed = set((resume or {}).get("failed", []))
+                self._checkpoint_enabled = test and not background
                 self._attempt_symptom = symptom
+                self._repair_context = await asyncio.to_thread(
+                    repair_state.context, self.library.get(entry_id), symptom)
+                self._initial_context = self._repair_context
+                self._past_failures = {key for row in self.repair_history(entry_id)["recent"]
+                                       if row.get("context") == self._repair_context
+                                       and time.time() - row["at"] < 7 * 86400 for key in row.get("failed", [])}
                 self._first_diagnosis = {}
                 self._repair_steps = []
                 self._repair_before = {}
                 self._repair_applied = []
                 self._repair_failures = []
+                if self.library.is_running(entry_id):
+                    raise SourceError("Stop the game first.")
+                self._checkpoint(entry_id)
                 try:
                     result = await self._fix_my_game(entry_id, symptom, test, background)
                     self._check_stop()
+                except QuickCheckComplete:
+                    result = dict(status="changed" if self._repair_applied else "not_fixed", kept=None,
+                                  applied=self._repair_applied, before=self._repair_before,
+                                  reason="Quick check completed four tests. Try Standard for more setups.")
                 except RepairStopped:
                     result = dict(status="cancelled", reason="Stopped by you.", kept=None,
                                   applied=self._repair_applied, before=self._repair_before)
@@ -2025,6 +2185,11 @@ class AppCore:
                     self._repair_failures.append(str(exc))
                     result = dict(status="error", reason="The check could not finish.", kept=None,
                                   applied=self._repair_applied, before=self._repair_before)
+                if self._checkpoint_enabled and not self.library.closing:
+                    try:
+                        (self.paths.data / "diagnosis" / "interrupted.json").unlink(missing_ok=True)
+                    except OSError:
+                        self._repair_failures.append("Could not clear the restart checkpoint.")
                 if result.get("before"):
                     result["before"]["after"] = repairs.launch_settings(self.library.get(entry_id))
                     if result["status"] == "trying":
@@ -2032,12 +2197,33 @@ class AppCore:
                         if pending.get(str(entry_id), {}).get("attempt") == self._attempt:
                             pending[str(entry_id)]["before"] = result["before"]
                             self._write_followups(pending)
-                result.update(failures=self._repair_failures, attempt=self._attempt, symptom=symptom,
+                if symptom in ("controller", "online", "load_save") and result["status"] in ("fixed", "seen"):
+                    # Opening a device or socket cannot prove that the game accepted input or joined a match.
+                    if result["status"] == "fixed":
+                        result["status"] = "trying"
+                    else:
+                        result["verify_play"] = True
+                    prompt = ("Move in the game with your controller. Did the game respond after reconnecting?"
+                              if symptom == "controller" else "Join a match with a friend. Did the connection work?")
+                    if symptom == "load_save":
+                        prompt = "Try loading the affected save during play. Keep a backup of the original slot."
+                    result["reason"] = (result.get("reason", "") + " " + prompt).strip()
+                result.update(failures=self._repair_failures, attempt=self._attempt, symptom=symptom, mode=mode,
                               steps=self._repair_steps, runs=self._trial_log)
                 result["share"] = repair_reports.share_text(getattr(self, "_first_diagnosis", {}), result,
                                                            self._trial_log)
+                if result.get("before"):
+                    try:
+                        await asyncio.to_thread(repair_state.save_undo, self._state_file(entry_id, "undo"),
+                                                self.library.get(entry_id), result["before"], self._journal(entry_id))
+                    except OSError:
+                        result["failures"].append("Could not save Undo for the next app session.")
                 try:
                     self._save_attempt(entry_id, symptom, result)
+                    if test and result["status"] not in ("cancelled", "error"):
+                        repair_state.write(self._state_file(entry_id, "watch"),
+                                           {"attempt": self._attempt, "symptom": symptom, "at": time.time(),
+                                            "build": repair_state.build(self.library.get(entry_id))})
                 except OSError:
                     result.pop("attempt", None)
                     result["failures"].append("Could not save repair history. Check free space.")
@@ -2079,7 +2265,7 @@ class AppCore:
         from ezgd.library import probes
         outer = self.library.trial_symptom
         if not outer:
-            self.library.trial_symptom = symptom if symptom in probes.PROBED or symptom == "black_screen" else ""
+            self.library.trial_symptom = symptom if symptom in probes.PROBED or symptom in ("black_screen", "loading", "mods", "settings") else ""
         try:
             yield
         finally:
@@ -2158,6 +2344,19 @@ class AppCore:
         gen_id = next((r.get("gen_id") for r in reversed(rounds) if r.get("gen_id") and r.get("overrides") == kept_ov),
                       None)
         problems = [f["key"] for f in d2["findings"][:3]] + ([f"symptom:{symptom}"] if symptom else [])
+        if how == "ran" and not applied and not kept_ov and symptom in ("settings", "mods"):
+            # When the baseline already works, isolate each requested change without keeping it.
+            keys = ("clean:",) if symptom == "settings" else ("disable:", "mods:", "toggle:no-overlay",
+                                                             "toggle:no-mangohud", "toggle:no-gamemode")
+            choices = [g for g in d2.get("generated", []) + d2.get("generated_deep", [])
+                       if g["gen_id"].startswith(keys) and repairs.changes_setup(e, g["overrides"])]
+            if not choices:
+                return dict(verdict, status="seen", kept=None,
+                            reason="No supported settings files or add-ons were found for this test.")
+            step("Testing", "running", "checking the selected changes one at a time")
+            runs = await self._run_candidates(entry_id, choices, first=len(rounds) + 1, adaptive=False)
+            return dict(verdict, status="seen", kept=None, trials=rounds + runs,
+                        reason="The original setup started too. Compare the individual tests in Attempts and reasons.")
         if how == "ran" and not applied and not kept_ov:
             difference = await asyncio.to_thread(self._real_start_difference, entry_id, rounds[-1])
             if difference and difference.get("fix"):
@@ -2204,8 +2403,12 @@ class AppCore:
              + ("" if protons else " (not other Protons: the cause is not Proton)"), at=0.6)
         self._check_stop()
         found_repairs: list = []
-        results = rounds + await self.run_trials(entry_id, d2["findings"], d2.get("generated"), repairs=found_repairs,
-                                                 symptom=symptom, protons=protons)
+        generated = list(d2.get("generated") or [])
+        deep = self._mode == "deep"
+        if deep:
+            generated.extend(d2.get("generated_deep") or [])
+        results = rounds + await self.run_trials(entry_id, d2["findings"], generated, repairs=found_repairs,
+                                                 symptom=symptom, protons=protons or deep, deep=deep)
         if not any(map(repairs.candidate, results)) and not self._trial_cancel.is_set():
             pairs = self.library.combine_candidates(results)   # some games need two fixes together
             if pairs:
@@ -3043,6 +3246,19 @@ class AppCore:
                 log.warning("Repair failed for entry %s: %s", entry_id, exc)
                 step(name, "running", f"✗ {f['title']}: {exc}")
 
+    async def undo_last_repair(self, entry_id):
+        self._check_stop()
+        path = self._state_file(entry_id, "undo")
+        try:
+            before, journal, skipped = await asyncio.to_thread(
+                repair_state.undo_data, path, self.library.get(entry_id), self.library.prefix_dir(entry_id))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise SourceError("No compatible repair backup available.") from exc
+        self._check_stop()
+        self._config_undo[entry_id] = (before["at"], journal)
+        message = await self.undo_fix_my_game(entry_id, before)
+        return message + (" Preserved later edits to " + ", ".join(skipped) if skipped else "")
+
     async def undo_fix_my_game(self, entry_id: int, before: dict) -> str:
         if self.library.is_running(entry_id):
             raise SourceError("Close the game before undoing repairs.")
@@ -3076,6 +3292,10 @@ class AppCore:
             from ezgd.library import tracer
             if tracer.forget(self._memory_path(), self.library.get(entry_id).title, float(before["at"])):
                 log.info("crash memory: Fix my game's result for entry %s taken back", entry_id)
+        self._state_file(entry_id, "watch").unlink(missing_ok=True)
+        path = self._state_file(entry_id, "undo")
+        if repair_state.read(path).get("before", {}).get("at") == before.get("at"):
+            path.unlink(missing_ok=True)
         msg = ("Previous launch settings restored. File repairs, components and registry changes are kept. "
                "Config backups remain beside the originals.")
         return msg + (" Preserved newer changes to " + ", ".join(skipped) if skipped else "")
@@ -3117,6 +3337,8 @@ class AppCore:
             if kind == "winetricks":
                 what = f"installing {value}"
             self._expect_followup(entry_id, what, [f"{kind}:{value}"])
+        if self._attempt:
+            await self._checkpoint_changes(entry_id)
         return msg
 
     # ------------------------------------------------------------- leftover archives
@@ -3204,10 +3426,78 @@ class AppCore:
         except OSError:
             pass
 
+    async def mark_gameplay(self, entry_id):
+        elapsed = self.library.session_seconds(entry_id)
+        watch = self._play_checks.get(entry_id)
+        if elapsed is None or watch is None:
+            raise SourceError("No active play check for this game.")
+        if watch.start is not None:
+            return "Gameplay check already running."
+        watch.entered(elapsed, "player")
+        return "Watching gameplay for up to 20 minutes."
+
+    async def _sample_play_checks(self):
+        for eid in self.library.running_ids():
+            if self.library.is_suspended(eid):
+                continue
+            elapsed = self.library.session_seconds(eid)
+            if elapsed is None:
+                continue
+            watch = self._play_checks.get(eid)
+            if watch is None:
+                path = self._state_file(eid, "watch")
+                if not path.is_file():
+                    continue
+                pending = repair_state.read(path)
+                if (not pending.get("attempt") or time.time() - pending.get("at", 0) > 14 * 86400
+                        or pending.get("build") and pending["build"] != repair_state.build(self.library.get(eid))):
+                    path.unlink(missing_ok=True)
+                    continue
+                watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - elapsed)
+                self._play_checks[eid] = watch
+            if eid in self._freezes:
+                watch.issues.add("freeze")
+            if await asyncio.to_thread(watch.sample, self.library, self.library.get(eid), elapsed):
+                await self._finish_play_check(eid, watch)
+
+    async def _finish_play_check(self, entry_id, watch, ended=False, crashed=False):
+        if ended:
+            entry = self.library.get(entry_id)
+            text = await asyncio.to_thread(gameplay.session_log, self.library, entry, watch.since)
+            watch.observe(text)
+        result = await asyncio.to_thread(watch.result, ended, crashed)
+        if self._play_checks.get(entry_id) is not watch:
+            return
+        self._play_checks.pop(entry_id, None)
+        path = self._state_file(entry_id, "watch")
+        if repair_state.read(path).get("attempt") != watch.attempt:
+            return
+        repair_state.write(self._state_file(entry_id, "played"), result)
+        path.unlink(missing_ok=True)
+        message = gameplay.describe(result)
+        if watch.symptom in ("controller", "online", "load_save"):
+            message += ". Confirm the result in Diagnose → Repair history."
+        if result["issues"] and watch.attempt:
+            self._update_attempt(watch.attempt, "observed_issues", result["issues"])
+        self.emit("notify", ("Gameplay check finished", message))
+        self.emit("library_changed", entry_id)
+
     def _game_exited(self, entry_id: int, code: int | None, played: int) -> None:
         """After a fix: did the next start work? Tell the user and count it (no need to answer "did it work?").
         Every session that ends in a crash or a freeze is kept (ezgd.library.crashes); a fix on trial for a crash
         while playing is judged by this session."""
+        from ezgd.library.crashes import NORMAL_EXITS
+        watch = getattr(self, "_play_checks", {}).get(entry_id)
+        if not watch and hasattr(self, "_play_checks"):
+            # The game can close before the first reaper tick.
+            pending = repair_state.read(self._state_file(entry_id, "watch"))
+            if (pending.get("attempt") and time.time() - pending.get("at", 0) <= 14 * 86400
+                    and pending.get("build") == repair_state.build(self.library.get(entry_id))):
+                watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - played)
+                self._play_checks[entry_id] = watch
+        if watch:
+            watch.update_time(played)
+            self._soon(self._finish_play_check(entry_id, watch, ended=True, crashed=code not in NORMAL_EXITS))
         d = self._followups()
         trial = d.get(str(entry_id))
         if trial and trial.get("crash_after") is not None:
@@ -4529,7 +4819,7 @@ class AppCore:
         return keys
 
     def _outcome_context(self, e: LibraryEntry) -> dict:
-        ctx = {"entry": getattr(e, "id", None), "source": getattr(e, "source", None),
+        ctx = {"hardware": repair_state.hardware(), "entry": getattr(e, "id", None), "source": getattr(e, "source", None),
                "steam_app_id": getattr(e, "steam_app_id", None)}
         exe = getattr(e, "executable", None)
         if exe:
@@ -4556,6 +4846,9 @@ class AppCore:
         similar: dict[str, set[str]] = {}
         for r in recs:
             if not isinstance(r, dict):
+                continue
+            if r.get("hardware") and r["hardware"] != ctx["hardware"]:
+                # Older drivers, display sessions and GPU configurations are different experiments.
                 continue
             same = r.get("game") == e.title or bool(e.steam_app_id and r.get("steam_app_id") == e.steam_app_id)
             for k in r.get("keys") or []:

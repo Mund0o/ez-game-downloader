@@ -22,6 +22,10 @@ from ezgd.platform.launcher import COMMAND_TOKEN
 SYMPTOMS = {
     "no_start": "Doesn't start / closes right away",
     "crash_later": "Crashes after a while",
+    "load_save": "Crashes when loading a save",
+    "loading": "Stuck on a loading screen",
+    "mods": "Mod or overlay conflict",
+    "settings": "Test clean game settings",
     "black_screen": "Black screen or no picture",
     "no_sound": "No sound",
     "slow": "Runs badly / stutters",
@@ -34,6 +38,8 @@ _INJECTED = {
     "dxgi.dll": "ReShade / an overlay (dxgi.dll)", "d3d11.dll": "a graphics add-on (d3d11.dll)",
     "d3d9.dll": "ReShade / an add-on (d3d9.dll)", "opengl32.dll": "ReShade / an add-on (opengl32.dll)",
     "dinput8.dll": "a mod loader (dinput8.dll)", "version.dll": "a mod loader (version.dll)",
+    "xinput1_3.dll": "an input wrapper", "wininet.dll": "a mod loader",
+    "dsound.dll": "an audio wrapper or mod loader", "d3d8.dll": "a graphics wrapper",
     "winhttp.dll": "BepInEx / a mod loader (winhttp.dll)", "d3d12.dll": "a graphics add-on (d3d12.dll)",
 }
 
@@ -152,9 +158,13 @@ def _injected(ctx, findings: list[dict]) -> list[GeneratedFix]:
             m = re.search(r"inside ([\w.\-]+\.dll)|= ([\w.\-]+\.dll)\+0x", ev, re.I)
             if m:
                 crash_mods.add((m.group(1) or m.group(2)).lower())
+    try:
+        files = {p.name.lower(): p for p in ctx.exe.parent.iterdir() if p.suffix.lower() == ".dll"}
+    except OSError:
+        return []
     for dll, what in _INJECTED.items():
-        p = ctx.exe.parent / dll
-        if not p.exists():
+        p = files.get(dll)
+        if not p or not p.is_file():
             continue
         crashed = dll in crash_mods
         out.append(GeneratedFix(f"disable:{dll}", f"Ignore the game folder's {dll}",
@@ -162,6 +172,25 @@ def _injected(ctx, findings: list[dict]) -> list[GeneratedFix]:
                                 + (", and the crash happened inside it" if crashed else "") +
                                 f". This makes Wine use its own {dll} instead (the file is not deleted).",
                                 dll_overrides={dll[:-4]: "b"}))
+    if (ctx.exe.parent / "BepInEx").is_dir():
+        out.append(GeneratedFix("mods:doorstop", "Test without BepInEx plugins",
+                                "Start with the Doorstop loader disabled for this test.", env={"DOORSTOP_ENABLED": "0"}))
+    return out
+
+
+def _clean_settings(ctx):
+    """Only individual, known settings files in the private prefix. Saves are never candidates."""
+    out = []
+    for folder in _ue_config_dirs(ctx):
+        for name in ("GameUserSettings.ini", "Engine.ini", "Scalability.ini"):
+            path = folder / name
+            if not path.is_file() or path.is_symlink() or path.stat().st_size > 4 * 1024 * 1024:
+                continue
+            if not path.resolve().is_relative_to(ctx.prefix_dir.resolve()):
+                continue
+            out.append(GeneratedFix("clean:" + name.lower(), f"Test defaults for {name}",
+                                    "Test a clean settings file in the prefix copy. Keeping it backs up the original.",
+                                    edits=[{"kind": "clean_ini", "path": str(path)}]))
     return out
 
 
@@ -669,6 +698,8 @@ def generate(ctx, findings: list[dict], symptom: str = "", learned: list[dict] |
     """``deep``: "Try everything" — every generic fix, not only the ones the evidence points at."""
     fixes: list[GeneratedFix] = []
     fixes += _gpu(ctx, symptom, findings)
+    if deep or symptom == "settings":
+        fixes += _clean_settings(ctx)
     fixes += _injected(ctx, findings)
     fixes += _nvapi(ctx, findings)
     fixes += _renderers(ctx, symptom, findings)
@@ -698,6 +729,8 @@ def generate(ctx, findings: list[dict], symptom: str = "", learned: list[dict] |
         if f.gen_id in wins:
             f.learned_from = wins[f.gen_id]
     fixes.sort(key=lambda f: not f.learned_from)
+    if symptom == "mods":
+        fixes.sort(key=lambda f: not f.gen_id.startswith(("disable:", "mods:", "toggle:no-overlay", "toggle:no-mangohud")))
     # grounded: a fix built on a Proton switch the selected build does not read would test nothing
     from ezgd.platform.proton import proton_supports
     pdir = getattr(ctx, "proton_dir", None)
@@ -732,6 +765,14 @@ def _perform_edits(edits, path_map, done):
         p = Path(e["path"])
         if path_map and str(p).startswith(str(path_map[0]) + "/"):
             p = path_map[1] / p.relative_to(path_map[0])
+        if e.get("kind") == "clean_ini":
+            if (p.name not in ("Engine.ini", "GameUserSettings.ini", "Scalability.ini") or p.is_symlink()
+                    or not p.is_file() or p.stat().st_size > 4 * 1024 * 1024
+                    or (path_map and not p.resolve().is_relative_to(path_map[1].resolve()))):
+                raise OSError("Cannot safely test settings outside the copied game configuration.")
+            done.append((p, p.read_bytes()))
+            p.write_bytes(b"")
+            continue
         if e.get("kind") == "move_aside":           # e.g. a shader cache: the game rebuilds it
             if p.exists():
                 dst = p.with_name(p.name + ".ezgd-trial")

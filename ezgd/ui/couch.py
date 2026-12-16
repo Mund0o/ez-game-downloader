@@ -2977,6 +2977,74 @@ class _Couch(OwnAppId):
                          lambda err: self.message("Could not open the game page", str(err)), owner=self)
 
     def fix_game(self, e) -> None:
+        from ezgd.library.fixgen import SYMPTOMS
+        rows = [("Automatic diagnosis", lambda: self._repair_mode(e, ""), "primary")]
+        rows += [(text, lambda key=key: self._repair_mode(e, key), "ghost") for key, text in SYMPTOMS.items()]
+        rows.append(("Repair history and reports", lambda: self._repair_history(e), "ghost"))
+        self.menu(e.title, rows, "What goes wrong?")
+
+    def _repair_mode(self, e, symptom):
+        modes = [("quick", "Up to four short tests"), ("standard", "Follow the evidence"),
+                 ("deep", "Include more settings and Proton versions from the first search")]
+        rows = [(key.title(), lambda key=key: self._confirm_repair(e, symptom, key), "ghost", note)
+                for key, note in modes]
+        rows.append(("Back", lambda: self.fix_game(e), "ghost"))
+        self.menu("Diagnosis depth", rows, focus=1)
+
+    def _repair_history(self, e):
+        from ezgd.library import repair_reports
+        from ezgd.ui.dialogs.controllers import download_folder
+
+        def show(data):
+            recent = data.get("recent", [])
+            rows = []
+            latest = recent[-1] if recent else {}
+            if (latest.get("status") in ("trying", "fixed", "changed") or latest.get("verify_play")) and "player" not in latest:
+                def feedback(worked):
+                    self.bridge.call(self.bridge.core.record_outcome(e.id, worked, attempt=latest["id"]),
+                                     lambda _: self._repair_history(e), fail, owner=self)
+                rows.extend([("It works in gameplay", lambda: feedback(True), "primary"),
+                             ("Still broken", lambda: feedback(False), "ghost")])
+            if data.get("undo"):
+                rows.append(("Undo last settings change", lambda: self.show_overlay(
+                    "Restore previous settings?", "Later player edits are preserved.",
+                    [("Undo", lambda: self.bridge.call(self.bridge.core.undo_last_repair(e.id),
+                                                       lambda msg: self.message("Undo", msg), fail, owner=self),
+                      "primary"), ("Cancel", lambda: show(data), "ghost")]), "ghost"))
+
+            def review(item):
+                report = item.get("report", "")
+                def save():
+                    try:
+                        path = repair_reports.save(download_folder(), report)
+                        self.message("Saved report", str(path))
+                    except OSError as exc:
+                        fail(exc)
+                def page(index):
+                    lines = report.splitlines()
+                    buttons = [("Save report to Downloads", save, "primary")] if report else []
+                    if index + 4 < len(lines):
+                        buttons.append(("Next page", lambda: page(index + 4), "ghost"))
+                    if index:
+                        buttons.append(("Previous page", lambda: page(index - 4), "ghost"))
+                    buttons.append(("Back", lambda: show(data), "ghost"))
+                    self.menu("Repair details", buttons, repair_reports.history_text([item])[:240],
+                              lines=[("", line) for line in lines[index:index + 4]])
+                page(0)
+
+            for item in reversed(recent):
+                title = repair_reports.history_text([item]).splitlines()[0]
+                rows.append((title, lambda item=item: review(item), "ghost", item.get("change", "")))
+            rows.append(("Back", lambda: self.fix_game(e), "ghost"))
+            self.menu("Repair history", rows, "Select an attempt to review its report." if recent else
+                      "No repairs recorded yet.")
+
+        def fail(err):
+            self.message("Repair history", str(err))
+        self.busy("Reading repair history…", e.title)
+        self.bridge.call(self.bridge.core.game_repair_history(e.id), show, fail, owner=self)
+
+    def _confirm_repair(self, e, symptom, mode):
         if e.id in self.running:
             self.message("Quit the game first", "The game has to be closed to check it.")
             return
@@ -2987,10 +3055,11 @@ class _Couch(OwnAppId):
                                    tag=f"fixing:{e.id}", progress=0.0, cancel=stop,
                                    buttons=[("■  Stop testing", stop, "ghost")])
             self.update()
-            self.bridge.call(self.bridge.core.fix_my_game(e.id, "", True), lambda v: self._fixed(e, v),
+            self.bridge.call(self.bridge.core.fix_my_game(e.id, symptom, True, mode=mode), lambda v: self._fixed(e, v),
                              lambda err: self.message("Could not check the game", str(err)), owner=self)
         self.show_overlay(f"Fix {e.title}?", "The app checks the game and repairs what it is sure about. It may start "
-                          "the game for a short test.", [("Fix problems", go, "primary"),
+                          "the game for a test. Tests stop at a detected menu. Diagnose checks 20 minutes of gameplay on your "
+                          "next launch. Use ‘I’m in gameplay’ in the quick menu if needed.", [("Fix problems", go, "primary"),
                                                          ("Cancel", self._close_overlay, "ghost")])
 
     def _stop_fix(self, e) -> None:
@@ -3030,6 +3099,7 @@ class _Couch(OwnAppId):
         if status in ("changed", "trying"):
             self.show_overlay("Repairs applied", v.get("reason") or "Start the game to see if it works now.",
                               [("▶  Play now", lambda: (self._close_overlay(), self.play(e)), "play"),
+                               ("Repair history", lambda: self._repair_history(e), "ghost"),
                                ("Close", self._close_overlay, "ghost")], lines=lines)
             return
         reason = v.get("reason") or ("Nothing to repair automatically." if status == "nothing" else "")

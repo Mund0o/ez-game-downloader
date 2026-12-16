@@ -138,7 +138,9 @@ def error_lines(text: str | None, limit: int = 6) -> list[str]:
 
 def look(log_path: Path) -> list[str]:
     """Photograph the game's window, write error-like text into its log; returns those lines."""
-    lines = error_lines(read_screen())
+    from ezgd.library import picture
+    text = read_screen() or ""
+    lines = error_lines(text)
     if lines:
         try:
             with open(log_path, "a", encoding="utf-8") as fh:
@@ -146,6 +148,10 @@ def look(log_path: Path) -> list[str]:
         except OSError:
             pass
         log.info("the game's screen shows: %s", " | ".join(lines))
+    if picture.menu_visible(text):
+        lines.append("ezgd-menu")
+    elif picture.LOADING.search(text):
+        lines.append("ezgd-loading")
     return lines
 
 
