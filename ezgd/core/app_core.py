@@ -38,7 +38,7 @@ from ezgd.installation.volumes import set_status as vol_set_status, volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
 from ezgd.library import repair_reports, repairs
-from ezgd.library.manager import LibraryManager
+from ezgd.library.manager import LibraryError, LibraryManager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from ezgd.net import adblock, filterlists
 from ezgd.net.client import SafeHttpClient
@@ -170,6 +170,9 @@ class AppCore:
         self._torrent_overrides = torrent_overrides or {}
         self._emit: Emit = lambda name, payload: None
         self._prepared: dict[str, PreparedDownload] = {}
+        self._config_undo: dict[int, tuple[float, dict]] = {}
+        self._testing_task = None
+        self._attempt = None
         self.db: Database | None = None
         self.started = False
 
@@ -1624,7 +1627,7 @@ class AppCore:
                               repairs: list | None = None, symptom: str = "") -> list[dict]:
         """Test the setups one by one. ``adaptive``: a failed test's detailed log is analysed at once — a cause it
         reveals becomes the next setup tested (and repairs for the real prefix are collected in ``repairs``)."""
-        from ezgd.library.repairs import candidate, passed
+        from ezgd.library.repairs import candidate, changes_setup, passed
         results = []
         cands = list(cands)
         queued = {self._key(c["overrides"]) for c in cands}
@@ -1633,6 +1636,9 @@ class AppCore:
         n = first - 1
         while cands:
             cand = cands.pop(0)
+            if cand["overrides"] and stop_on_success and not changes_setup(
+                    self.library.get(entry_id), cand["overrides"]):
+                continue
             n += 1
             if self._trial_cancel.is_set():
                 break
@@ -1702,9 +1708,11 @@ class AppCore:
         exe = overrides.get("executable")
         verbs = overrides.get("winetricks") or []
         regs = overrides.get("registry") or []
-        if not changes and not edits and not exe and not verbs and not regs:
+        if not repairs.changes_setup(self.library.get(entry_id), overrides):
             return "That is already the current setup."
         self._check_stop()
+        if self.library.is_running(entry_id):
+            raise SourceError("Close the game before applying this setup.")
         if regs or verbs:
             await asyncio.to_thread(self._protect_saves, entry_id)
             self._check_stop()
@@ -1928,6 +1936,7 @@ class AppCore:
         pending = self._followups().get(str(entry_id), {})
         keys = pending.get("keys", []) if pending.get("attempt") == self._attempt else []
         rows.append({"id": self._attempt, "entry": entry_id, "at": time.time(), "symptom": symptom,
+                     "started": self._repair_before.get("at", time.time()),
                      "status": result["status"], "change": change[:500], "keys": keys,
                      "report": result.get("share", "")[:12000]})
         _save_json(self._attempts_path(), rows[-2000:])
@@ -1942,13 +1951,17 @@ class AppCore:
             _save_json(self._attempts_path(), rows)
 
     def fix_stats(self) -> dict:
-        try:
-            recs = json.loads(self._outcomes_path().read_text("utf-8"))
-        except (OSError, ValueError):
-            recs = []
-        latest: dict[str, bool] = {}
-        for r in recs:                              # one verdict per game: the latest answer counts
-            latest[r.get("game", "")] = bool(r.get("worked"))
+        recs = repair_reports.load(self._outcomes_path())
+        latest = {}
+        legacy = {}
+        for r in recs:
+            title = r.get("game", "")
+            if r.get("entry") is None:
+                legacy[title] = bool(r.get("worked"))
+            else:
+                legacy.pop(title, None)
+                latest[r["entry"]] = bool(r.get("worked"))
+        latest.update(legacy)
         n, ok = len(latest), sum(latest.values())
         return {"games": n, "fixed": ok, "rate": round(100 * ok / n) if n else None}
 
@@ -1981,6 +1994,9 @@ class AppCore:
         p.parent.mkdir(parents=True, exist_ok=True)
         _save_json(p, recs[-2000:])
         self._write_followups(pending)
+        if not worked and attempt:
+            from ezgd.library import tracer
+            tracer.forget(self._memory_path(), e.title, float(recent[-1].get("started", recent[-1]["at"])))
         log.info("fix outcome for %s: %s", e.title, "worked" if worked else "did not work")
         return self.fix_stats()
 
@@ -1992,6 +2008,7 @@ class AppCore:
             with self._watching(symptom), self._watching_longer(entry_id):
                 self._attempt = secrets.token_hex(10)
                 self._attempt_symptom = symptom
+                self._first_diagnosis = {}
                 self._repair_steps = []
                 self._repair_before = {}
                 self._repair_applied = []
@@ -2002,6 +2019,19 @@ class AppCore:
                 except RepairStopped:
                     result = dict(status="cancelled", reason="Stopped by you.", kept=None,
                                   applied=self._repair_applied, before=self._repair_before)
+                except (OSError, SourceError, LibraryError) as exc:
+                    if not self._repair_before:
+                        raise
+                    self._repair_failures.append(str(exc))
+                    result = dict(status="error", reason="The check could not finish.", kept=None,
+                                  applied=self._repair_applied, before=self._repair_before)
+                if result.get("before"):
+                    result["before"]["after"] = repairs.launch_settings(self.library.get(entry_id))
+                    if result["status"] == "trying":
+                        pending = self._followups()
+                        if pending.get(str(entry_id), {}).get("attempt") == self._attempt:
+                            pending[str(entry_id)]["before"] = result["before"]
+                            self._write_followups(pending)
                 result.update(failures=self._repair_failures, attempt=self._attempt, symptom=symptom,
                               steps=self._repair_steps, runs=self._trial_log)
                 result["share"] = repair_reports.share_text(getattr(self, "_first_diagnosis", {}), result,
@@ -2075,10 +2105,7 @@ class AppCore:
                 self._repair_steps.append(f"{name} — {detail}")
             self.emit("fixmygame", {"id": entry_id, "step": name, "status": status, "detail": detail,
                                     "progress": round(progress[0], 3)})
-        before = self._repair_before = {"launch_args": e.launch_args or "", "compat": e.compat_config.to_dict(),
-                  "proton_version": e.proton_version or "", "executable": e.executable, "at": time.time()}
-        if not hasattr(self, "_config_undo"):
-            self._config_undo = {}
+        before = self._repair_before = dict(repairs.launch_settings(e), at=time.time())
         self._config_undo[entry_id] = (before["at"], {})
         step("Checking the game", "running", "files, Steam setup, fix archives, logs and your system")
         d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
@@ -2654,7 +2681,7 @@ class AppCore:
                 if not ov or any(v.startswith("dotnet") for v in ov.get("winetricks") or []):
                     continue
                 merged = merge_overrides(kept, ov) if kept else ov
-                if not merged or merged == kept:
+                if not merged or merged == kept or not repairs.changes_setup(e, merged):
                     continue
                 tested += 1
                 say(name, f"testing: {sx.title} — {sx.why}")
@@ -2951,6 +2978,8 @@ class AppCore:
             log.warning("could not set the next idea for %s: %s", e.title, exc)
             self.emit("notify", ("Repair stopped", "The next setup could not be applied. Open Diagnose for details."))
             return
+        # The next setup is a different change. Reuse the original rollback target, but guard the new settings.
+        p["before"]["after"] = repairs.launch_settings(self.library.get(entry_id))
         p.update(current=nxt, queue=queue, crash_after=rec.get("played") or after, at=time.time(),
                  what=[nxt["title"]], keys=[f"trial:{nxt['key']}"])
         fol[str(entry_id)] = p
@@ -3021,23 +3050,35 @@ class AppCore:
         if stamp and before.get("at") and stamp > before["at"]:
             raise SourceError("A newer investigation has started. Check the latest repair first.")
         skipped = []
+        self._check_stop()
         if stamp and stamp == before.get("at"):
             skipped = await asyncio.to_thread(repairs.restore, journal)
             self._config_undo.pop(entry_id, None)
         pending = self._followups()
         pending.pop(str(entry_id), None)
         self._write_followups(pending)
-        changes = {k: v for k, v in before.items() if k in ("launch_args", "compat", "proton_version")}
-        self.library.update(entry_id, **changes)
-        if before.get("executable") and before["executable"] != self.library.get(entry_id).executable:
-            self.library.set_executable(entry_id, before["executable"])
+        current = repairs.launch_settings(self.library.get(entry_id))
+        previous = before.get("after") or current
+        changes = {}
+        for key in current:
+            if key not in before or current[key] == before[key]:
+                continue
+            if current[key] != previous.get(key):
+                skipped.append(key.replace("_", " "))
+            else:
+                changes[key] = before[key]
+        executable = changes.pop("executable", None)
+        if changes:
+            self.library.update(entry_id, **changes)
+        if executable:
+            self.library.set_executable(entry_id, executable)
         if before.get("at"):                       # what this run remembered as solved was not: taken back
             from ezgd.library import tracer
             if tracer.forget(self._memory_path(), self.library.get(entry_id).title, float(before["at"])):
                 log.info("crash memory: Fix my game's result for entry %s taken back", entry_id)
         msg = ("Previous launch settings restored. File repairs, components and registry changes are kept. "
                "Config backups remain beside the originals.")
-        return msg + (" Skipped changed files: " + ", ".join(skipped) if skipped else "")
+        return msg + (" Preserved newer changes to " + ", ".join(skipped) if skipped else "")
 
     FIX_LABELS = {"repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
                   "winetricks": "installing a component", "enable_fix": "switching on a fix",
@@ -3049,6 +3090,8 @@ class AppCore:
         """Apply a fix from the debugging assistant; the next run of the game then tells whether it helped."""
         self._check_stop()
         if kind in ("winetricks", "separate_prefix", "reset_prefix", "copy_files", "copy_folder"):
+            if self.library.is_running(entry_id):
+                raise SourceError("Close the game before applying this repair.")
             # these change the prefix (where the saves are): zip the saves first
             await asyncio.to_thread(self._protect_saves, entry_id)
         originals = {}
@@ -3060,18 +3103,15 @@ class AppCore:
         settings_only = kind in {"enable_fix", "set_executable", "launch_args", "restore_setup", "set_overrides",
                                  "add_args", "proton"}
 
-        def settings():
-            game = self.library.get(entry_id)
-            return game.compat_config.to_dict(), game.executable, game.launch_args, game.proton_version
-
-        old = settings() if settings_only else None
+        old = repairs.launch_settings(self.library.get(entry_id)) if settings_only else None
         msg = await self._apply_fix(entry_id, kind, value)
-        if settings_only and old == settings():
+        if settings_only and old == repairs.launch_settings(self.library.get(entry_id)):
             return "Already set. No change made."
         if msg.startswith(("Already set.", "No damaged files", "Restored 0 file", "The prefix already fits")):
             return msg
         if originals:
-            repairs.track(self._journal(entry_id), originals)
+            if not repairs.track(self._journal(entry_id), originals) and len(originals) == len(edits):
+                return "Already set. No change made."
         if kind not in ("restore_saves", "system", "open_url", "measure"):
             what = self.FIX_LABELS.get(kind, "the fix")
             if kind == "winetricks":
@@ -3373,7 +3413,7 @@ class AppCore:
         if not (s.check_new_games and s.hidden_tests and hidden.available() and e.executable
                 and is_windows_binary(Path(e.executable))):
             return None
-        if self.new_game_checks().get(str(entry_id), {}).get("status") in ("ready", "fixed", "problem"):
+        if self.new_game_checks().get(str(entry_id), {}).get("status") in ("ready", "fixed", "changed", "problem"):
             return None
         self._set_check(entry_id, status="waiting", detail="checked as soon as no game is running")
         waited = 0
@@ -3403,7 +3443,7 @@ class AppCore:
             took = int(time.monotonic() - started)
             if repairs.passed(r):
                 detail = r["detail"] + (f" (after: {'; '.join(fixed)})" if fixed else "")
-                self._set_check(entry_id, status="fixed" if fixed else "ready", detail=detail, seconds=took,
+                self._set_check(entry_id, status="ready", detail=detail, seconds=took,
                                 picture=r.get("picture_file"))
                 self.emit("notify", ("Checked: ready to play", f"{e.title} was started once, out of sight: "
                                      f"{detail}."))
@@ -3414,11 +3454,11 @@ class AppCore:
             took = int(time.monotonic() - started)
             if guess is not None:
                 title, why = guess
-                self._set_check(entry_id, status="fixed", detail=f"{title} — {why} (set without a second test: "
+                self._set_check(entry_id, status="changed", detail=f"{title} — {why} (set without a second test: "
                                 f"start it to see; Fix my game checks in depth)", seconds=took)
-                self.emit("notify", (f"{e.title}: fixed before its first start", f"Its first start failed "
+                self.emit("notify", (f"{e.title} · change awaiting a test", f"Its first start failed "
                                      f"({r['detail']}). Common cause found and set: {title}."))
-                return {"status": "fixed", "kept": title}
+                return {"status": "changed", "kept": title}
             self._set_check(entry_id, status="problem", detail=r["detail"] + " — press Fix my game for a full check",
                             seconds=took)
             self.emit("notify", (f"{e.title}: its first start failed", f"{r['detail'][:200]}. Diagnose → Fix my game "
@@ -4489,7 +4529,8 @@ class AppCore:
         return keys
 
     def _outcome_context(self, e: LibraryEntry) -> dict:
-        ctx = {"source": getattr(e, "source", None), "steam_app_id": getattr(e, "steam_app_id", None)}
+        ctx = {"entry": getattr(e, "id", None), "source": getattr(e, "source", None),
+               "steam_app_id": getattr(e, "steam_app_id", None)}
         exe = getattr(e, "executable", None)
         if exe:
             try:

@@ -920,7 +920,7 @@ def test_fix_my_game_flow(ui, qtbot, tmp_path, monkeypatch):
         qtbot.wait(300)
         dlg.grab().save(os.path.join(os.environ["EZGD_SHOTS"], "fixmygame.png"))
     next(b for b in dlg.findChildren(QPushButton) if b.text() == "Yes, it works").click()
-    qtbot.waitUntil(lambda: "fixed for you: 1 of 1 (100%)" in dlg.stats.text(), timeout=10000)
+    qtbot.waitUntil(lambda: "including automatic checks · 1 of 1 (100%)" in dlg.stats.text(), timeout=10000)
 
 
 def test_garbage_collection_only_on_main_thread(qtbot):

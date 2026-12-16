@@ -27,7 +27,8 @@ def snapshot(edits: list[dict]) -> dict:
     return files
 
 
-def track(journal: dict, originals: dict) -> None:
+def track(journal: dict, originals: dict) -> bool:
+    changed = False
     for path, original in originals.items():
         if path.is_file() and not path.is_symlink():
             data = path.read_bytes()
@@ -35,6 +36,8 @@ def track(journal: dict, originals: dict) -> None:
                 previous = journal.get(path)
                 first = previous[0] if previous and previous[1] == original else original
                 journal[path] = first, data
+                changed = True
+    return changed
 
 
 def restore(journal: dict) -> list[str]:
@@ -63,3 +66,14 @@ def startup(picture: str, progress: list[str], frames: bool | None) -> str:
     if picture == "moving" or frames is True or "drawing frames" in progress:
         return "drawing"
     return "unconfirmed"
+
+
+def launch_settings(entry) -> dict:
+    return {"launch_args": entry.launch_args or "", "compat": entry.compat_config.to_dict(),
+            "proton_version": entry.proton_version or "", "executable": entry.executable}
+
+
+def changes_setup(entry, overrides: dict) -> bool:
+    if any(overrides.get(key) for key in ("edits", "winetricks", "registry")):
+        return True
+    return any(key in overrides and overrides[key] != value for key, value in launch_settings(entry).items())

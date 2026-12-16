@@ -26,12 +26,12 @@ async def test_a_new_game_is_checked_out_of_sight(core, tmp_path, monkeypatch): 
     monkeypatch.setattr(core.library, "run_trial", trial)
     await core.check_new_game(e.id)
     st = await core.new_game_check(e.id)
-    assert st["status"] == "fixed" and "dwmapi" in st["detail"], st
+    assert st["status"] == "changed" and "dwmapi" in st["detail"], st
     assert hidden_flags == [True]                                   # one start, out of sight — no investigation
     assert options[0]["seconds"] <= 25 and options[0]["early"]      # short, and done at the menu
     assert "dwmapi=n,b" in core.library.get(e.id).compat["dll_overrides"]
     await core.check_new_game(e.id)                                 # checked once only
-    assert (await core.new_game_check(e.id))["status"] == "fixed"
+    assert (await core.new_game_check(e.id))["status"] == "changed"
 
 
 async def test_the_check_waits_while_a_game_is_played(core, tmp_path, monkeypatch):  # noqa: F811

@@ -2140,7 +2140,8 @@ class LibraryPage(QWidget):
             "waiting": ("Pre-launch check queued when idle", theme.CURRENT.muted),
             "checking": ("Running pre-launch check…", theme.CURRENT.info),
             "ready": ("✓ Verified ready before first launch", theme.CURRENT.success),
-            "fixed": ("✓ Auto-fixed before first launch", theme.CURRENT.success),
+            "fixed": ("First launch settings adjusted", theme.CURRENT.muted),
+            "changed": ("Change applied · play to verify", theme.CURRENT.muted),
         }
         if status not in labels:
             return

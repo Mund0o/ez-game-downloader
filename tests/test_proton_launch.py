@@ -590,7 +590,11 @@ def test_fix_catalog_for_onlinefix_godot_game(library, tmp_path):
     assert not any(i["enabled"] for k, i in items.items() if k not in ("protonfixes", "runtime"))
 
 
-def test_switching_fixes_on_and_off(library, tmp_path, monkeypatch):
+def test_switching_fixes_on_and_off(library, tmp_path, monkeypatch, fake_steam):
+    # This test checks Proton-only environment variables. A Wine-only host would silently select Wine.
+    root, _ = fake_steam
+    monkeypatch.setattr(library, "steam_root", lambda: root)
+    library.protons(refresh=True)
     e, exe = _godot_onlinefix_game(tmp_path, library)
     library.set_executable(e.id, exe)
     library.update(e.id, launch_args="-windowed")

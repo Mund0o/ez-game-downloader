@@ -92,8 +92,8 @@ def ocr(img, timeout: float = 20.0) -> str:
     os.close(fd)
     try:
         _stretched(img).save(name, "PNG")
-        r = subprocess.run(["tesseract", name, "stdout", "--psm", "11"], capture_output=True, timeout=timeout)
-        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+        from ezgd.library.screenread import recognize
+        return recognize(Path(name), "11", timeout) or ""
     except (OSError, subprocess.SubprocessError):
         return ""
     finally:

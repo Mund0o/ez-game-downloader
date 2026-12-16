@@ -718,7 +718,16 @@ def generate(ctx, findings: list[dict], symptom: str = "", learned: list[dict] |
 def apply_edits(edits: list[dict], path_map: tuple[Path, Path] | None = None) -> list[tuple[Path, bytes | None]]:
     """Apply ``key=value`` edits; returns (file, original bytes) for :func:`revert_edits`. ``path_map`` redirects
     files inside the real prefix to a trial prefix."""
-    done: list[tuple[Path, bytes | None]] = []
+    done = []
+    try:
+        _perform_edits(edits, path_map, done)
+    except Exception:
+        revert_edits(done)
+        raise
+    return done
+
+
+def _perform_edits(edits, path_map, done):
     for e in edits:
         p = Path(e["path"])
         if path_map and str(p).startswith(str(path_map[0]) + "/"):
@@ -737,9 +746,9 @@ def apply_edits(edits: list[dict], path_map: tuple[Path, Path] | None = None) ->
                 continue
             original = p.read_bytes() if existed else None
             p.parent.mkdir(parents=True, exist_ok=True)
+            done.append((p, original if existed else ("created",)))
             p.write_text(set_ini(original.decode("utf-8", "replace") if original else "", e["section"], e["key"],
                                  str(e["value"])), "utf-8")
-            done.append((p, original if existed else ("created",)))
             continue
         if e.get("kind") != "keyval" or not p.is_file():
             continue
@@ -749,9 +758,8 @@ def apply_edits(edits: list[dict], path_map: tuple[Path, Path] | None = None) ->
         new, n = re.subn(rf"^{re.escape(e['key'])}=.*$", line, text, flags=re.M)
         if not n:
             new = text.rstrip("\n") + "\n" + line + "\n"
-        p.write_text(new, "utf-8")
         done.append((p, original))
-    return done
+        p.write_text(new, "utf-8")
 
 
 def set_ini(text: str, section: str, key: str, value: str) -> str:
@@ -792,22 +800,34 @@ def revert_edits(done: list[tuple[Path, object]]) -> None:
 
 def backup_and_apply(edits: list[dict]) -> list[str]:
     """Permanent version (when the user keeps a setup): writes ``<file>.ezgd-backup-<time>`` first."""
+    import secrets
     backups = []
-    backups_of: set[str] = set()
-    for e in edits:
-        p = Path(e["path"])
-        if e.get("kind") == "move_aside":
-            if p.exists():
-                b = p.with_name(f"{p.name}.ezgd-backup-{time.strftime('%Y%m%d-%H%M%S')}")
+    moved = []
+    seen = set()
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(5)
+    try:
+        for e in edits:
+            p = Path(e["path"])
+            if p in seen or not p.exists():
+                continue
+            seen.add(p)
+            b = p.with_name(f"{p.name}.ezgd-backup-{stamp}")
+            if e.get("kind") == "move_aside":
                 p.rename(b)
-                backups.append(str(b))
-            continue
-        if p.is_file() and str(p) not in backups_of:
-            b = p.with_name(f"{p.name}.ezgd-backup-{time.strftime('%Y%m%d-%H%M%S')}")
-            b.write_bytes(p.read_bytes())
+                moved.append((p, ("move", b)))
+            elif p.is_file():
+                original = p.read_bytes()
+                with b.open("xb") as out:
+                    out.write(original)
+                if b.read_bytes() != original:
+                    raise OSError(f"Could not verify the backup of {p.name}")
+            else:
+                continue
             backups.append(str(b))
-            backups_of.add(str(p))
-    apply_edits([e for e in edits if e.get("kind") != "move_aside"])
+        apply_edits([e for e in edits if e.get("kind") != "move_aside"])
+    except Exception:
+        revert_edits(moved)
+        raise
     return backups
 
 

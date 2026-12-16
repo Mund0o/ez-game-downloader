@@ -140,7 +140,7 @@ class DiagnoseDialog(QDialog):
         menu.addAction("Open log folder", lambda: open_folder(self.core.paths.logs))
         self.more_btn.setMenu(menu)
         row.addWidget(self.more_btn)
-        self.report_btn = button("Share report", "copy", "ghost", on_click=self._share)
+        self.report_btn = button("Share report", "external", "ghost", on_click=self._share)
         row.addWidget(self.report_btn)
         row.addStretch(1)
         row.addWidget(button("Close", variant="ghost", on_click=self.accept))
@@ -241,7 +241,7 @@ class DiagnoseDialog(QDialog):
 
     # ---------------------------------------------------------- fix my game
     def _show_stats(self, st: dict) -> None:
-        self.stats.setText(f"Games the assistant has fixed for you: {st['fixed']} of {st['games']} ({st['rate']}%)"
+        self.stats.setText(f"Recorded successes including automatic checks · {st['fixed']} of {st['games']} ({st['rate']}%)"
                            if st.get("games") else "")
 
     def _fix_my_game(self, confirm: bool = True) -> None:
@@ -348,7 +348,7 @@ class DiagnoseDialog(QDialog):
                                  "primary", on_click=lambda: self._install_ge(ge["tag"]))
             cl.addWidget(self.ge_btn)
         if v["status"] == "fixed":
-            cl.addWidget(label(f"The test checked the problem itself: {v['checked']}. Play it — did it actually work?"
+            cl.addWidget(label(f"The test observed {v['checked']}. Play it — did it actually work?"
                                if v.get("checked") else
                                "“Kept running” means it did not crash. Play it — did it actually work?", "small",
                                wrap=True))
@@ -358,6 +358,12 @@ class DiagnoseDialog(QDialog):
                                  on_click=lambda: self._answer(False)))
             row.addStretch(1)
             cl.addLayout(row)
+        elif v.get("applied") and v.get("before") and v["status"] != "trying":
+            def undo():
+                self.bridge.call(self.core.undo_fix_my_game(self.entry.id, v["before"]),
+                                 lambda msg: (self.actions.toasts.show("Undo", msg), self.refresh()),
+                                 lambda err: self.actions.fail("Could not undo these changes", err), owner=self)
+            cl.addWidget(button("Undo settings changes", on_click=undo))
         self.body.insertWidget(0, c)
         self.summary.setText({"cancelled": "Stopped.", "seen": "Check complete.", "trying": "Awaiting gameplay.",
                               "fixed": "Done.", "changed": "Repairs applied.",

@@ -258,3 +258,75 @@ def test_report_dialog_preview_matches_saved_text(qtbot, tmp_path, monkeypatch):
     parent._diagnosis = {}
     parent._runs = []
     diagnose.DiagnoseDialog._share(parent)
+
+
+async def test_undo_preserves_a_newer_launch_setting(core, tmp_path):
+    e, _ = install(core, tmp_path, {})
+    before = repairs.launch_settings(e)
+    core.library.update(e.id, launch_args="-dx11")
+    before["after"] = repairs.launch_settings(core.library.get(e.id))
+    core.library.update(e.id, launch_args="-dx12")
+    assert "launch args" in await core.undo_fix_my_game(e.id, before)
+    assert core.library.get(e.id).launch_args == "-dx12"
+
+
+async def test_skip_noop_and_isolate_cancellation(core, tmp_path, monkeypatch):
+    import asyncio
+    from ezgd.sources.base import SourceError
+    e, _ = install(core, tmp_path, {})
+    core.library.update(e.id, launch_args="-dx11")
+    cands = [dict(label="DX11", overrides={"launch_args": "-dx11"})]
+    monkeypatch.setattr(core.library, "run_trial", lambda *a: pytest.fail("unchanged setting was tested"))
+    async with core._testing(e.id):
+        assert not await core._run_candidates(e.id, cands, stop_on_success=True)
+        with pytest.raises(SourceError):
+            await asyncio.create_task(core.investigate(e.id))
+        await core.cancel_trials()
+        assert core._trial_cancel.is_set()
+    async with core._testing(e.id):
+        assert not core._trial_cancel.is_set()
+
+
+def test_config_transaction_rolls_back_on_failure(tmp_path):
+    from ezgd.library import fixgen
+    first, second = tmp_path / "one.ini", tmp_path / "two.ini"
+    first.write_text("x=0")
+    bad = {"path": str(second), "kind": "ini", "create": True, "value": 2}
+    with pytest.raises(KeyError):
+        fixgen.backup_and_apply([{"path": str(first), "kind": "keyval", "key": "x", "value": 1}, bad])
+    assert first.read_text() == "x=0" and not second.exists()
+
+
+async def test_prefix_damage_and_copy_failure_are_distinct(core, tmp_path, monkeypatch):
+    from ezgd.library import diagnose
+    from ezgd.library.manager import LibraryError
+    e, _ = install(core, tmp_path, {})
+    prefix = tmp_path / "prefix"
+    (prefix / "pfx" / "drive_c" / "windows").mkdir(parents=True)
+    d = diagnose.diagnose(e, prefix, tmp_path / "log", protons=[], proton_name="")
+    assert any(f.key == "prefix-incomplete" for f in d.findings)
+
+    def failed_copy(*args):
+        raise LibraryError("Could not copy the Proton prefix.")
+
+    monkeypatch.setattr(core.library, "_trial_prefix", failed_copy)
+    run = core.library.run_trial(e.id, dict(label="Current", overrides={}), 1)
+    assert run["outcome"] == "error" and not run["comparable"]
+
+
+async def test_learning_counts_failures_and_does_not_trigger_an_install(core, tmp_path):
+    e, _ = install(core, tmp_path, {})
+    key = "winetricks:vcrun2022"
+    core._outcomes_path().write_text(json.dumps([
+        {"game": g, "worked": g == "A", "keys": [key]} for g in ("A", "B", "C")]))
+    finding = {"title": "Runtime", "confidence": 0.69, "fix": {"kind": "winetricks", "value": "vcrun2022"}}
+    core._apply_learning(e, [finding])
+    assert finding["confidence"] < 0.69 and "2 failures" in finding["learned"]
+    core._outcomes_path().write_text(json.dumps([
+        {"game": g, "worked": True, "keys": [key]} for g in ("A", "B", "C")]))
+    finding["confidence"] = 0.69
+    core._apply_learning(e, [finding])
+    assert finding["confidence"] > 0.7
+    applied = []
+    await core._auto_repair(e.id, [finding], applied, lambda *a: pytest.fail("triggered an install"), "testing")
+    assert not applied

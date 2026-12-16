@@ -82,6 +82,20 @@ def game_window_active() -> bool:
     return bool(re.search(r'WM_CLASS\(STRING\) = .*("steam_proton"|\.exe")', r.stdout, re.I))
 
 
+def recognize(path: Path, mode: str, timeout: float) -> str | None:
+    """Prefer English. Some installations have only a different Latin alphabet model."""
+    command = ["tesseract", str(path), "stdout", "--psm", mode]
+    r = subprocess.run(command, capture_output=True, timeout=timeout)
+    if r.returncode and b"eng.traineddata" in r.stderr:
+        info = subprocess.run(["tesseract", "--list-langs"], capture_output=True, timeout=5)
+        available = set(info.stdout.decode("utf-8", "replace").splitlines())
+        fallback = next((lang for lang in ("Latin", "deu", "fra", "spa", "ita", "por", "nld", "afr")
+                         if lang in available), None)
+        if fallback:
+            r = subprocess.run(command + ["-l", fallback], capture_output=True, timeout=timeout)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
 def read_screen(timeout: float = 20.0) -> str | None:
     """The text on the game's window, or None when it cannot be read (no tools, the app has the focus, or the
     window in front is not the game's)."""
@@ -97,8 +111,7 @@ def read_screen(timeout: float = 20.0) -> str | None:
         r = subprocess.run(cmd, capture_output=True, timeout=timeout)
         if r.returncode != 0 or not out.exists() or out.stat().st_size < 100:
             return None
-        r = subprocess.run(["tesseract", str(out), "stdout", "--psm", "3"], capture_output=True, timeout=timeout)
-        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+        return recognize(out, "3", timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
     finally:
