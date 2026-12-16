@@ -450,6 +450,9 @@ class SettingsPage(QWidget):
                     "back signed by the server: the assistant tries those fixes first. A shared fix can only switch "
                     "known settings — never run anything.")
         from ezgd.library import script_repair
+        if script_repair.SUPER_DEEP_READY or self.actions.settings.get("brain_enabled"):
+            from ezgd.ui.widgets.super_deep import BrainPanel
+            f.addRow("Super Deep", BrainPanel(self.bridge))
         if script_repair.SUPER_DEEP_READY:
             self._check(f, "share_super_deep_outcomes", "Include confirmed Super Deep results",
                         "When sharing is on, send a success or failure and a hash of the game build, "

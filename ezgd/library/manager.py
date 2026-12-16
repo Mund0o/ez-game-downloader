@@ -475,6 +475,7 @@ class LibraryManager:
         self.paths = paths
         self.emit = emit
         self._protons: list[steam.ProtonInstall] | None = None
+        self.before_play = None
         self.script_trial: int | None = None
         self._processes: dict[int, Any] = {}
         self._installers: dict[int, dict] = {}       # entry id → running installer (repack setup.exe)
@@ -1075,6 +1076,8 @@ class LibraryManager:
             raise LibraryError("Launching this executable needs your confirmation first.")
         if self.is_running(entry_id):
             raise LibraryError(f"{e.title} is already running.")
+        if self.before_play:
+            self.before_play()
         switched = self.ensure_prefix_for(e)
         if switched:
             self.emit("notify", ("Separate prefix for this Proton", switched))
@@ -1106,6 +1109,8 @@ class LibraryManager:
                 if e.id in self.input_layout.watched:
                     self.input_layout.end(e.id)
         try:
+            if self.before_play:  # Prefix setup and controller preparation can outlast the launch cooldown.
+                self.before_play()
             proc = self._spawn(plan, log_path)
         except Exception:
             self._input_layout_ended(e.id)
@@ -3941,6 +3946,8 @@ class LibraryManager:
         st = self.steam_overlay_status(entry_id)
         if not st.get("ready"):
             raise LibraryError("Steam does not know this game yet (" + (st.get("reason") or "shortcut missing") + ").")
+        if self.before_play:
+            self.before_play()
         e.executable_trusted = True                  # confirmed in the app just now
         self.repo.update(e)
         steam.open_steam_url(f"steam://rungameid/{steam.shortcut_rungameid(st['appid'])}")

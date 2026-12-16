@@ -153,6 +153,8 @@ def play(paths, entry_id: int) -> int:
             return 2
         if not e.executable_trusted and not _confirm(e.title, e.executable):
             return 1
+        from ezgd.library.brain import external_play
+        external_play(paths.data)
         switched = lib.ensure_prefix_for(e)           # never a prefix another kind of Proton made (see prefixguard)
         if switched:
             log.info("play mode: %s", switched)
@@ -202,6 +204,7 @@ def play(paths, entry_id: int) -> int:
             lib._prepare_controller(e, plan, via_steam=True, shortcut=shortcut)
         except Exception:
             log.exception("controller readiness check failed")
+        external_play(paths.data)
         proc = launcher.spawn(plan, log_path)
         started = time.monotonic()
         running = paths.data / "running"

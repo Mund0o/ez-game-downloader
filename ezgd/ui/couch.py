@@ -85,6 +85,7 @@ class Overlay:
     notes: list[str] = field(default_factory=list)                     # menu: a second line per entry
     scroll: float = 0.0
     progress: float | None = None                                      # busy with a known amount done (0–1)
+    refresh_brain: Callable[[], None] | None = None
     shown_progress: float = 0.0                                        # (animated towards ``progress``)
 
 
@@ -2997,9 +2998,67 @@ class _Couch(OwnAppId):
             self.show_overlay("Super Deep", "Work in progress", [("Back", back, "primary")],
                               cancel=back, tag="super-deep")
 
-        rows.append(("Super Deep", preview, "ghost", "Locked · Work in progress"))
+        from ezgd.library import script_repair
+        if script_repair.SUPER_DEEP_READY:
+            rows.append(("Super Deep", lambda: self._brain_menu(e, symptom), "ghost", "Set up The Brain or run tests"))
+        else:
+            rows.append(("Super Deep", preview, "ghost", "Locked · Work in progress"))
         rows.append(("Back", lambda: self.fix_game(e), "ghost"))
         self.menu("Diagnosis depth", rows, focus=1)
+
+    def _brain_menu(self, e, symptom, action="status"):
+        from ezgd.ui.widgets.super_deep import brain_controls
+
+        def back():
+            self._repair_mode(e, symptom)
+
+        def control(key):
+            self._brain_menu(e, symptom, key)
+
+        def show(state):
+            if self.overlay is not pending:
+                return
+            info, title, key = brain_controls(state)
+            rows = []
+            if state["installed"]:
+                rows.append(("Run Super Deep", lambda: self._confirm_repair(e, symptom, "super_deep"), "primary"))
+            if key:
+                rows.append((title, lambda: control(key), "ghost" if rows else "primary"))
+            rows.append(("Back", back, "ghost"))
+            self.menu("Super Deep", rows, " ".join([info, state["note"]]))
+            self.overlay.cancel = back
+            if state["installing"]:
+                self.overlay.tag = "brain"
+                self.overlay.refresh_brain = lambda: control("status")
+                self.brain_progress(state)
+
+        def fail(err):
+            if self.overlay is pending:
+                self.message("The Brain", str(err))
+
+        installing = action == "install"
+        self.show_overlay("The Brain", "Preparing…",
+                          [("Pause installation", lambda: control("off"), "ghost")] if installing else
+                          [("Back", back, "ghost")], cancel=back, tag="brain" if installing else "")
+        pending = self.overlay
+        self.bridge.call(self.bridge.core.brain_control(action), show, fail, owner=self)
+
+    def brain_progress(self, state):
+        o = self.overlay
+        if o is None:
+            return
+        if o.tag == "brain" and state["installing"]:
+            percent = 100 * state["done"] / max(1, state["total"])
+            o.text = f"{state['activity']} · {percent:.0f}%"
+        elif o.tag == "brain" and o.refresh_brain:
+            o.refresh_brain()
+        elif o.tag.startswith("fixing:") and not state["enabled"] and len(o.buttons) > 1:
+            o.buttons = o.buttons[:1]
+            o.focus = 0
+            o.text = "The Brain is off. Testing will continue."
+        else:
+            return
+        self.update()
 
     def _repair_history(self, e):
         from ezgd.library import repair_reports
@@ -3070,6 +3129,9 @@ class _Couch(OwnAppId):
             self.overlay = Overlay(f"Fixing {e.title}…", "Looking at the files, the setup and the logs.", busy=True,
                                    tag=f"fixing:{e.id}", progress=0.0, cancel=stop,
                                    buttons=[("■  Stop testing", stop, "ghost")])
+            if mode == "super_deep" and self.bridge.core.settings.settings.brain_enabled:
+                self.overlay.buttons.append(("Turn off The Brain", lambda: self.bridge.call(
+                    self.bridge.core.brain_control("off"), owner=self), "ghost"))
             self.update()
             self.bridge.call(self.bridge.core.fix_my_game(e.id, symptom, True, mode=mode), lambda v: self._fixed(e, v),
                              lambda err: self.message("Could not check the game", str(err)), owner=self)
@@ -3274,8 +3336,13 @@ class _Couch(OwnAppId):
         if o.busy:
             if name == "b" and o.cancel is not None and o.tag == "starting":
                 o.cancel()
-            elif name in ("a", "b") and o.cancel is not None and o.tag.startswith("fixing:") and o.buttons:
-                o.cancel()                               # ends the test start
+            elif o.cancel is not None and o.tag.startswith("fixing:") and o.buttons:
+                if name == "b":
+                    o.cancel()
+                elif name == "a":
+                    o.buttons[o.focus][1]()
+                elif name in ("left", "right"):
+                    o.focus = 0 if name == "left" else len(o.buttons) - 1
             return
         n = len(o.buttons)
         if o.menu:
@@ -4791,12 +4858,14 @@ class _Couch(OwnAppId):
             p.setPen(QColor(255, 255, 255, 200))
             p.drawText(QRectF(x, r.bottom() - 46 * s, inner, 30 * s), Qt.AlignRight | Qt.AlignVCenter,
                        f"{int(round(min(1.0, o.shown_progress) * 100))} %")
-            if o.buttons:                                # "Stop testing" (A or B)
+            left = x
+            for index, (text, _, style) in enumerate(o.buttons):
                 p.setFont(self._font(44 * s * 0.4, 800))
-                text = o.buttons[0][0]
-                br = QRectF(x, r.bottom() - 48 * s, QFontMetrics(p.font()).horizontalAdvance(text) + 56 * s, 36 * s)
-                self._pill(p, br, text, o.buttons[0][2], True)
-                self._hit.append((br, "overlay", 0))
+                width = QFontMetrics(p.font()).horizontalAdvance(text) + 56 * s
+                br = QRectF(left, r.bottom() - 48 * s, width, 36 * s)
+                self._pill(p, br, text, style, o.focus == index)
+                self._hit.append((br, "overlay", index))
+                left += width + 10 * s
             return
         if o.busy:
             # a simple spinner: three dots that pulse

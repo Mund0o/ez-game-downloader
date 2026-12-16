@@ -9,13 +9,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QScrollArea,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from ezgd.library import repair_reports
+from ezgd.library import repair_reports, script_repair
 from ezgd.library.repairs import passed
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_folder
 from ezgd.ui.icons import icon
 from ezgd.ui.widgets.common import button, card, chip, clear_layout, label
-from ezgd.ui.widgets.super_deep import SuperDeepPreview
+from ezgd.ui.widgets.super_deep import BrainPanel, SuperDeepPreview
 
 log = logging.getLogger(__name__)
 
@@ -77,9 +77,14 @@ class DiagnoseDialog(QDialog):
         outer.addWidget(self.tabs)
         diagnose = QWidget()
         self.tabs.addTab(diagnose, "Diagnose")
-        preview = SuperDeepPreview(lambda: self.tabs.setCurrentIndex(0), actions.settings.get("reduce_motion", False))
-        self.tabs.addTab(preview, icon("lock", theme.CURRENT.muted), "Super Deep")
-        self.tabs.setTabToolTip(1, "Locked · Work in progress")
+        self.brain_panel = None
+        if script_repair.SUPER_DEEP_READY:
+            self.brain_panel = BrainPanel(self.bridge, self._run_super)
+            self.tabs.addTab(self.brain_panel, "Super Deep")
+        else:
+            preview = SuperDeepPreview(lambda: self.tabs.setCurrentIndex(0), actions.settings.get("reduce_motion", False))
+            self.tabs.addTab(preview, icon("lock", theme.CURRENT.muted), "Super Deep")
+            self.tabs.setTabToolTip(1, "Locked · Work in progress")
         lay = QVBoxLayout(diagnose)
         lay.setContentsMargins(0, 10, 0, 0)
         lay.setSpacing(10)
@@ -294,7 +299,12 @@ class DiagnoseDialog(QDialog):
         self.stats.setText(f"Recorded successes including automatic checks · {st['fixed']} of {st['games']} ({st['rate']}%)"
                            if st.get("games") else "")
 
-    def _fix_my_game(self, confirm: bool = True, *, menu_choice="") -> None:
+    def _run_super(self):
+        if self.fix_btn.isEnabled():
+            self.tabs.setCurrentIndex(0)
+            self._fix_my_game(super_deep=True)
+
+    def _fix_my_game(self, confirm: bool = True, *, menu_choice="", super_deep=False) -> None:
         if confirm and QMessageBox.question(
                 self, "Fix my game",
                 f"The assistant will check {self.entry.title}, repair what the evidence clearly points to (damaged "
@@ -327,7 +337,10 @@ class DiagnoseDialog(QDialog):
             b.setEnabled(False)
         self._show_stop()
         self.summary.setText("Working on it — this takes a few minutes.")
-        mode = self.mode.currentData()
+        if self.brain_panel:
+            self.brain_panel.set_testing(True)
+            self.tabs.setTabEnabled(1, super_deep or bool(menu_choice))
+        mode = "super_deep" if super_deep else self.mode.currentData()
         options = {} if mode == "standard" else {"mode": mode}
         if menu_choice:
             options.update(mode="super_deep", menu_choice=menu_choice)
@@ -951,6 +964,8 @@ class DiagnoseDialog(QDialog):
         self.stop_btn.show()
 
     def _trials_finished(self) -> None:
+        if self.brain_panel:
+            self.brain_panel.set_testing(False)
         self.tabs.setTabEnabled(1, True)
         self.mode.setEnabled(True)
         self.symptom.setEnabled(True)

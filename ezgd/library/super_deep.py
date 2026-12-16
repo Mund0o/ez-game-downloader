@@ -566,6 +566,15 @@ class Session:
                     choices[key] = option
                     candidates.append(option)
         candidates.sort(key=lambda c: -votes.get(repair_state.digest(c["overrides"]), 0))
+        # Optional ranking must leave time for tests and their confirmations.
+        remaining = self.deadline - time.monotonic() - 30
+        if not self.core._trial_cancel.is_set() and remaining > 0:
+            try:
+                async with asyncio.timeout(min(60, remaining)):
+                    await self.core.brain.rank(self, candidates)
+            except TimeoutError:
+                self.report["notes"].append("The Brain timed out. Continuing in the usual test order.")
+            self.core._check_stop()
         prior_failures = getattr(self.core, "_past_failures", set())
         candidates.sort(key=lambda c: repair_state.digest(c["overrides"]) in prior_failures)
         if self.previous in choices and self.previous not in prior_failures:

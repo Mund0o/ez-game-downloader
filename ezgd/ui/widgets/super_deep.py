@@ -1,4 +1,4 @@
-"""The locked Super Deep preview, shared by desktop and couch mode."""
+"""Shared setup controls and locked preview for Super Deep."""
 from __future__ import annotations
 
 import math
@@ -6,10 +6,87 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QProgressBar, QVBoxLayout, QWidget
 
 from ezgd.ui import theme
 from ezgd.ui.widgets.common import button, label
+
+
+def brain_controls(state):
+    """Use the same opt-in, pause and off actions in both interfaces."""
+    from ezgd.library import script_repair
+    if not script_repair.SUPER_DEEP_READY:
+        if state["enabled"]:
+            return "Super Deep is locked.", "Turn off The Brain", "off"
+        return "Super Deep is locked.", "", ""
+    if state["installing"]:
+        return state["activity"], "Pause installation", "off"
+    if not state["supported"]:
+        return "The Brain requires 64-bit x86 Linux or Windows.", "", ""
+    if not state["installed"]:
+        size = state["total"] / 1e9
+        info = (f"Super Deep needs both models and the local runtime. Installing downloads {size:.2f} GB "
+                "and turns on The Brain. MiniLM matches symptoms. Qwen3 1.7B compares harder cases.")
+        return info, "Install what is needed for The Brain", "install"
+    if state["enabled"]:
+        return ("The Brain runs locally between tests and stops before launch. "
+                "Turning it off keeps your files and lets testing continue."), "Turn off The Brain", "off"
+    return "Both models are installed. Super Deep will use its usual test order.", "Turn on The Brain", "on"
+
+
+class BrainPanel(QWidget):
+    def __init__(self, bridge, run=None):
+        super().__init__()
+        self.bridge = bridge
+        layout = QVBoxLayout(self)
+        layout.addWidget(label("The Brain", "h2"))
+        self.info = label("", "muted", wrap=True)
+        self.note = label("", "small", wrap=True)
+        self.progress = QProgressBar()
+        self.progress.hide()
+        self.control = button("Checking installation…", on_click=lambda: self.request(self.action))
+        self.action = ""
+        self.control.setEnabled(False)
+        for widget in (self.info, self.progress, self.note, self.control):
+            layout.addWidget(widget)
+        self.run = None
+        self.installed = self.testing = False
+        if run:
+            self.run = button("Run Super Deep", "wrench", "primary", on_click=run)
+            self.run.setEnabled(False)
+            layout.addWidget(self.run)
+            layout.addStretch()
+        bridge.event.connect(self.event_received)
+        self.request("status")
+
+    def set_testing(self, value):
+        self.testing = value
+        if self.run:
+            self.run.setEnabled(self.installed and not value)
+
+    def request(self, action):
+        self.control.setEnabled(False)
+        self.bridge.call(self.bridge.core.brain_control(action), self.show_status, self.failed, owner=self)
+
+    def failed(self, error):
+        self.note.setText(str(error))
+        self.control.setEnabled(bool(self.action))
+
+    def event_received(self, name, payload):
+        if name == "brain":
+            self.show_status(payload)
+
+    def show_status(self, state):
+        info, title, self.action = brain_controls(state)
+        self.info.setText(info)
+        self.note.setText(state["note"])
+        self.control.setText(title)
+        self.control.setEnabled(bool(self.action))
+        self.control.setVisible(bool(self.action))
+        self.progress.setVisible(state["installing"])
+        self.progress.setValue(int(100 * state["done"] / max(1, state["total"])))
+        self.installed = state["installed"] and not state["installing"]
+        self.set_testing(self.testing)
 
 
 def paint_lock(p: QPainter, center: QPointF, scale: float, seconds: float) -> None:

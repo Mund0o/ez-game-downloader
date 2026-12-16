@@ -91,6 +91,7 @@ class Settings:
     hidden_tests: bool = True                    # test starts run off-screen and muted (KDE Plasma; else visible)
     check_new_games: bool = True                 # test each newly installed game, invisibly, before its first start
     crash_reports: bool = True                   # keep what happened when a game crashes or freezes while played
+    brain_enabled: bool = False
     share_super_deep_outcomes: bool = False
     share_knowledge: bool = True                 # what fixed which failure: shared with everyone (anonymous, sealed)
     # app updates (GitHub releases)
@@ -263,6 +264,9 @@ class SettingsStore:
                 flat[k] = v
         warnings = []
         for k, v in flat.items():
+            if k == "brain_enabled":
+                warnings.append("Use the Super Deep controls to change The Brain on this computer.")
+                continue
             if k not in Settings.field_names():
                 warnings.append(f"unknown setting '{k}' ignored")
                 continue

@@ -246,6 +246,9 @@ class AppCore:
                 log.exception("torrent engine failed to start")
 
         self.library = LibraryManager(self.library_repo, self.games, self.settings, self.paths, self.emit)
+        from ezgd.library.brain import Brain
+        self.brain = Brain(self)
+        self.library.before_play = self.brain.before_play
         self._friends_cache: tuple[str, dict] | None = None     # (key, steam_friends answer)
         self.post = PostProcessor(self.library_repo, self.extraction_repo, self.games, self.settings, self.emit,
                                   created=self.created_paths)
@@ -300,6 +303,8 @@ class AppCore:
         # nothing new is started from here on, and "Fix my game" stops testing (a test start after "shutting down"
         # left a game running; its next step then found the database closed)
         self.library.closing = True
+        self.brain.closed = True
+        await self.brain.cancel()
         ev = getattr(self, "_trial_cancel", None)
         if ev is not None:
             ev.set()
@@ -373,10 +378,18 @@ class AppCore:
         self.emit("settings_changed", key)
 
     # ------------------------------------------------------------- settings
+    async def brain_control(self, action="status"):
+        if action == "status":
+            return self.brain.status()
+        return await self.brain.action(action)
+
     async def get_settings(self) -> dict:
         return self.settings.as_dict()
 
     async def set_setting(self, key: str, value: Any) -> Any:
+        if key == "brain_enabled":
+            result = await self.brain.action("on" if value else "off")
+            return result["enabled"]
         return self.settings.set(key, value)
 
     async def import_config(self, path: str) -> list[str]:
@@ -1513,6 +1526,8 @@ class AppCore:
         self._trial_log = []
         self._attempt = None
         try:
+            if self.brain.task:
+                await self.brain.cancel()
             yield
         finally:
             self._testing_task = None
@@ -1755,6 +1770,8 @@ class AppCore:
         ev = getattr(self, "_trial_cancel", None)
         if ev is not None:
             ev.set()
+        if self._testing_task:
+            await self.brain.cancel()
 
     def _protect_saves(self, entry_id):
         from ezgd.library import saves
@@ -2229,6 +2246,7 @@ class AppCore:
         ``background``: the new-game check runs it (a press of the button stops that check first)."""
         if mode == "super_deep":
             self._require_super_deep()
+            self.brain.require()
         elif mode not in ("quick", "standard", "deep"):
             raise SourceError("Unknown diagnosis mode.")
         async with self._testing(entry_id):

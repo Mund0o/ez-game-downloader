@@ -473,6 +473,9 @@ class MainWindow(QMainWindow):
             pages["games"].hide_ids(ids)
             pages["picks"].hide_ids(ids)
             pages["home"].hide_ids(ids)
+        elif name == "brain":
+            if self.couch is not None:
+                self.couch.brain_progress(payload)
         elif name == "fixmygame":
             if self.couch is not None:
                 self.couch.fix_progress(payload)

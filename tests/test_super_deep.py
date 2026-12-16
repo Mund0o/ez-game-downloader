@@ -68,6 +68,7 @@ def test_regression_and_timeline():
 
 def fake_trials(core, monkeypatch, outcome):
     monkeypatch.setattr(sr, "SUPER_DEEP_READY", True)
+    monkeypatch.setattr(core.brain, "installed", lambda: True)
     calls = []
 
     def trial(eid, cand, n, cancel, trial_entry, **kw):

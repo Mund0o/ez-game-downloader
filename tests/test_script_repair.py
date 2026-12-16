@@ -142,6 +142,7 @@ async def test_recover_pending_chain(core, tmp_path):
 
 
 def simulate(core, monkeypatch, path, responses):
+    monkeypatch.setattr(core.brain, "installed", lambda: True)
     calls = []
 
     def trial(eid, cand, n, cancel, **kw):
