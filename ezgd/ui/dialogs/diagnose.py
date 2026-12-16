@@ -304,6 +304,11 @@ class DiagnoseDialog(QDialog):
         self.summary.setText(steps.get("what") or d["summary"].split(". ")[0] + ".")
         self.summary.setToolTip(d["summary"])
         self._set_facts(d["facts"])
+        if d.get("controller"):
+            self.body.addWidget(label("\n".join(d["controller"]), wrap=True, selectable=True))
+        if any(f["key"].startswith("rule-error:") for f in self._findings):
+            self.body.addWidget(label("Incomplete diagnosis. Some checks failed. See the details in the report.",
+                                      wrap=True))
         causes = [f for f in d["findings"] if not f["key"].startswith(("exit:", "rule-error"))]
         top = causes[0] if causes and causes[0]["confidence"] >= 0.5 else None
         self.body.addWidget(self._answer_card(d, top))

@@ -106,3 +106,60 @@ async def test_config_undo(core, tmp_path):
     assert (root / "a.ini").read_bytes() == b"original"
     assert (root / "b.ini").read_text() == "player edit"
     assert not repairs.passed(dict(outcome="ran", picture="black"))
+
+
+def test_startup_and_pair_conflicts():
+    from ezgd.library.manager import merge_overrides
+    assert repairs.startup("unknown", ["game window opened"], None) == "unconfirmed"
+    assert repairs.startup("menu", [], True) == "menu"
+    assert repairs.startup("frozen", ["game loaded"], True) == "unconfirmed"
+    assert merge_overrides({"launch_args": "-dx11"}, {"launch_args": "-dx12"}) is None
+    assert merge_overrides({"edits": [{"path": "a", "key": "x", "value": 1}]},
+                           {"edits": [{"path": "a", "key": "x", "value": 0}]}) is None
+
+
+async def test_slow_game_gets_long_confirmation(core, tmp_path, monkeypatch):
+    e, _ = install(core, tmp_path, {})
+    calls = []
+
+    def trial(eid, cand, n, cancel=None, **kw):
+        seconds = kw.get("seconds", 45)
+        calls.append(seconds)
+        return dict(cand, outcome="ran", seconds=seconds, progress=["graphics started"], stuck=seconds < 60,
+                    picture="menu" if seconds >= 60 else "unknown", detail="starting")
+
+    monkeypatch.setattr(core.library, "run_trial", trial)
+    async with core._testing(e.id):
+        results = await core._run_candidates(e.id, [dict(label="one", overrides={"launch_args": "-windowed"})],
+                                             stop_on_success=True)
+    assert results[0]["confirmed"]
+    assert calls == [45, core.PATIENT_SECONDS, core.PATIENT_SECONDS]
+
+
+async def test_trial_engine_log_and_incomplete_checks(core, tmp_path, monkeypatch):
+    from ezgd.library import diagnose
+    e, _ = install(core, tmp_path, {})
+    seen = []
+
+    def broken(context):
+        seen.append(context.engine_log)
+        raise OSError("simulated check failure")
+
+    monkeypatch.setattr(diagnose, "RULES", [broken])
+    d = diagnose.diagnose(e, tmp_path / "pref", tmp_path / "log", protons=[], proton_name="",
+                          evidence={"extra": "Main menu shown", "text": "trial"})
+    assert seen == ["Main menu shown"]
+    assert "Incomplete diagnosis" in d.summary and d.findings[0].key == "rule-error:broken"
+
+
+def test_digital_pad_and_recent_session(tmp_path):
+    from ezgd.library import probes, controller_log
+    from ezgd.platform import gamepads
+    caps = tmp_path / "device" / "capabilities"
+    caps.mkdir(parents=True)
+    (caps / "key").write_text(hex((1 << gamepads.BTN_JOYSTICK) | sum(1 << code for code in gamepads.BTN_DPAD))[2:])
+    (caps / "abs").write_text("0")
+    assert gamepads.is_gamepad(tmp_path) and probes._is_pad(tmp_path / "device")
+    events = [(1, ev, {}) for ev in ("direct", "timeout", "exit", "steam", "lost", "retry", "present", "exit")]
+    notes = controller_log.game_diagnosis({"profile": "native", "events": events})
+    assert "Virtual gamepad disappeared" in notes[1] and "not ready" not in notes[1]

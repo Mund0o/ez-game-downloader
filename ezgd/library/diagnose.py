@@ -624,6 +624,14 @@ def r_media(c: Context) -> list[Finding]:
 
 
 def r_prefix(c: Context) -> list[Finding]:
+    root = c.prefix_dir / "pfx" if (c.prefix_dir / "pfx").is_dir() else c.prefix_dir
+    if not c.investigated and (root / "drive_c" / "windows").is_dir():
+        missing = [name for name in ("system.reg", "user.reg")
+                   if not (root / name).is_file() or (root / name).stat().st_size == 0]
+        if missing:
+            return [Finding("prefix-incomplete", "The Proton prefix has missing or empty registry files",
+                            "Close the game and back up saves. Rebuilding keeps the previous prefix.",
+                            0.82, missing, Fix("reset_prefix", "", "Rebuild and keep the old prefix"))]
     ev = _lines(c.wine, r"Prefix has an invalid version|Upgrading prefix from .* to |Downgrading prefix")
     if not any("invalid version" in e.lower() or "downgrad" in e.lower() for e in ev):
         return []
@@ -2124,13 +2132,18 @@ def diagnose(entry: LibraryEntry, prefix_dir: Path, log_path: Path, *, protons: 
                          [], {}, False)
     run = last_run(log_path)
     if evidence:
-        run = LastRun(started=time.strftime("%Y-%m-%d %H:%M:%S"),
+        stamp = evidence.get("started") or time.time()
+        run = LastRun(started=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stamp)),
                       description=f"investigation: {evidence.get('label', 'current setup')} · diagnostic run",
                       diagnostic=True, exit_code=evidence.get("exit_code"), seconds=evidence.get("seconds"),
                       text=evidence.get("text") or "")
     engine = engine_of(exe)
-    log_name, engine_log = engine_logs(exe, prefix_dir, engine)
-    if log_name and run.started:                 # a log from an older run would mislead
+    if evidence and "extra" in evidence:
+        engine_log = (evidence.get("extra") or "")[-200_000:]
+        log_name = "Captured during the test" if engine_log else ""
+    else:
+        log_name, engine_log = engine_logs(exe, prefix_dir, engine)
+    if log_name and run.started and not (evidence and "extra" in evidence):                 # a log from an older run would mislead
         try:
             started = time.mktime(time.strptime(run.started, "%Y-%m-%d %H:%M:%S"))
             if Path(log_name).stat().st_mtime < started - 60:
@@ -2188,6 +2201,7 @@ def diagnose(entry: LibraryEntry, prefix_dir: Path, log_path: Path, *, protons: 
                                 "from shaders, a full graphics card, the processor, or memory.", 0.5, [],
                                 Fix("measure", "next", "Measure my next session")))
     # strongest evidence first; the same fix is offered once
+    incomplete = [f for f in findings if f.key.startswith("rule-error:")]
     findings = [f for f in findings if f.confidence > 0]
     findings.sort(key=lambda f: (-f.confidence, not f.fix))
     seen_fix, uniq = set(), []
@@ -2222,10 +2236,13 @@ def diagnose(entry: LibraryEntry, prefix_dir: Path, log_path: Path, *, protons: 
             summary += " It ran for a while and exited normally — no problem is visible in the logs."
     else:
         summary = "The game has not been started from the app yet, so there is no run to analyse."
-    if not uniq:
+    if incomplete:
+        summary += f" Incomplete diagnosis. {len(incomplete)} check(s) failed."
+        facts.extend("Check unavailable — " + f.key.split(":", 1)[1] for f in incomplete)
+    if not uniq and not incomplete:
         summary += (" No known cause was found in the logs." +
                     ("" if run.diagnostic else " A diagnostic launch records much more detail."))
-    else:
+    elif uniq:
         top = uniq[0]
         if top.confidence >= 0.5:
             summary += f" Most likely cause: {top.title}."
@@ -2264,7 +2281,7 @@ def diagnose(entry: LibraryEntry, prefix_dir: Path, log_path: Path, *, protons: 
         summary += f" You reported: {fixgen.SYMPTOMS[symptom].lower()}."
         if gen:
             summary += f" The assistant built {len(gen)} fix(es) for that — test them with “Try fixes for me”."
-    return Diagnosis(summary, uniq, facts,
+    return Diagnosis(summary, uniq + incomplete, facts,
                      {"started": run.started, "exit_code": run.exit_code, "seconds": run.seconds,
                       "diagnostic": run.diagnostic, "description": run.description},
                      suggest_diagnostic_run=not run.diagnostic and (not uniq or uniq[0].confidence < 0.7),

@@ -159,7 +159,9 @@ def runs(log_path: Path, limit: int = 60) -> list[Run]:
 FACETS = [("proton", "Proton"), ("proton_build", "Proton build"), ("executable", "executable"),
           ("launch_args", "launch options"), ("fixes", "fixes"), ("options", "compatibility options"),
           ("dll_overrides", "DLL overrides"), ("use_runtime", "Steam Linux Runtime"), ("protonfixes", "protonfixes"),
-          ("through_steam", "started through Steam"), ("overlay", "Steam overlay"), ("kernel", "Linux kernel")]
+          ("through_steam", "started through Steam"), ("overlay", "Steam overlay"),
+          ("controller_profile", "controller profile"), ("controller_layout", "Steam Input layout"),
+          ("kernel", "Linux kernel")]
 
 
 def changes(good: Run, bad: Run) -> list[tuple[str, str, object, object]]:
@@ -195,7 +197,9 @@ def late_quits(rs: list[Run], after: int, until: int = 900, last: int = 10) -> l
 
 def last_worked(rs: list[Run], before: Run | None = None) -> Run | None:
     pool = rs[:rs.index(before)] if before in rs else rs
-    return next((r for r in reversed(pool) if r.worked), None)
+    # A late crash can prove startup, but should never become the rollback target.
+    clean = [r for r in pool if r.worked and not r.diagnostic and r.exit_code == 0]
+    return next((r for r in reversed(clean) if r.setup), clean[-1] if clean else None)
 
 
 # ------------------------------------------------------------------ exit codes

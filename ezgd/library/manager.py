@@ -91,6 +91,10 @@ def merge_overrides(a: dict, b: dict) -> dict | None:
     """Two tested setups as one; None when they contradict each other."""
     import shlex as _shlex
     out: dict = {}
+    if a.get("executable") and b.get("executable") and a["executable"] != b["executable"]:
+        return None
+    if a.get("executable") or b.get("executable"):
+        out["executable"] = a.get("executable") or b["executable"]
     pa, pb = a.get("proton_version"), b.get("proton_version")
     if pa and pb and pa != pb:
         return None
@@ -107,6 +111,11 @@ def merge_overrides(a: dict, b: dict) -> dict | None:
             return None                                  # same variable, different value
         before = bef_a + [t for t in bef_b if t not in bef_a]
         after = aft_a + [t for t in aft_b if t not in aft_a]
+        args = {t.lower() for t in after}
+        if ((args & {"-dx11", "-d3d11"} and args & {"-dx12", "-d3d12", "-vulkan"})
+                or (args & {"-dx12", "-d3d12"} and "-vulkan" in args)
+                or {"-windowed", "-fullscreen"} <= args):
+            return None
         out["launch_args"] = " ".join([_shlex.quote(t) if "=" not in t else
                                        t.split("=", 1)[0] + "=" + _shlex.quote(t.split("=", 1)[1]) for t in before]
                                       + ["%command%"] + [_shlex.quote(t) for t in after])
@@ -131,6 +140,12 @@ def merge_overrides(a: dict, b: dict) -> dict | None:
         out["compat"] = ca or cb
     edits = (a.get("edits") or []) + (b.get("edits") or [])
     if edits:
+        values = {}
+        for edit in edits:
+            key = (edit.get("path"), edit.get("section"), edit.get("key"))
+            if key in values and values[key] != edit.get("value"):
+                return None
+            values[key] = edit.get("value")
         out["edits"] = edits
     wa, wb = a.get("winetricks") or [], b.get("winetricks") or []
     if any(v.startswith("win") and v[3:].isdigit() or v in ("winxp", "vista") for v in wa) and \
@@ -750,6 +765,7 @@ class LibraryManager:
                 "through_steam": "through Steam" in d,
                 "overlay": "full" if ("Shift+Tab" in d or "overlay loaded" in d) else
                 "friends list" if "friends list only" in d else "off",
+                "controller_profile": e.controller_profile, "controller_layout": e.controller_layout or 0,
                 "kernel": os.uname().release if hasattr(os, "uname") else None}
         return history.SETUP_MARK + _json.dumps(snap, separators=(",", ":"))
 
@@ -2348,21 +2364,35 @@ class LibraryManager:
             return out[:self.MAX_DEEP_TRIALS]
         return out[:self.MAX_TRIALS + (2 if gen else 0)]
 
-    MAX_PAIRS = 3
+    MAX_PAIRS = 6
 
     def combine_candidates(self, results: list[dict]) -> list[dict]:
         """Pairs of single setups that each failed, for games that need two things at once. The ones that got
         furthest (survived longest) are combined first; conflicting pairs are skipped."""
-        singles = [r for r in results if r.get("overrides") and r.get("outcome") in ("crashed", "exited")]
-        singles.sort(key=lambda r: (-len(r.get("progress") or []), -(r.get("seconds") or 0)))   # got furthest first
-        top = singles[:4]
+        singles = [r for r in results if r.get("overrides") and not r.get("combined")
+                   and (r.get("outcome") in ("crashed", "exited", "symptom") or r.get("stuck"))]
+        singles.sort(key=lambda r: (-len(r.get("progress") or []), -(r.get("seconds") or 0)))
+        top = []
+        for run in singles:
+            if run["overrides"] not in [item["overrides"] for item in top]:
+                top.append(run)
+            if len(top) == 5:
+                break
+        tried = [r.get("overrides") for r in results]
         pairs = []
-        for i in range(len(top)):
-            for j in range(i + 1, len(top)):
-                merged = merge_overrides(top[i]["overrides"], top[j]["overrides"])
-                if merged is not None:
-                    pairs.append({"label": f"{top[i]['label']} + {top[j]['label']}", "overrides": merged,
-                                  "combined": True})
+        # Prefer pairs with strong evidence from both trials. Avoid retesting an equivalent setup.
+        for score in range(1, 2 * len(top)):
+            for i, left in enumerate(top):
+                j = score - i
+                if not i < j < len(top):
+                    continue
+                right = top[j]
+                merged = merge_overrides(left["overrides"], right["overrides"])
+                if not merged or merged in tried:
+                    continue
+                tried.append(merged)
+                pairs.append({"label": f"{left['label']} + {right['label']}", "overrides": merged,
+                              "combined": True})
                 if len(pairs) >= self.MAX_PAIRS:
                     return pairs
         return pairs
@@ -2386,12 +2416,18 @@ class LibraryManager:
             src = self._trial_base(entry_id, proton_name)
             how = "a prefix of that Proton's kind (with the game's runtimes)"
         if src is not None and prefix_ready(src):
-            r = subprocess.run(["cp", "-a", "--reflink=always", str(src), str(dst)], capture_output=True, timeout=120)
-            if r.returncode == 0:
-                return dst, how
+            # On non-CoW filesystems make a real copy. Never substitute a clean prefix when copying fails.
+            try:
+                r = subprocess.run(["cp", "-a", "--reflink=auto", str(src), str(dst)],
+                                   capture_output=True, timeout=120)
+                if r.returncode == 0 and prefix_ready(dst):
+                    return dst, how
+            except (OSError, subprocess.TimeoutExpired):
+                log.warning("Could not copy trial prefix for %s", entry_id)
             shutil.rmtree(dst, ignore_errors=True)
+            raise LibraryError("Could not copy the Proton prefix. Check available space and permissions.")
         dst.mkdir(parents=True)
-        return dst, "a fresh prefix (your drive cannot make instant copies)"
+        return dst, "a fresh prefix (no compatible prefix was available)"
 
     # runtimes worth carrying into a test prefix of another Proton (quick to install; .NET is not)
     CARRY_VERBS = ("vcrun", "d3dx", "d3dcompiler", "xact", "xinput", "physx", "msxml", "vb6run", "xna", "faudio")
@@ -2411,7 +2447,9 @@ class LibraryManager:
         carry = sorted(v for v in installed_verbs(self.prefix_dir(entry_id)) if v.startswith(self.CARRY_VERBS))
         if carry:
             log_path = self.paths.logs / f"trial-{entry_id}.log"
-            self._winetricks_into(entry_id, carry, base, log_path, proton.name)
+            if self._winetricks_into(entry_id, carry, base, log_path, proton.name) != 0:
+                shutil.rmtree(base, ignore_errors=True)
+                raise LibraryError("Could not prepare the trial prefix with the game's components.")
         return base
 
     def init_prefix(self, entry_id: int, prefix: Path, proton_name: str | None = None) -> bool:
@@ -2467,10 +2505,14 @@ class LibraryManager:
                         seconds: int | None, deep: bool, hidden: bool | None, early: bool) -> dict:
         if self.is_running(entry_id):
             raise LibraryError("Stop the game first.")
-        prefix, how = self._trial_prefix(entry_id, n, cand["overrides"].get("proton_version"))
+        try:
+            prefix, how = self._trial_prefix(entry_id, n, cand["overrides"].get("proton_version"))
+        except LibraryError as exc:
+            return dict(cand, outcome="error", seconds=0, detail=str(exc), comparable=False)
         log_path = self.paths.logs / f"trial-{entry_id}.log"
         started = time.monotonic()
         result = {"label": cand["label"], "overrides": cand["overrides"], "prefix": how}
+        result["comparable"] = not (how.startswith("a fresh prefix") and prefix_ready(self.prefix_dir(entry_id)))
         edited = []
         try:
             if cancel is not None and cancel.is_set():
@@ -2561,6 +2603,7 @@ class LibraryManager:
                     if hs is not None:
                         hs.stop()
                     raise
+                started = time.monotonic()  # exclude runtime installs and prefix setup
                 code = None
                 run_pids.add(proc.pid)
                 box = _BoxWatch(run_log, offset)
@@ -2702,6 +2745,8 @@ class LibraryManager:
                 frames = True
             elif shown == "black" and frames is None:
                 frames = False
+            from ezgd.library.repairs import startup
+            result["startup"] = startup(shown, progress, frames)
             result["progress"] = progress
             # the test's detailed Wine log is evidence the assistant analyses next (investigate / adaptive trials)
             keep = text if len(text) < 1536 * 1024 else (
@@ -2709,7 +2754,7 @@ class LibraryManager:
                 + text[-1024 * 1024:])
             ev = self.trial_evidence.setdefault(entry_id, {})
             ev[n] = {"text": keep, "exit_code": None if still else code, "seconds": secs, "label": cand["label"],
-                     "overrides": cand["overrides"], "extra": eng[-200_000:]}
+                     "overrides": cand["overrides"], "extra": eng[-200_000:], "started": wall_start}
             for old_n in sorted(ev)[:-8]:              # loader errors are early, crashes late: head + tail kept
                 del ev[old_n]
             result["frames"] = frames
@@ -2718,8 +2763,7 @@ class LibraryManager:
             if cancel is not None and cancel.is_set() and still:
                 result.update(outcome="cancelled", seconds=secs, detail="stopped by you")
             elif still:
-                stuck = (frames is not True and not any(m in progress for m in ("game window opened", "game loaded"))) \
-                    or shown in ("black", "frozen")
+                stuck = result["startup"] == "unconfirmed" or bool(box.notice)
                 result.update(outcome="ran", seconds=secs, stuck=stuck,
                               detail=f"kept running for {secs}s without crashing"
                               + (f" — {shown_why}" if shown in ("menu", "black", "frozen") else
@@ -3193,7 +3237,10 @@ class LibraryManager:
         if result.get("outcome") != "ran":
             return
         if symptom in ("no_sound", "controller", "online"):
-            if seen is None or seen.get("ok") is True:
+            if seen is None:
+                result.update(outcome="symptom", detail="The reported problem could not be checked.")
+                return
+            if seen.get("ok") is True:
                 if seen:
                     result["detail"] += f" — {seen['detail']}"
                 return
@@ -3216,7 +3263,7 @@ class LibraryManager:
             return
         base = self.perf_baseline.get(entry_id)
         if base is None:
-            result["detail"] += f" — {perf['fps']:.0f} FPS, 1 % low {perf['low1']:.0f} (nothing to compare with)"
+            result.update(outcome="symptom", detail="No baseline frame times to compare with.")
             return
         better, how = probes.smoother(perf, base)
         if better:

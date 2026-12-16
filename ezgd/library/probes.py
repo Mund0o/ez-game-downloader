@@ -72,28 +72,11 @@ def _volume(stream: dict) -> int:
 
 # ------------------------------------------------------------------------------- controllers
 _HID_ID = re.compile(r"/([0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4})(?:/|$)")
-BTN_JOYSTICK, BTN_GAMEPAD, ABS_X, ABS_HAT0X = 0x120, 0x130, 0x00, 0x10
-
-
-def _bits(text: str) -> int:
-    """A /sys capabilities bitmap ("hex words, most significant first") as one integer (as ezgd.ui.gamepad reads
-    it — the library does not import the interface)."""
-    import struct
-    n = 0
-    for word in text.split():
-        n = (n << (8 * struct.calcsize("l"))) | int(word, 16)
-    return n
 
 
 def _is_pad(sys_input: Path) -> bool:
-    """An input device with gamepad/joystick buttons and a stick or d-pad (virtual keyboards claim every key, but
-    have no axes)."""
-    try:
-        keys = _bits((sys_input / "capabilities" / "key").read_text())
-        axes = _bits((sys_input / "capabilities" / "abs").read_text())
-    except (OSError, ValueError):
-        return False
-    return bool(keys >> BTN_GAMEPAD & 1 or keys >> BTN_JOYSTICK & 1) and bool(axes >> ABS_X & 1 or axes >> ABS_HAT0X & 1)
+    from ezgd.platform.gamepads import has_gamepad_controls
+    return has_gamepad_controls(sys_input)
 
 
 def _physical(path: str) -> str:
@@ -308,7 +291,7 @@ class Probe:
             ds = doubled[0]
             return {**out, "ok": False, "cause": "doubled",
                     "detail": f"the game opened {ds[0]['name']} twice (as " + " and ".join(
-                        sorted({d['kind'] for d in ds})) + ") — it sees two controllers, every button pressed twice"}
+                        sorted({d['kind'] for d in ds})) + ") — check for double input"}
         if virtual_opened and any(not d["physical"].startswith("virtual:") for d in opened) and physical:
             return {**out, "ok": False, "cause": "doubled-steam",
                     "detail": f"the game opened both {physical[0]['name']} and Steam Input's virtual pad "

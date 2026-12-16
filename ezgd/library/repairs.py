@@ -5,7 +5,8 @@ from __future__ import annotations
 def passed(run: dict) -> bool:
     """Positive startup evidence only. A live process may still have a frozen window."""
     return (run.get("outcome") == "ran" and not run.get("stuck") and not run.get("rejected")
-            and run.get("picture") not in ("black", "frozen")
+            and run.get("picture") not in ("black", "frozen", "error")
+            and run.get("startup") != "unconfirmed" and run.get("comparable", True)
             and ("probe" not in run or (run.get("probe") or {}).get("ok") is True))
 
 
@@ -50,3 +51,15 @@ def restore(journal: dict) -> list[str]:
         except OSError:
             skipped.append(path.name)
     return skipped
+
+
+def startup(picture: str, progress: list[str], frames: bool | None) -> str:
+    if picture in ("black", "error", "frozen"):
+        return "unconfirmed"
+    if picture == "menu":
+        return "menu"
+    if "game loaded" in progress and frames is not False:
+        return "loaded"
+    if picture == "moving" or frames is True or "drawing frames" in progress:
+        return "drawing"
+    return "unconfirmed"

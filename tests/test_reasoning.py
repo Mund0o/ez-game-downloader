@@ -106,7 +106,7 @@ def test_fix_follow_up_counts_the_next_run(tmp_path):
     core._explain_soon = lambda *a: explained.append(a)
     core._expect_followup(1, "installing vcrun2022")
     AppCore._game_exited(core, 1, 0, 600)
-    assert events[-1][1][0] == "The fix worked"
+    assert events[-1][1][0] == "The game ran"
     assert json.loads((tmp_path / "fix_outcomes.json").read_text())[-1]["worked"] is True
     AppCore._game_exited(core, 1, 5, 3)                       # no fix pending: no verdict, but it is explained
     assert len(events) == 1 and explained == [(1, 3, 5)]
@@ -205,7 +205,7 @@ async def test_adaptive_trials_test_what_a_failed_test_revealed():
                 "seconds": 45 if ok else 2, "detail": ""}
     finding = {"key": "x", "title": "Needs its own DLLs", "confidence": 0.8,
                "fix": {"kind": "enable_fix", "value": "game_dlls", "label": "Use the game DLLs"}}
-    lib = SimpleNamespace(trial_evidence={}, run_trial=run_trial,
+    lib = SimpleNamespace(trial_evidence={}, run_trial=run_trial, trial_symptom="",
                           diagnose=lambda *a: {"findings": [finding, {"key": "w", "title": "Runtime", "confidence": 0.9,
                                                                      "fix": {"kind": "winetricks", "value": "vcrun2022",
                                                                              "label": "Install"}}]},
@@ -213,8 +213,9 @@ async def test_adaptive_trials_test_what_a_failed_test_revealed():
                               {"label": f["fix"]["label"] + " game DLLs", "overrides": {"compat": {"fixes": ["game_dlls"]}}}
                               for f in fs if f["fix"]["kind"] == "enable_fix"])
     import threading
-    core = SimpleNamespace(library=lib, emit=lambda *a: None, _trial_cancel=threading.Event(), MAX_ADAPTIVE=4)
-    for name in ("_key", "_learn_from_trial"):
+    core = SimpleNamespace(library=lib, emit=lambda *a: None, _trial_cancel=threading.Event(),
+                           _slow_setups=set(), MAX_ADAPTIVE=4)
+    for name in ("_key", "_learn_from_trial", "_test_setup", "_check_stop"):
         setattr(core, name, getattr(AppCore, name).__get__(core))
     repairs = []
     res = await AppCore._run_candidates(core, 1, [{"label": "Current", "overrides": {}},
@@ -274,7 +275,7 @@ def test_test_copy_runs_but_real_start_fails_blames_the_overlay(tmp_path):
     assert d["fix"] == ("enable_fix", "no_steam_overlay")
     (logs / "game-1.log").write_text(run_block("2026-10-12 10:00:00", "GE", None, "Proton: x", 1, 3))
     d = AppCore._real_start_difference(core, 1, {"prefix": "a fresh prefix (your drive cannot make instant copies)"})
-    assert "damaged" in d["text"] and "fix" not in d
+    assert "cannot establish damage" in d["text"] and "fix" not in d
 
 
 async def test_failed_start_is_explained_in_the_notification():

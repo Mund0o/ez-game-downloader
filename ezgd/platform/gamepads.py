@@ -25,10 +25,13 @@ def _bits(text: str) -> int:
 
 
 def is_gamepad(sys_event_dir: Path) -> bool:
-    """A controller has gamepad/joystick buttons *and* a stick or d-pad axis (virtual keyboards that claim every key
-    have no axes, so they are never opened)."""
+    return has_gamepad_controls(sys_event_dir / "device")
+
+
+def has_gamepad_controls(device_dir: Path) -> bool:
+    """Use the same device criteria for navigation and in-game diagnostics."""
     try:
-        caps = sys_event_dir / "device" / "capabilities"
+        caps = device_dir / "capabilities"
         keys = _bits((caps / "key").read_text())
         axes = _bits((caps / "abs").read_text())
     except (OSError, ValueError):

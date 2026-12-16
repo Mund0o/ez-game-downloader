@@ -155,3 +155,23 @@ def save_report(folder: Path, text: str) -> Path:
                                      delete=False) as f:
         f.write(text)
     return Path(f.name)
+
+
+def game_diagnosis(state: dict) -> list[str]:
+    """Summarise only the most recent game session, separately from live device status."""
+    events = [event for _, event, _ in state["events"]]
+    start = next((i for i in reversed(range(len(events))) if events[i] in ("direct", "steam")), None)
+    notes = [guidance(state)]
+    if start is None:
+        return notes
+    session = events[start:]
+    if "exit" in session:
+        session = session[:session.index("exit")]
+    transitions = [ev for ev in session if ev in ("ready", "timeout", "lost", "present", "lost_layout",
+                                                   "mapped_off", "no_pad", "retry", "accepted", "rejected")]
+    if transitions:
+        notes.append("Last launch — " + " → ".join(EVENTS[ev] for ev in transitions[-6:]))
+    if any(ev in session for ev in ("lost", "lost_layout", "timeout", "no_pad", "mapped_off")):
+        notes.append("Steam Input was interrupted. Try Reconnect and check movement in the game after reconnecting.")
+    notes.append("Opening a controller device only confirms detection. Check the buttons in the game.")
+    return notes

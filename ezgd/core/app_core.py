@@ -1495,6 +1495,7 @@ class AppCore:
         self._trial_cancel = threading.Event()
         self.library.trial_evidence.pop(entry_id, None)
         self.library.perf_baseline.pop(entry_id, None)
+        self._slow_setups = set()
         try:
             yield
         finally:
@@ -1510,7 +1511,22 @@ class AppCore:
     async def _test_setup(self, entry_id, cand, n, cancel, **kw):
         self._check_stop()
         self.library.trial_evidence.get(entry_id, {}).pop(n, None)
+        key = self._key(cand["overrides"])
+        if key in self._slow_setups:
+            kw["seconds"] = self.PATIENT_SECONDS
         result = await asyncio.to_thread(self.library.run_trial, entry_id, cand, n, cancel, **kw)
+        self._check_stop()
+        if (result.get("outcome") == "ran" and result.get("stuck") and not kw.get("seconds")
+                and result.get("picture") not in ("frozen", "error")
+                and (result.get("seconds") or 0) < self.PATIENT_SECONDS
+                and ("graphics started" in (result.get("progress") or [])
+                     or "game window opened" in (result.get("progress") or []))):
+            self._slow_setups.add(key)
+            return await self._test_setup(entry_id, dict(cand, label=cand["label"] + " (longer)"),
+                                          n, cancel, **kw)
+        if (self.library.trial_symptom == "black_screen" and result["outcome"] == "ran"
+                and result.get("picture") not in ("menu", "moving")):
+            result.update(outcome="symptom", detail="Could not confirm a visible menu or moving picture.")
         if result.get("outcome") == "cancelled":
             cancel.set()
         self._check_stop()
@@ -1740,6 +1756,14 @@ class AppCore:
             self._apply_learning(e, d.get("findings") or [])
         except Exception:                          # learning is a hint; never break the diagnosis
             log.exception("applying learned fix outcomes failed")
+        if symptom == "controller":
+            from ezgd.library import controller_log
+            try:
+                state = await asyncio.to_thread(self.library.controller_status, entry_id)
+                d["controller"] = controller_log.game_diagnosis(state)
+            except Exception:
+                log.exception("controller check failed")
+                d["controller"] = ["Controller check unavailable. Open controller diagnostics to retry."]
         ge = await self.ge_proton_status()
         if ge.get("newer_available"):
             d["facts"].append(f"Newer GE-Proton available: {ge['latest']}"
@@ -1952,7 +1976,7 @@ class AppCore:
         from ezgd.library import probes
         outer = self.library.trial_symptom
         if not outer:
-            self.library.trial_symptom = symptom if symptom in probes.PROBED else ""
+            self.library.trial_symptom = symptom if symptom in probes.PROBED or symptom == "black_screen" else ""
         try:
             yield
         finally:
@@ -2528,9 +2552,21 @@ class AppCore:
                 tried.add(dotnet.key)
                 verbs = list(dotnet.fix.winetricks)
                 say(name, f"installing {' '.join(verbs)} (the evidence names it; a few minutes)")
-                code = await asyncio.to_thread(self.library.run_winetricks, entry_id, verbs, True)
-                applied.append(f"{dotnet.title} — " + ("installed" if code in (0, None) else
-                                                       self.library._winetricks_failure(entry_id, " ".join(verbs))))
+                try:
+                    msg = await self.apply_fix(entry_id, "winetricks", " ".join(verbs))
+                except RepairStopped:
+                    raise
+                except Exception as exc:
+                    self._repair_failures.append(f"{dotnet.title} — {exc}")
+                    say(name, f"✗ {dotnet.title} — {exc}")
+                else:
+                    applied.append(f"{dotnet.title} — {msg}")
+                    r, nev = await trial(dotnet.title, kept)
+                    if repairs.passed(r):
+                        return finish("fixed" if kept else "ran")
+                    if nev:
+                        cur, ev = self._trace(nev, exe), nev
+                        continue
             moved = False
             tested = 0
             for sx in suspects:
@@ -2548,7 +2584,9 @@ class AppCore:
                 tested += 1
                 say(name, f"testing: {sx.title} — {sx.why}")
                 r, nev = await trial(sx.title, merged, deep="no_key" in sx.expect)
-                if r["outcome"] == "ran" and r.get("stuck") and not self._trial_cancel.is_set():
+                if (r["outcome"] == "ran" and r.get("stuck") and not self._trial_cancel.is_set()
+                        and self._key(merged) not in self._slow_setups and r.get("picture") not in ("frozen", "error")
+                        and (r.get("seconds") or 0) < self.PATIENT_SECONDS):
                     say(name, f"{sx.title}: still starting after {r.get('seconds')}s — giving it "
                               f"{self.PATIENT_SECONDS}s")
                     r, nev = await trial(sx.title + " (longer)", merged, seconds=self.PATIENT_SECONDS)
@@ -2569,7 +2607,7 @@ class AppCore:
                     continue
                 kept, cur, ev, moved = merged, after, nev, True
                 parts.append((sx.title, ov, sx))
-                if v == "fixed":
+                if v == "fixed" and repairs.passed(r):
                     kept = await self._trim(entry_id, parts, kept, trial, say, name)
                     res["good"] = after
                     fixes = [x.fix.to_dict() for _l, _o, x in parts if x.fix is not None]
@@ -2737,9 +2775,8 @@ class AppCore:
             say("Following the crash", "no idea to try", "done")
             return verdict
         say("Checking", "how far it gets with its current setup (hidden start)")
-        base = await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
+        await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
                                        1, self._trial_cancel)
-        reach = len(base.get("progress") or [])
         ok: list = []
         n = 1
         for sx in suspects:
@@ -2752,8 +2789,7 @@ class AppCore:
             say("Checking", f"{sx.title} — {sx.why} (does it still start?)")
             r = await self._test_setup(entry_id, {"label": sx.title, "overrides": ov}, n,
                                         self._trial_cancel)
-            fine = r["outcome"] == "ran" or (r["outcome"] not in ("crashed", "error")
-                                             and len(r.get("progress") or []) >= reach)
+            fine = repairs.passed(r)
             say("Checking", f"{'✓' if fine else '✗'} {sx.title}: {r['detail']}")
             if fine:
                 ok.append((sx, ov))
@@ -2834,6 +2870,8 @@ class AppCore:
             await self.apply_trial(entry_id, nxt["overrides"], nxt.get("gen_id"))
         except Exception as exc:
             log.warning("could not set the next idea for %s: %s", e.title, exc)
+            self.emit("notify", ("Repair stopped", "The next setup could not be applied. Open Diagnose for details."))
+            return
         p.update(current=nxt, queue=queue, crash_after=rec.get("played") or after, at=time.time(),
                  what=[nxt["title"]], keys=[f"trial:{nxt['key']}"])
         fol[str(entry_id)] = p
@@ -2862,9 +2900,9 @@ class AppCore:
                             "overlay is the difference. It is switched off for this game now.",
                     "fix": ("enable_fix", "no_steam_overlay")}
         if str(base.get("prefix", "")).startswith("a fresh prefix"):
-            return {"title": "The game's prefix is damaged",
-                    "text": "The game runs in a fresh prefix but not in its own, so its prefix is damaged. Diagnose "
-                            "→ “Rebuild the prefix” makes a new one (the old one is kept, saves can be copied back)."}
+            return {"title": "The test used a fresh prefix",
+                    "text": "This test used a fresh prefix. Check the original prefix and Proton version "
+                            "before rebuilding. The test alone cannot establish damage."}
         return {"title": "It runs in the test",
                 "text": "The game ran in the test copy with exactly its current setup, but failed when you started "
                         "it — often something passing (Steam not signed in yet, a first-start setup that has "
@@ -3033,7 +3071,9 @@ class AppCore:
         prev = d.get(str(entry_id), {})
         whats = [w for w in prev.get("what", []) if w != what][-4:] + [what]
         all_keys = [k for k in prev.get("keys", []) if k not in (keys or [])][-8:] + list(keys or [])
-        d[str(entry_id)] = {"what": whats, "keys": all_keys, "at": time.time()}
+        symptom = getattr(self.library, "trial_symptom", "")
+        d[str(entry_id)] = {"what": whats, "keys": all_keys, "at": time.time(),
+                            "needs_player": bool(symptom), "symptom": symptom}
         try:
             _save_json(self._followup_path(), d)
         except OSError:
@@ -3050,14 +3090,20 @@ class AppCore:
             return
         st = getattr(getattr(self, "settings", None), "settings", None)
         if st is not None and st.crash_reports:
-            self._soon(self._after_play(entry_id, code, played))
+            self._soon(self._after_play(entry_id, code, played, follow=trial))
+            if trial:
+                return  # wait for crash dumps and system events before crediting a clean exit
+        AppCore._finish_session(self, entry_id, code, played, d)
+
+    def _finish_session(self, entry_id, code, played, d, crashed=False):
+        from ezgd.library.crashes import NORMAL_EXITS
         p = d.pop(str(entry_id), None)
         if not p or time.time() - p.get("at", 0) > 14 * 86400:
             if played < 60 and code not in (None, 0, -15, 143):
                 self._explain_soon(entry_id, played, code)        # a failed start: say why right away
             return
-        frozen = entry_id in getattr(self, "_freezes", {})
-        if not frozen and (code in (None, -15, 143) or (code == 0 and played < 120)):
+        frozen = crashed or entry_id in getattr(self, "_freezes", {})
+        if not frozen and code in NORMAL_EXITS and (code != 0 or played < 120 or p.get("needs_player")):
             return  # wait for a session that tells us more
         try:
             _save_json(self._followup_path(), d)
@@ -3094,7 +3140,8 @@ class AppCore:
     FREEZE_IDLE_SECONDS = 60             # no processor time at all for this long: probably frozen
     LATE_CRASH_SECONDS = 60              # a crash after this long is one a test start cannot show
 
-    async def _after_play(self, entry_id: int, code: int | None, played: int, probation: dict | None = None) -> None:
+    async def _after_play(self, entry_id: int, code: int | None, played: int,
+                          probation: dict | None = None, follow: dict | None = None) -> None:
         from ezgd.library import crashes
         from ezgd.platform import machine
         await asyncio.sleep(1.0)                                   # (the exit line is written first)
@@ -3133,8 +3180,16 @@ class AppCore:
                                           freeze=freeze["snap"] if freeze else None, machine=prof)
         except Exception:
             log.exception("keeping the crash record failed")
-            rec = None
+            return
+        if follow:
+            pending = self._followups()
+            if pending.get(str(entry_id)) == follow:
+                self._finish_session(entry_id, code, played, pending, crashed=rec is not None)
         if probation is not None and self._followups().get(str(entry_id)) == probation:
+            if rec is None and code in crashes.NORMAL_EXITS and code != 0:
+                return
+            if rec is None and code != 0:
+                rec = {"kind": "error", "code": code, "played": played}
             await self._judge_trial_fix(entry_id, e, rec, played, probation)
             return
         if rec is not None and (played >= self.LATE_CRASH_SECONDS or kind == "freeze"):
