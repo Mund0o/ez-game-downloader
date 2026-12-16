@@ -2344,7 +2344,27 @@ class LibraryManager:
                 ov = {k: v for k, v in spec.items() if k in ("proton_version", "launch_args", "compat", "executable")}
                 if ov:
                     cands.insert(1, {"label": fx["label"], "overrides": ov})
-        for p in (self.protons() if protons else []):     # (not when the evidence says the cause is elsewhere)
+        alternatives = self.protons() if protons else []
+        if len(alternatives) > 1 and e.executable:
+            from ezgd.library import diagnose, history, repair_state
+            from ezgd.platform.pe import read_pe
+            exe = Path(e.executable)
+            info = read_pe(exe) if exe.is_file() and exe.suffix.lower() == ".exe" else None
+            drivers = repair_state.system_changes(e)["drivers"]
+            runs = history.runs(self.paths.logs / f"game-{entry_id}.log")
+            scores = {}
+            for run in runs:
+                setup = run.setup or {}
+                if run.diagnostic or setup.get("drivers") != drivers or setup.get("executable") != e.executable:
+                    continue
+                key = setup.get("proton")
+                if run.worked or run.failed:
+                    scores[key] = 1 if run.worked and run.exit_code == 0 else -1
+            def score(p):
+                dlls = diagnose.proton_dlls(getattr(p, "path", None), info.bits) if info else set()
+                return scores.get(p.name, 0), len(dlls.intersection(info.imports)) if info else 0
+            alternatives = sorted(alternatives, key=score, reverse=True)
+        for p in alternatives:     # (not when the evidence says the cause is elsewhere)
             if p.name != current and not any(c["overrides"].get("proton_version") == p.name for c in cands):
                 cands.append({"label": f"Use {p.name}", "overrides": {"proton_version": p.name}})
         graphics = any(k in (f.get("key") or "") for f in findings for k in ("graphics", "vulkan", "dx12", "dump-"))
@@ -2925,6 +2945,41 @@ class LibraryManager:
         slot = cur.with_name(pg.slot_name(cur.name, pg.family(want) or "unknown"))
         return slot if slot.exists() and pg.compatible(pg.effective_version(slot)[0], want) else None
 
+    def repair_prefix(self, entry_id: int) -> str:
+        """Stage a healthy private prefix first. Never remove or edit the old one."""
+        import tempfile
+        current = self.prefix_dir(entry_id)
+        if (self.is_running(entry_id) or current.is_symlink() or not current.is_dir()
+                or current.resolve().parent != self.paths.prefixes.resolve()):
+            raise LibraryError("A stopped game with its own local prefix is required.")
+        root = current / "pfx" if (current / "pfx").is_dir() else current
+        if all((root / key).is_file() and (root / key).stat().st_size for key in ("system.reg", "user.reg")):
+            return "The prefix already fits this game."
+        with tempfile.TemporaryDirectory(dir=current.parent, prefix=".repair-") as folder:
+            fresh = Path(folder) / "prefix"
+            if not self.init_prefix(entry_id, fresh):
+                raise LibraryError("Could not initialize a replacement. Original prefix unchanged.")
+            _stop_prefix_processes(fresh)
+            new = fresh / "pfx" if (fresh / "pfx").is_dir() else fresh
+            if not all((new / key).is_file() and (new / key).stat().st_size for key in ("system.reg", "user.reg")):
+                raise LibraryError("Replacement registry incomplete. Original prefix unchanged.")
+            for src, name, size, _ in saves.collect(current):
+                dest = saves.users_dir(fresh) / name
+                if (not src.is_file() or not src.resolve().is_relative_to(current.resolve())
+                        or not dest.resolve().is_relative_to(fresh.resolve()) or dest.is_symlink()):
+                    raise LibraryError("Save path is outside the private prefix.")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+                if dest.stat().st_size != size:
+                    raise LibraryError("Save migration failed. Original prefix unchanged.")
+            old = Path(self.rebuild_prefix(entry_id))
+            try:
+                fresh.rename(current)
+            except OSError:
+                old.rename(current)
+                raise
+        return f"Rebuilt the damaged prefix with saves and settings. Previous prefix kept as {old.name}."
+
     def rebuild_prefix(self, entry_id: int) -> str:
         """Move the prefix aside (kept as ``game-N.old-<time>``) so Proton creates a fresh one on the next Play."""
         if self.is_running(entry_id):
@@ -3132,6 +3187,8 @@ class LibraryManager:
                 raise LibraryError(f"{value} is not installed.")
             self.update(entry_id, proton_version=value)
             return f"The game now uses {value}."
+        if kind == "repair_prefix":
+            return self.repair_prefix(entry_id)
         if kind == "reset_prefix":
             old = self.rebuild_prefix(entry_id)
             return ("The old prefix was kept as " + Path(old).name + "; a fresh one is created on the next Play. "

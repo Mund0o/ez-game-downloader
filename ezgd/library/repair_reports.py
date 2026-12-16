@@ -19,7 +19,7 @@ TYPES = {"compat": "compatibility settings", "launch_args": "launch options", "e
          "registry": "registry"}
 RESULTS = {"ran", "crashed", "exited", "cancelled", "error", "symptom"}
 VISUALS = {"menu", "loading", "moving", "frozen", "black", "unknown", "error"}
-KINDS = {"repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive", "set_executable",
+KINDS = {"repair_prefix", "repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive", "set_executable",
          "winetricks", "enable_fix", "launch_args", "restore_setup", "set_overrides", "separate_prefix",
          "reset_prefix", "add_args", "proton", "measure"}
 

@@ -1968,7 +1968,7 @@ class AppCore:
         return rel.tag
 
     # fixes "Fix my game" applies on its own: strong evidence, reversible or additive, no admin rights, no download
-    AUTO_FIX_KINDS = ("repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive",
+    AUTO_FIX_KINDS = ("repair_prefix", "repair_files", "write_file", "edit", "copy_files", "copy_folder", "apply_archive",
                       "set_executable", "winetricks", "enable_fix", "launch_args", "restore_setup", "set_overrides",
                       "separate_prefix")
     AUTO_FIX_CONFIDENCE = 0.7
@@ -2165,6 +2165,7 @@ class AppCore:
                 self._repair_steps = []
                 self._repair_before = {}
                 self._repair_applied = []
+                self._tried_actions = set()
                 self._repair_failures = []
                 if self.library.is_running(entry_id):
                     raise SourceError("Stop the game first.")
@@ -2297,6 +2298,16 @@ class AppCore:
         d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
         step("Checking the game", "done", d["summary"] + (f" — {self._watch_note()}" if self._watch_note() else ""))
         self._check_stop()
+        # Repair a missing launch target before trying to collect launch evidence.
+        for _ in range(2):
+            if e.executable and Path(e.executable).is_file():
+                break
+            await self._auto_repair(entry_id, d["findings"], self._repair_applied, step, "Repairing")
+            e = self.library.get(entry_id)
+            d = await self.diagnose_game(entry_id, symptom)
+        if not e.executable or not Path(e.executable).is_file():
+            return dict(status="not_fixed", kept=None, applied=self._repair_applied, before=before,
+                        reason="Could not identify a unique game executable. Choose one in Launch files.")
         late = self._late_crash(entry_id, symptom)
         if late is not None and test:
             # it crashed (or froze) while played, minutes in: a 45-second test cannot show that crash — start from
@@ -2323,7 +2334,15 @@ class AppCore:
                     return {"applied": [], "before": before, "findings": d["findings"][:5], **stop}
         applied = self._repair_applied
         step("Repairing", "running")
-        await self._auto_repair(entry_id, d["findings"], applied, step, "Repairing")
+        for _ in range(3):
+            count = len(applied)
+            await self._auto_repair(entry_id, d["findings"], applied, step, "Repairing")
+            if len(applied) == count:
+                break
+            # Evidence from an earlier test copy no longer describes the repaired files.
+            seen_ev = None
+            d = await self.diagnose_game(entry_id, symptom)
+            self._check_stop()
         step("Repairing", "done", f"{len(applied)} repair(s)" if applied else "nothing to repair automatically")
         verdict: dict = {"applied": applied, "before": before, "findings": d["findings"][:5]}
         unfixable = next((f for f in d["findings"] if not f["fixable"] and f["confidence"] >= 0.7), None)
@@ -3223,11 +3242,16 @@ class AppCore:
                            threshold: float | None = None) -> None:
         """Apply the clear-cut fixes among ``findings`` (strong evidence, a repair the app can do itself)."""
         threshold = self.AUTO_FIX_CONFIDENCE if threshold is None else threshold
-        for f in findings:
+        for f in sorted(findings, key=lambda row: row.get("key") != "prefix-incomplete"):
             fx = f.get("fix")
             if not fx or fx["kind"] not in self.AUTO_FIX_KINDS or min(
                     f["confidence"], f.get("evidence_score", 1)) < threshold:
                 continue
+            if getattr(self, "_attempt", None):
+                action = (fx["kind"], fx["value"])
+                if action in self._tried_actions:
+                    continue
+                self._tried_actions.add(action)
             try:
                 step(name, "running", f"{f['title']} — {f.get('explanation') or 'Matched the diagnostic checks.'}")
                 if fx["kind"] == "winetricks":
@@ -3239,6 +3263,8 @@ class AppCore:
                 applied.append(f"{f['title']} — {msg}")
                 step(name, "running", f"✓ {f['title']}")
                 self._check_stop()
+                if fx["kind"] in ("repair_prefix", "repair_files", "set_executable"):
+                    break  # refresh the other findings after a structural change
             except Exception as exc:                 # one failed repair must not stop the rest
                 if isinstance(exc, RepairStopped):
                     raise
@@ -3300,7 +3326,7 @@ class AppCore:
                "Config backups remain beside the originals.")
         return msg + (" Preserved newer changes to " + ", ".join(skipped) if skipped else "")
 
-    FIX_LABELS = {"repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
+    FIX_LABELS = {"repair_prefix": "recovering the game's prefix", "repair_files": "repairing the game's files", "apply_archive": "applying the fix archive",
                   "winetricks": "installing a component", "enable_fix": "switching on a fix",
                   "set_executable": "choosing another executable", "add_args": "adding launch options",
                   "launch_args": "fixing the launch options", "proton": "switching Proton",
@@ -3309,7 +3335,7 @@ class AppCore:
     async def apply_fix(self, entry_id: int, kind: str, value: str) -> str:
         """Apply a fix from the debugging assistant; the next run of the game then tells whether it helped."""
         self._check_stop()
-        if kind in ("winetricks", "separate_prefix", "reset_prefix", "copy_files", "copy_folder"):
+        if kind in ("winetricks", "separate_prefix", "reset_prefix", "repair_prefix", "copy_files", "copy_folder"):
             if self.library.is_running(entry_id):
                 raise SourceError("Close the game before applying this repair.")
             # these change the prefix (where the saves are): zip the saves first

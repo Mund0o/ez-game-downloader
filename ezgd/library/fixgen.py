@@ -82,6 +82,18 @@ class GeneratedFix:
             opts = with_env(opts, self.env)
         if self.args:
             from ezgd.library.advisor import with_game_args
+            if self.gen_id.startswith("renderer:"):
+                # Replace an existing renderer switch rather than leaving two in conflict.
+                engine = self.gen_id.split(":")[1]
+                switches = [arg for arg, _ in _RENDERERS.get(engine, [])]
+                if engine == "Unreal Engine":
+                    switches += ["-d3d11", "-d3d12"]
+                start, token, arguments = opts.partition(COMMAND_TOKEN)
+                if not token:
+                    start, arguments = "", start
+                for arg in switches:
+                    arguments = re.sub(r"(?<!\S)" + re.escape(arg) + r"(?!\S)", "", arguments, flags=re.I)
+                opts = start + token + (" " + arguments.strip() if arguments.strip() else "")
             opts = with_game_args(opts, self.args)
         if opts != (entry.launch_args or ""):
             o["launch_args"] = opts
@@ -210,17 +222,21 @@ _RENDERERS = {
               ("-force-d3d11-no-singlethreaded", "Unity's DirectX 11 renderer without its render thread")],
     "Unreal Engine": [("-dx11", "Unreal's DirectX 11 renderer"), ("-vulkan", "Unreal's Vulkan renderer"),
                       ("-dx12", "Unreal's DirectX 12 renderer")],
+    "RPG Maker / NW.js": [("--disable-gpu", "NW.js software rendering")],
     "Godot": [("--rendering-driver vulkan", "Godot's Vulkan renderer"),
               ("--rendering-driver opengl3", "Godot's OpenGL renderer")],
 }
 
 
 def _renderers(ctx, symptom: str, findings: list[dict]) -> list[GeneratedFix]:
-    if ctx.engine not in _RENDERERS:
-        return []
     graphics = symptom in ("black_screen", "no_start", "crash_later") or any(
         k in f["key"] for f in findings for k in ("graphics", "vulkan", "dx12", "crash", "dump"))
     if not graphics:
+        return []
+    if ctx.engine == "Ren'Py":
+        return [GeneratedFix("renderer:renpy:window", "Test Ren'Py in a window",
+                             "Check for a failing fullscreen transition.", env={"RENPY_DISABLE_FULLSCREEN": "1"})]
+    if ctx.engine not in _RENDERERS:
         return []
     # what is already in effect: launch options and the Fixes screen's renderer switches
     have = (ctx.entry.launch_args or "") + " " + " ".join(
@@ -703,6 +719,12 @@ def generate(ctx, findings: list[dict], symptom: str = "", learned: list[dict] |
     fixes += _injected(ctx, findings)
     fixes += _nvapi(ctx, findings)
     fixes += _renderers(ctx, symptom, findings)
+    if "wined3d" in ctx.entry.compat_config.options and getattr(ctx, "vulkan64", False) and (
+            deep or symptom in ("black_screen", "slow", "no_start")):
+        opts = sorted(set(ctx.entry.compat_config.options) - {"wined3d"})
+        fixes.append(GeneratedFix("graphics:restore-dxvk", "Test the default Vulkan translation layers",
+                                  "WineD3D is forced on this game. Check whether DXVK works better.",
+                                  compat_set={"options": opts}))
     fixes += _windowed(ctx, symptom)
     if any(f["key"] == "display-mode" for f in findings):      # it could not switch the screen mode: windowed
         fixes += _windowed(ctx, "black_screen")

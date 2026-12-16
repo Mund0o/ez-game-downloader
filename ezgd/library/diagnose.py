@@ -207,9 +207,9 @@ _RUNTIME_DLLS: list[tuple[str, str, str]] = [
     (r"(vcruntime140(_1|_threads)?|msvcp140(_\d|_atomic_wait|_codecvt_ids)?|vcomp140|concrt140|vccorlib140|"
      r"mfc140u?|mfcm140u?|vcamp140)\.dll", "vcrun2022",
      "Microsoft Visual C++ 2015–2022 runtime"),
-    (r"(msvcr120|msvcp120)\.dll", "vcrun2013", "Microsoft Visual C++ 2013 runtime"),
-    (r"(msvcr110|msvcp110)\.dll", "vcrun2012", "Microsoft Visual C++ 2012 runtime"),
-    (r"(msvcr100|msvcp100)\.dll", "vcrun2010", "Microsoft Visual C++ 2010 runtime"),
+    (r"(msvcr120|msvcp120|vcomp120|mfc120u?)\.dll", "vcrun2013", "Microsoft Visual C++ 2013 runtime"),
+    (r"(msvcr110|msvcp110|vcomp110|mfc110u?)\.dll", "vcrun2012", "Microsoft Visual C++ 2012 runtime"),
+    (r"(msvcr100|msvcp100|vcomp100|mfc100u?)\.dll", "vcrun2010", "Microsoft Visual C++ 2010 runtime"),
     (r"(msvcr90|msvcp90)\.dll", "vcrun2008", "Microsoft Visual C++ 2008 runtime"),
     (r"d3dx9_\d+\.dll", "d3dx9", "DirectX 9 extensions (d3dx9)"),
     (r"d3dx10(_\d+)?\.dll", "d3dx10", "DirectX 10 extensions (d3dx10)"),
@@ -631,7 +631,7 @@ def r_prefix(c: Context) -> list[Finding]:
         if missing:
             return [Finding("prefix-incomplete", "The Proton prefix has missing or empty registry files",
                             "Close the game and back up saves. Rebuilding keeps the previous prefix.",
-                            0.82, missing, Fix("reset_prefix", "", "Rebuild and keep the old prefix"))]
+                            0.82, missing, Fix("repair_prefix", "", "Rebuild with saves and keep the old prefix"))]
     ev = _lines(c.wine, r"Prefix has an invalid version|Upgrading prefix from .* to |Downgrading prefix")
     if not any("invalid version" in e.lower() or "downgrad" in e.lower() for e in ev):
         return []
@@ -642,7 +642,28 @@ def r_prefix(c: Context) -> list[Finding]:
                     Fix("reset_prefix", "", "Rebuild the prefix (the old one is kept)"))]
 
 
+def _replacement(entry):
+    """Only auto-select an unambiguous game binary inside this installation."""
+    if not entry.install_path:
+        return None
+    from ezgd.platform.pe import read_pe
+    root = Path(entry.install_path)
+    choices = [item for item in rank(find_executables(root), root, entry.title)
+               if item.kind == "game" and item.path.suffix.lower() == ".exe"
+               and not item.path.is_symlink() and item.path.resolve().is_relative_to(root.resolve())
+               and not re.search(r"launcher|config|settings|setup|editor|server", item.path.stem, re.I)]
+    if not choices or (len(choices) > 1 and choices[0].score - choices[1].score < 20):
+        return None
+    best = choices[0].path
+    return best if read_pe(best) else None
+
+
 def r_quick_exit(c: Context) -> list[Finding]:
+    if re.search(r"^(?:config(?:urator)?|settings|setup|unins[0-9]*|unitycrashhandler\d*)$", c.exe.stem, re.I):
+        best = _replacement(c.entry)
+        if best:
+            return [Finding("wrong-exe", "A support tool is selected", f"{best.name} is the game executable.",
+                            0.91, [c.exe.name], Fix("set_executable", str(best), f"Use {best.name}"))]
     if c.run.seconds is None or c.run.seconds > 8 or c.run.exit_code not in (0, None):
         return []
     root = Path(c.entry.install_path or c.exe.parent)
@@ -760,38 +781,48 @@ def r_imports(c: Context) -> list[Finding]:
     builtins = proton_dlls(c.proton_dir, main.bits)
     if not builtins:
         return []
-    sysdir = c.prefix_dir / "pfx" / "drive_c" / "windows" / ("system32" if main.bits == 64 else "syswow64")
-    native = {p.name.lower() for p in sysdir.glob("*.dll")} if sysdir.is_dir() else set()
-    local = {p.name.lower(): p for p in root.glob("*.dll")}
+    # Resolve each executable against its own folder. A launcher's DLLs can differ
+    # from the actual game's, even when both libraries have the same name.
+    folders = {}
+    def libraries(folder):
+        if folder not in folders:
+            folders[folder] = {p.name.lower(): p for p in folder.iterdir()
+                               if p.suffix.lower() == ".dll" and p.is_file() and not p.is_symlink()} if folder.is_dir() else {}
+        return folders[folder]
+
+    windows = c.prefix_dir / ("pfx" if (c.prefix_dir / "pfx").is_dir() else "") / "drive_c/windows"
+    native = libraries(windows / ("system32" if main.bits == 64 else "syswow64"))
     missing: dict[str, str] = {}
     mismatch: list[str] = []
-    todo, done = [(c.exe, main)], set()
-    for ship in _ue_shipping(c.exe):                   # the real game behind Unreal's launcher
-        info = read_pe(ship)
-        if info is not None and info.bits == main.bits:
-            todo.append((ship, info))
-            local.update({p.name.lower(): p for p in ship.parent.glob("*.dll")})
-    while todo and len(done) < 60:
-        path, info = todo.pop()
-        done.add(path.name.lower())
-        for dll in info.imports:                 # delay-loaded DLLs are optional: not counted as missing
-            if dll.startswith(("api-ms-win-", "ext-ms-")) or dll in builtins or dll in native:
+    todo, queued = [c.exe, *_ue_shipping(c.exe)], set()
+    queued.update(todo)
+    chains = {p: [p.name] for p in todo}
+    for path in todo:
+        info = main if path == c.exe else read_pe(path)
+        if not info:
+            continue
+        if info.bits != main.bits:
+            if path.suffix.lower() == ".dll":
+                mismatch.append(f"{path.name} is {info.bits}-bit but {c.exe.name} is {main.bits}-bit")
+            continue
+        for dll in info.imports:  # delay imports can be optional
+            if dll.startswith(("api-ms-win-", "ext-ms-")):
                 continue
-            if dll in local:
-                if dll not in done:
-                    sub = read_pe(local[dll])
-                    if sub is not None:
-                        if sub.bits != main.bits:
-                            mismatch.append(f"{local[dll].name} is {sub.bits}-bit but {c.exe.name} is {main.bits}-bit")
-                        else:
-                            todo.append((local[dll], sub))
-                continue
-            missing.setdefault(dll, path.name)
+            local = libraries(path.parent).get(dll) or libraries(root).get(dll)
+            if local:
+                if local not in queued and len(queued) < 96:
+                    queued.add(local)
+                    chains[local] = chains[path] + [local.name]
+                    todo.append(local)
+            elif dll not in builtins and dll not in native:
+                missing.setdefault(dll, path)
     out: list[Finding] = []
-    for dll, needer in missing.items():
+    for dll, source in missing.items():
+        needer = source.name
+        proof = [f"{needer} imports {dll}", " → ".join(chains[source] + [dll])]
         if f"missing-dll:{dll}" in c.wine.lower():
             continue
-        lacks = _proton_lacks(c, dll, needer, main.bits, [f"{needer} imports {dll}"], predicted=True)
+        lacks = _proton_lacks(c, dll, needer, main.bits, proof, predicted=True)
         if lacks is not None:
             out.append(lacks)
             continue
@@ -801,14 +832,14 @@ def r_imports(c: Context) -> list[Finding]:
             out.append(Finding(f"predicted-dll:{dll}", f"{what} will be missing",
                                f"{needer} needs {dll} (from its import table). Neither your Proton nor the game "
                                f"folder provides it, so the game cannot start until the {what} is installed into "
-                               "its prefix.", 0.85, [f"{needer} imports {dll}"],
+                               "its prefix.", 0.85, proof,
                                Fix("winetricks", verb, f"Install {what}")))
         else:
             out.append(Finding(f"predicted-file:{dll}", f"{dll} is missing",
                                f"{needer} needs {dll} (from its import table), but it is not in the game folder and "
                                "Proton does not provide it. The game cannot start without it — the download or "
                                "extraction is probably incomplete, or a fix archive was not extracted.",
-                               0.75, [f"{needer} imports {dll}"]))
+                               0.75, proof))
     for m in mismatch[:3]:
         out.append(Finding("bitness", "A 32/64-bit mix-up in the game folder",
                            f"{m}. Windows refuses to load it (error “bad image” / 0xC000007B). This usually comes "
@@ -2139,11 +2170,20 @@ def diagnose(entry: LibraryEntry, prefix_dir: Path, log_path: Path, *, protons: 
     """``evidence``: the assistant's own diagnostic test run ({"text", "exit_code", "seconds", "label"}), analysed
     instead of the last run in the game's log."""
     exe = Path(entry.executable) if entry.executable else None
-    if exe is None or not exe.exists():
-        return Diagnosis("No executable is selected (or it was deleted), so the game cannot start.",
-                         [Finding("no-exe", "Choose the game's executable",
-                                  "Open the game in the Library and pick a launch file under “Launch files”.", 0.95)],
-                         [], {}, False)
+    if exe is None or not exe.is_file():
+        missing = [Finding("no-exe", "Choose the game's executable",
+                           "Pick a launch file under Launch files in the Library.", 0.95)]
+        if integrity and integrity.get("repairable"):
+            missing.insert(0, Finding("integrity", "Restore missing installation files",
+                                      "Recheck the launch file after extraction.", 0.96, [],
+                                      Fix("repair_files", "", "Restore files from archive")))
+        else:
+            best = _replacement(entry)
+            if best:
+                missing[0] = Finding("no-exe", "Recover the missing launch target",
+                                     f"Found {best.name} inside the installed game.", 0.95, [],
+                                     Fix("set_executable", str(best), f"Use {best.name}"))
+        return Diagnosis("The game's launch file is missing.", missing, [], {}, False, symptom=symptom)
     run = last_run(log_path)
     if evidence:
         stamp = evidence.get("started") or time.time()

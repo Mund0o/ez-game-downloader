@@ -8,6 +8,9 @@ checksum from the site, and re-extracted from the same archive — only those fi
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import tempfile
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,6 +89,8 @@ def check(records: list[dict], password: str | None = None, rar_tool: str | None
             p = ar.safe_member_path(Path(dest), rel)
         except ar.ArchiveError:
             continue
+        if p.is_symlink() or p.suffix.lower() in {".sav", ".save"}:
+            continue
         if not p.exists():
             if Path(str(p) + ".old").exists() or any(p.parent.glob(p.name + ".*.old")):
                 continue                     # renamed on purpose by the release's own launch script
@@ -112,10 +117,36 @@ def repair(rep: IntegrityReport, password: str | None = None, rar_tool: str | No
     repaired, failed = 0, []
     for (archive, dest), names in by_src.items():
         try:
-            res = ar.extract(Path(archive), Path(dest), password=password, rar_tool=rar_tool, only=names,
-                             progress=progress, overwrite=True)
-            repaired += res.files
-        except ar.ArchiveError as exc:
+            root = Path(dest)
+            root.mkdir(parents=True, exist_ok=True)
+            expected = {i.rel: i for i in rep.issues if (i.archive, i.dest) == (archive, dest)}
+            with tempfile.TemporaryDirectory(dir=root, prefix=".ezgd-restore-") as scratch:
+                stage = Path(scratch)
+                ar.extract(Path(archive), stage, password=password, rar_tool=rar_tool, only=names,
+                           progress=progress, overwrite=True)
+                ready = []
+                for rel in sorted(names):
+                    item = expected[rel]
+                    src = ar.safe_member_path(stage, rel)
+                    dst = ar.safe_member_path(root, rel)
+                    if (src.is_symlink() or not src.is_file() or dst.is_symlink()
+                            or (item.expected is not None and src.stat().st_size != item.expected)):
+                        raise ar.ArchiveError(f"Could not verify the extracted copy of {rel}")
+                    if (dst.stat().st_size if dst.exists() else None) != item.actual:
+                        raise ar.ArchiveError(f"{rel} changed during repair. Recheck before restoring.")
+                    ready.append((src, dst))
+                backup = None
+                for src, dst in ready:
+                    if dst.exists():
+                        if backup is None:
+                            backup = Path(tempfile.mkdtemp(dir=root, prefix=".ezgd-backup-"))
+                        original = backup / dst.relative_to(root)
+                        original.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(dst, original)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(src, dst)
+                    repaired += 1
+        except (ar.ArchiveError, OSError) as exc:
             failed.append(f"{Path(archive).name}: {exc}")
     log.info("integrity repair: %d file(s) restored, %d failed archive(s), %d without archive",
              repaired, len(failed), len(skipped))

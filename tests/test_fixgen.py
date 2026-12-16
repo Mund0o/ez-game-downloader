@@ -51,7 +51,7 @@ def test_injected_dll_and_renderers(tmp_path):
     assert "the crash happened inside it" in gen["disable:dxgi.dll"].why
     assert gen["disable:dxgi.dll"].overrides(e)["compat"]["dll_overrides"] == "dxgi=b"
     assert "renderer:Unity:-force-vulkan" in gen and "renderer:Unity:-force-d3d11" not in gen   # already used
-    assert gen["renderer:Unity:-force-vulkan"].overrides(e)["launch_args"] == "-force-d3d11 -force-vulkan"
+    assert gen["renderer:Unity:-force-vulkan"].overrides(e)["launch_args"] == "-force-vulkan"  # mutually exclusive renderers
 
 
 def test_unity_graphics_jobs_edit_is_reversible(tmp_path):
