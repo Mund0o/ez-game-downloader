@@ -16,7 +16,7 @@ from ezgd.installation import archives
 from ezgd.library import game_files, minidump, repairs, script_repair
 
 MAX_FILES = 250_000
-REFERENCE_LIMIT = 512 * 1024 * 1024
+REFERENCE_BATCH = 512 * 1024 * 1024
 
 
 def check_cancel(cancel):
@@ -138,13 +138,14 @@ def references(entry, records, password, tool, cancel, scratch, stage=None, stag
                     continue
                 rel = archives._norm(member.name)
                 file = archives.safe_member_path(dest, rel)
-                if file.is_relative_to(root) and file.suffix.lower() in {
-                    ".exe", ".dll", ".pak", ".assets", ".bundle", ".png", ".ogg", ".ini", ".cfg", ".json"
-                }:
+                if file.suffix.lower() in {".sav", ".save", ".rpgsave", ".rvdata2", ".ess", ".slot"}:
+                    continue
+                if file.is_relative_to(root) and not any(
+                        part.lower() in {"saves", "saved", "userdata", "workshop", "mods", "plugins"}
+                        for part in file.relative_to(root).parts):
                     items[file] = (path, rel, member.size)
         except archives.ArchiveError:
             notes.append("Could not read archive index")
-    remaining = REFERENCE_LIMIT
     changes = {}
     verified = set()
     origins = {}
@@ -156,20 +157,30 @@ def references(entry, records, password, tool, cancel, scratch, stage=None, stag
     grouped = {}
     for file in ordered:
         grouped.setdefault(items[file][0], []).append(file)
-    for path, files in grouped.items():
-        group = {}
-        for file in files:
-            _, rel, size = items[file]
-            if (file.is_symlink() or (file.exists() and not file.is_file())
-                    or not file.resolve().is_relative_to(root)):
-                continue
-            actual = file.stat().st_size if file.is_file() else 0
-            if not size or size < 0 or max(size, actual) > remaining:
-                notes.append("Skipped oversized or unknown-size files")
-                continue
-            remaining -= max(size, actual)
-            group[rel] = (file, size)
-        if not group:
+    def batches():
+        for path, files in grouped.items():
+            group = {}
+            total = 0
+            for file in files:
+                check_cancel(cancel)
+                _, rel, size = items[file]
+                if (file.is_symlink() or (file.exists() and not file.is_file())
+                        or not file.resolve().is_relative_to(root)):
+                    continue
+                if not size or size < 0:
+                    notes.append("Skipped empty or unknown-size archive members")
+                    continue
+                if group and (total + size > REFERENCE_BATCH or len(group) >= 4096):
+                    yield path, group, total
+                    group, total = {}, 0
+                group[rel] = (file, size)
+                total += size
+            if group:
+                yield path, group, total
+
+    for path, group, total in batches():
+        if total + 256 * 1024 * 1024 > shutil.disk_usage(scratch).free:
+            notes.append("Insufficient space to verify some archive members")
             continue
         with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             try:
@@ -195,11 +206,15 @@ def references(entry, records, password, tool, cancel, scratch, stage=None, stag
                                             for part in Path(name).parts)
                                 and not file.with_name(file.name + ".old").exists()):
                             cached = stage / str(len(payloads))
-                            shutil.copyfile(source, cached)
+                            if source.stat().st_dev == stage.stat().st_dev:
+                                source.rename(cached)
+                            else:
+                                _clone(source, cached, cancel)
                             payloads[name] = cached, archived
                         changes[name] = (original, source.read_bytes() if size <= 1024 * 1024 and
                                          file.suffix.lower() in {".ini", ".cfg", ".json"} else None)
-            except archives.ArchiveError:
+            except (archives.ArchiveError, OSError):
+                check_cancel(cancel)
                 notes.append("Could not verify archive contents")
     for name, (sha, payload) in changes.items():
         if payload and origins[name] not in verified:
@@ -214,13 +229,15 @@ def menu(run):
     return repairs.passed(run) and run.get("picture") == "menu"
 
 
-async def minimize(parts, passes):
+async def minimize(parts, passes, *, exhausted=None):
     """Try dropping groups, then individual changes. Keep interacting causes together."""
     kept = list(parts)
     width = max(1, len(kept) // 2)
     while width:
         start = 0
         while start < len(kept) and len(kept) > 1:
+            if exhausted and exhausted():
+                return kept
             smaller = kept[:start] + kept[start + width:]
             if smaller and await passes(smaller):
                 kept = smaller
@@ -284,3 +301,130 @@ def timeline(evidence, dumps=()):
 def dumps(entry, prefix, since):
     return [minidump.read_minidump(p) for p in minidump.find_dumps(
         Path(entry.executable).parent, prefix, since)[:4] if not p.is_symlink() and p.stat().st_mtime >= since]
+
+
+def failures(evidence):
+    """Stable error lines, ignoring prefixes, clocks, process IDs and temporary clone paths."""
+    keys = set()
+    for name in ("text", "extra", "graphics"):
+        for line in (evidence.get(name) or "")[-96000:].splitlines():
+            if not re.search(r"(?i)error|fail|cannot|exception|crash|missing|unimplemented|not found|"
+                             r"device_(?:lost|hung|removed)|fatal|:err:|invalid|denied|traceback|corrupt", line):
+                continue
+            line = _CLOCK.sub("", line.lower())
+            line = re.sub(r"\b(?:pid|tid)[ :=#]+\d+|\b0x[a-f0-9]{6,16}\b|"
+                          r"\b[0-9a-f]{8,16}\b|trial-[\w-]+/game/|^(?:\s*[a-f0-9]{4}:)+", "", line)
+            keys.add(" ".join(line.split())[:256])
+    return frozenset(keys)
+
+
+def advanced_past(old, new):
+    prior, current = failures(old), failures(new)
+    return bool(prior - current and current - prior)
+
+
+def filesystem(entry, cancel, mount_table=Path("/proc/self/mountinfo")):
+    """Read mount flags and identify ambiguous paths without writing to the game directory."""
+    root = root_of(entry)
+    notes = []
+    try:
+        mounts = []
+        for line in mount_table.read_text().splitlines():
+            left, right = line.split(" - ", 1)
+            fields = left.split()
+            path = Path(fields[4].replace(r"\040", " "))
+            if root.resolve().is_relative_to(path):
+                mounts.append((len(path.parts), right.split()[0], fields[5].split(",")))
+        if mounts:
+            _, kind, flags = max(mounts)
+            if "ro" in flags:
+                notes.append("Read-only game drive. Move the installation before applying file repairs.")
+            if "noexec" in flags:
+                notes.append("Execution disabled on this drive. Native launchers may fail here.")
+            if kind in {"exfat", "vfat", "ntfs", "ntfs3", "fuseblk"}:
+                notes.append(f"Check case sensitivity and link support on the {kind} drive. Keep Proton data on Linux storage.")
+    except (ValueError, IndexError, OSError):
+        pass
+    count = 0
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        check_cancel(cancel)
+        count += len(dirs) + len(files)
+        if count > MAX_FILES or len(notes) >= 10:
+            break
+        seen = {}
+        for name in dirs + files:
+            if name.casefold() in seen:
+                notes.append(f"Ambiguous letter case · {seen[name.casefold()]} and {name}")
+            seen[name.casefold()] = name
+            if len(notes) >= 10:
+                break
+        if not os.access(parent, os.R_OK | os.X_OK):
+            notes.append("Cannot read a game folder · " + Path(parent).name)
+    return notes
+
+
+def dependencies(entry, mods):
+    """Read declarative add-on manifests. Never import add-on code or edit load order."""
+    import json
+    root = root_of(entry)
+    manifests, notes, suspects = {}, [], []
+    def version_tuple(text):
+        if re.fullmatch(r"\d{1,6}(?:\.\d{1,6}){0,3}", str(text)):
+            return tuple((list(map(int, str(text).split("."))) + [0] * 4)[:4])
+    for name in mods[:512]:
+        file = game_files.local_path(root, name + "/manifest.json")
+        try:
+            if not file or not file.is_file() or file.stat().st_size > 131072:
+                continue
+            info = json.loads(file.read_text("utf-8-sig"))
+            if not isinstance(info, dict):
+                continue
+            key = info.get("UniqueID") or info.get("id")
+            if not isinstance(key, str) or not re.fullmatch(r"[\w.-]{1,128}", key):
+                continue
+            key = key.lower()
+            if key in manifests:
+                notes.append("Duplicate add-on ID · " + key)
+                suspects.extend([name, manifests[key][0]])
+            manifests[key] = (name, info)
+        except (ValueError, RecursionError, OSError):
+            continue
+    edges = {}
+    for key, (name, info) in manifests.items():
+        edges[key] = set()
+        deps = info.get("Dependencies", info.get("dependencies", []))
+        if not isinstance(deps, list):
+            continue
+        for dep in deps[:64]:
+            if isinstance(dep, str):
+                dep = {"id": dep}
+            if not isinstance(dep, dict) or dep.get("IsRequired") is False:
+                continue
+            other = dep.get("UniqueID", dep.get("id"))
+            if not isinstance(other, str) or not re.fullmatch(r"[\w.-]{1,128}", other):
+                continue
+            other = other.lower()
+            if other not in manifests:
+                suspects.append(name)
+                notes.append(f"{key} requires {other} · dependency not found")
+                continue
+            edges[key].add(other)
+            provider = manifests[other][1]
+            need = version_tuple(dep.get("MinimumVersion", dep.get("minVersion")))
+            actual = version_tuple(provider.get("Version", provider.get("version")))
+            if need and actual and actual < need:
+                notes.append(f"{key} requires a newer version of {other}")
+                suspects.append(name)
+            order, earlier = info.get("loadOrder"), provider.get("loadOrder")
+            if type(order) is int and type(earlier) is int and order < earlier:
+                notes.append(f"Load {other} before {key}")
+                suspects.append(name)
+    while edges:
+        ready = {key for key, parents in edges.items() if not parents.intersection(edges)}
+        if not ready:
+            notes.append("Circular or blocked add-on dependencies · " + ", ".join(sorted(edges)[:8]))
+            suspects.extend(manifests[k][0] for k in edges)
+            break
+        for key in ready:
+            edges.pop(key)
+    return list(dict.fromkeys(suspects)), notes[:12]

@@ -115,6 +115,28 @@ def recipes(data, key):
     return scores
 
 
+def recipe_combinations(entry, candidates, votes):
+    """Recover confirmed combinations using only options regenerated for this exact game."""
+    from itertools import combinations
+    targets = {key for key, score in votes.items() if score > 0}
+    targets.difference_update(repair_state.digest(c["overrides"]) for c in candidates)
+    result = {}
+    for size, limit in ((2, 24), (3, 12)):
+        for group in combinations(candidates[:limit], size):
+            if not targets:
+                return result
+            ov = group[0]["overrides"]
+            for other in group[1:]:
+                ov = combine(ov, other["overrides"], entry)
+                if not ov:
+                    break
+            if ov and (key := repair_state.digest(ov)) in targets:
+                result[key] = dict(label="Recheck confirmed combination · " +
+                                   " + ".join(c["label"] for c in group), overrides=ov)
+                targets.remove(key)
+    return result
+
+
 def environment(library, entry):
     """Local comparison only. Driver and runner changes invalidate earlier verification."""
     from ezgd.platform import machine

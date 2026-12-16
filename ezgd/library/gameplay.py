@@ -64,6 +64,8 @@ class Watch:
     retry_after: int = 0
     retries: int = 0
     missing_since: int | None = None
+    last_devices: tuple = ()
+    waiting_for_pad: bool = False
 
     def __post_init__(self):
         self.probe = probes.Probe(self.symptom) if self.symptom in ("controller", "online", "no_sound") else None
@@ -73,11 +75,27 @@ class Watch:
             self.pad = probes.Probe("controller")
 
     def retry_controller(self, library, entry, elapsed):
-        """Only reconnect a lost Steam virtual pad handle, never switch a native layout."""
-        if (not self.pad or self.pad.pad_check_failed or self.pad.opened or not self.pad.pad_losses
-                or entry.controller_profile == "native" or not any(p["virtual"] for p in self.pad.pads)):
+        """Retry once a Steam controller is available, even after re-enumeration."""
+        if not self.pad or self.pad.pad_check_failed or entry.controller_profile == "native":
             self.missing_since = None
             return
+        devices = tuple(sorted(p.get("physical") or p.get("name", "") for p in self.pad.pads))
+        changed = bool(self.last_devices and devices != self.last_devices)
+        self.last_devices = devices
+        if not devices:
+            self.waiting_for_pad = True
+            self.missing_since = None
+            return
+        if self.pad.opened:
+            self.waiting_for_pad = False
+            self.missing_since = None
+            return
+        steam = entry.controller_profile == "steam" or entry.id in getattr(library, "_pad_expected", ())
+        if not steam and not (self.pad.pad_losses and any(p["virtual"] for p in self.pad.pads)):
+            return
+        if changed or self.waiting_for_pad:
+            self.missing_since = elapsed
+            self.waiting_for_pad = False
         if self.missing_since is None:
             self.missing_since = elapsed
         if elapsed - self.missing_since < 10 or elapsed < self.retry_after or self.retries >= 3:
@@ -144,8 +162,11 @@ class Watch:
             self.observe(session_log(library, entry, self.since), elapsed)
             self.update_time(elapsed)
         self.samples += 1
-        # A known menu is not play time. Only check for entry or a loading error while waiting.
+        # A known menu is excluded from play time. Keep input recovery active while waiting.
         if self.menu_at is not None and self.start is None:
+            if self.advanced and self.symptom == "controller":
+                self.pad.sample(set(library.game_processes(entry.id)))
+                self.retry_controller(library, entry, elapsed)
             return False
         pids = set(library.game_processes(entry.id))
         if self.probe:
@@ -157,11 +178,11 @@ class Watch:
                 rss += int(line.split()[0])
             except (OSError, IndexError, ValueError):
                 continue
+        if self.advanced and self.symptom == "controller":
+            self.retry_controller(library, entry, elapsed)
         if self.advanced and self.start is not None:
             if self.pad and self.pad is not self.probe:
                 self.pad.sample(pids)
-            if self.symptom == "controller":
-                self.retry_controller(library, entry, elapsed)
             if not self.trends or self.seconds >= self.trends[-1][0] + 30:
                 perf = None
                 try:
@@ -234,3 +255,16 @@ def describe(result):
                                                        else "Ended before sampling")
     return (f"Play check · {result.get('seconds', 0)}s {timing} · {verdict} · "
             f"peak process memory {result.get('peak_mb', 0)} MB")
+
+
+def next_symptom(issues):
+    for symptom, causes in (
+            ("load_save", {"save-load", "save-load-suspected"}),
+            ("crash_later", {"crash", "recurring-crash", "freeze"}),
+            ("controller", {"controller-interruption", "lost-handle", "doubled", "disconnected"}),
+            ("slow", {"fps-drop", "memory-growth", "memory-pressure"}),
+            ("no_sound", {"silent", "no-stream", "muted-stream", "other-output"}),
+            ("online", {"join-failed"})):
+        if causes.intersection(issues):
+            return symptom
+    return ""

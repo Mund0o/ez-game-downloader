@@ -178,13 +178,18 @@ class Actions(QObject):
                 pass
 
     def launch(self, parent: QWidget, entry, *, confirm=None, couch: bool = False, started=None,
-               failed=None) -> None:
+               failed=None, require_steam=False) -> None:
         """Play ``entry``. Couch mode passes ``confirm(entry, plan, proceed)`` (its own full-screen question instead
         of a desktop dialog), ``couch=True`` (never asks to restart Steam: plays right away) and callbacks for when
         the game was started or could not be."""
         self.launch_requested(entry.id)
 
         def go() -> None:
+            if require_steam:
+                self.bridge.call(self.core.library_call("launch_via_steam", entry.id),
+                                 lambda _: self.toasts.show("Steam verification", "Play normally to check this setup."),
+                                 lambda err: self.fail("Could not verify through Steam", err), owner=parent)
+                return
             self.bridge.call(self.core.library_call("steam_overlay_status", entry.id),
                              lambda st: self._start(parent, entry, st, couch, started, failed),
                              lambda _e: self._start(parent, entry, {"use": False, "steam_running": True}, couch,
@@ -207,7 +212,8 @@ class Actions(QObject):
             self.fail("Cannot launch yet", e)
             if failed:
                 failed(e)
-        self.bridge.call(self.core.library_call("launch_plan", entry.id), got_plan, no_plan, owner=parent)
+        preview = ({"launch_method": "auto"},) if require_steam and entry.launch_method == "steam" else ()
+        self.bridge.call(self.core.library_call("launch_plan", entry.id, *preview), got_plan, no_plan, owner=parent)
 
     def _start(self, parent: QWidget, entry, st: dict, couch: bool = False, started=None, failed=None) -> None:
         """Play: through Steam when it can be (the Steam overlay only appears in games Steam starts), else directly."""

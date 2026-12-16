@@ -197,6 +197,7 @@ def benchmark(rows):
         cases[key] = row
     by_symptom = {}
     total = dict(cases=0, startup=0, gameplay=0, confirmed=0, failed=0, unanswered=0)
+    api_cases = api_confirmed = 0
     for row in cases.values():
         player = row.get("player") if row.get("confirmed_setup") is True else None
         failed = (player is False or row.get("rolled_back") or row.get("automatic") is False
@@ -205,9 +206,12 @@ def benchmark(rows):
                        gameplay=int(bool(row.get("play_verified")) and not failed),
                        confirmed=int(player is True and not failed), failed=int(bool(failed)),
                        unanswered=int(player is None and not failed))
+        if row.get("api_blockers"):
+            api_cases += 1
+            api_confirmed += outcome["confirmed"]
         summary = by_symptom.setdefault(row.get("symptom", ""), dict.fromkeys(total, 0))
         for k, count in outcome.items():
             summary[k] += count
             total[k] += count
-    return dict(total, by_symptom=by_symptom,
+    return dict(total, by_symptom=by_symptom, api_cases=api_cases, api_confirmed=api_confirmed,
                 rate=round(100 * total["confirmed"] / total["cases"], 1) if cases else None)

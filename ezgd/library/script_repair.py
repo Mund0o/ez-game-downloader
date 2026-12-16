@@ -256,6 +256,25 @@ def _imported_asset(entry, name, number, error, text):
             break
         function = isinstance(expr, ast.Call) and not expr.args and not expr.keywords
         ref = expr.func if function else expr
+        if isinstance(ref, ast.Attribute) and isinstance(ref.value, ast.Name):
+            alias = ref.value.id
+            modules = [a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names
+                       if (a.asname or a.name) == alias and a.name.isidentifier()]
+            if (len(modules) != 1 or (target, alias) in seen or not (function or ref.attr.isupper())
+                    or sum(isinstance(n, ast.Name) and n.id == alias for n in ast.walk(tree)) != 1
+                    or any(isinstance(n, ast.arg) and n.arg == alias for n in ast.walk(tree))):
+                return
+            seen.add((target, alias))
+            target = str(Path(target).with_name(modules[0] + ".py"))
+            before = _read(_target(entry, target))
+            source = before.decode("utf-8-sig")
+            tree = ast.parse(source)
+            if not all(isinstance(n, (ast.Assign, ast.ImportFrom, ast.Import, ast.FunctionDef)) for n in tree.body):
+                return
+            expr = ast.Name(id=ref.attr, ctx=ast.Load())
+            if function:
+                expr = ast.Call(func=expr, args=[], keywords=[])
+            continue
         if not isinstance(ref, ast.Name) or (not function and not ref.id.isupper()):
             return
         key = ref.id
@@ -283,7 +302,7 @@ def _imported_asset(entry, name, number, error, text):
             before = _read(_target(entry, target))
             source = before.decode("utf-8-sig")
             tree = ast.parse(source)
-            if not all(isinstance(n, (ast.Assign, ast.ImportFrom, ast.FunctionDef)) for n in tree.body):
+            if not all(isinstance(n, (ast.Assign, ast.ImportFrom, ast.Import, ast.FunctionDef)) for n in tree.body):
                 return
             expr = ast.Name(id=symbol, ctx=ast.Load())
             if function:

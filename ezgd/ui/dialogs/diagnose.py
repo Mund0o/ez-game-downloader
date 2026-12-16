@@ -227,6 +227,10 @@ class DiagnoseDialog(QDialog):
             content = QWidget()
             layout = QVBoxLayout(content)
             layout.addWidget(label(repair_reports.history_text(recent), wrap=True, selectable=True))
+            stats = data.get("benchmark") or {}
+            if stats.get("api_cases"):
+                layout.addWidget(label(f"Windows API failures across the library · {stats['api_confirmed']} of "
+                                       f"{stats['api_cases']} repairs confirmed by players.", wrap=True))
             latest = recent[-1]
             if (latest["status"] in ("fixed", "changed", "trying") or latest.get("verify_play")) and "player" not in latest:
                 prompt = {"controller": "Did the game respond to your controller during play?",
@@ -290,7 +294,7 @@ class DiagnoseDialog(QDialog):
         self.stats.setText(f"Recorded successes including automatic checks · {st['fixed']} of {st['games']} ({st['rate']}%)"
                            if st.get("games") else "")
 
-    def _fix_my_game(self, confirm: bool = True) -> None:
+    def _fix_my_game(self, confirm: bool = True, *, menu_choice="") -> None:
         if confirm and QMessageBox.question(
                 self, "Fix my game",
                 f"The assistant will check {self.entry.title}, repair what the evidence clearly points to (damaged "
@@ -325,6 +329,8 @@ class DiagnoseDialog(QDialog):
         self.summary.setText("Working on it — this takes a few minutes.")
         mode = self.mode.currentData()
         options = {} if mode == "standard" else {"mode": mode}
+        if menu_choice:
+            options.update(mode="super_deep", menu_choice=menu_choice)
         self.bridge.call(self.core.fix_my_game(self.entry.id, self._symptom, **options), self._fix_done,
                          lambda e: (self._trials_finished(), self.fix_btn.setEnabled(True),
                                     self.summary.setText(f"Could not finish: {e}")), owner=self)
@@ -417,12 +423,38 @@ class DiagnoseDialog(QDialog):
                                  lambda msg: (self.actions.toasts.show("Undo", msg), self.refresh()),
                                  lambda err: self.actions.fail("Could not undo these changes", err), owner=self)
             cl.addWidget(button("Undo settings changes", on_click=undo))
+        analysis = v.get("analysis") or {}
+        for name, row in analysis.get("providers", {}).items():
+            cl.addWidget(label(f"{name} · {len(row['exported'])} exports found, {len(row['absent'])} missing, "
+                               f"{len(row['unknown'])} unknown. Launch tests verify support.", "small", wrap=True))
+        for slot in analysis.get("save_copies", []) if v.get("attempt") else []:
+            cl.addWidget(button("Recover a separate copy · " + slot["label"],
+                                on_click=lambda key=slot["key"]: self._recover_save(v["attempt"], key)))
+        if analysis.get("handoff"):
+            cl.addWidget(label("Launcher opened " + ", ".join(analysis["handoff"]), "small", wrap=True))
+        if analysis.get("skipped"):
+            skipped = list(analysis["skipped"].values())
+            cl.addWidget(label(f"Unavailable or incompatible tests ({len(skipped)}) · " + ", ".join(skipped[:5]),
+                               "small", wrap=True))
+        for note in analysis.get("notes", [])[:12]:
+            cl.addWidget(label(note, "small", wrap=True))
+        for item in v.get("menu_choices", []):
+            cl.addWidget(button("Retest and keep · " + item["label"],
+                                on_click=lambda key=item["key"]: self._fix_my_game(menu_choice=key)))
+        if v.get("steam_verify"):
+            cl.addWidget(button("Verify through Steam", on_click=lambda: self.actions.launch(
+                self, self.entry, require_steam=True)))
         if v.get("attempt") and (v.get("analysis") or {}).get("conflict"):
             cl.addWidget(button("Disable the conflicting add-ons", on_click=lambda: self._change_mods(v["attempt"])))
         self.body.insertWidget(0, c)
         self.summary.setText({"cancelled": "Stopped.", "seen": "Check complete.", "trying": "Awaiting gameplay.",
                               "fixed": "Done.", "changed": "Repairs applied.",
                               "nothing": "Nothing to repair automatically."}.get(v["status"], "Done — not fixed."))
+
+    def _recover_save(self, attempt, key):
+        self.bridge.call(self.core.export_save_candidate(self.entry.id, attempt, key),
+                         lambda dest: _open_file(dest.parent),
+                         lambda err: self.actions.fail("Could not recover a save copy", err), owner=self)
 
     def _change_mods(self, attempt=None):
         self.bridge.call(self.core.change_verified_mods(self.entry.id, attempt),

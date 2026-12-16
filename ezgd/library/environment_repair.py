@@ -125,7 +125,7 @@ def windows_options(entry, evidence, prefix):
         options.append(dict(label="Restore Windows fonts", overrides={"winetricks": ["corefonts"]}))
     if re.search(r"(?i)(?:invalid|unsupported|failed to set) locale", evidence):
         options.append(dict(label="Use a UTF-8 locale", overrides={
-            "launch_args": fixgen.with_env(entry.launch_args or "", {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})}))
+            "launch_args": fixgen.with_env(entry.launch_args or "", {"LANG": "C.UTF-8", "HOST_LC_ALL": "C.UTF-8"})}))
     missing = []
     for name in ("Saved Games", "Documents", "AppData/LocalLow", "AppData/Roaming", "AppData/Local"):
         if (not (saves.users_dir(prefix) / "steamuser" / name).exists() and re.search(
@@ -187,3 +187,78 @@ def toggle_mods(entry, manifest, report=None):
         for src, dst in reversed(moved):
             dst.rename(src)
         raise
+
+
+def undo_files(root, backup, staged):
+    for name, (_, expected) in staged.items():
+        dst = advanced.redirect(root / name, root, root)
+        if dst.is_file() and lab.digest(dst) == expected:
+            saved = advanced.redirect(backup / name, backup, backup)
+            if saved.is_file():
+                os.replace(saved, dst)
+            else:
+                dst.unlink()
+
+
+def undo_prefix(prefix, backup):
+    prefix.rename(prefix.with_name(f"{prefix.name}.interrupted-{time.time_ns()}"))
+    backup.rename(prefix)
+
+
+def save_candidates(library, entry, cancel=None, *, recover=None):
+    """Compare matching save slots and export a selected copy outside the live prefix."""
+    import hashlib
+    import json
+    import zipfile
+    from ezgd.library import repair_state
+    prefix = library.prefix_dir(entry.id)
+    current = {name: path for path, name, _, _ in saves.collect(prefix)}
+    options = {}
+    for row in library.save_backups(entry.id)["backups"][:8]:
+        lab.check_cancel(cancel)
+        if row.get("entry_id") != entry.id or row.get("title") != entry.title:
+            continue
+        archive = Path(row["path"])
+        if archive.is_symlink():
+            continue
+        try:
+            with zipfile.ZipFile(archive) as z:
+                if len(z.infolist()) > 200000:
+                    continue
+                for info in z.infolist():
+                    name = info.filename
+                    if (name in options or not saves._safe_member(name) or
+                            not name.lower().endswith((".sav", ".save", ".rpgsave", ".rvdata2", ".ess", ".slot"))
+                            or not 0 < info.file_size <= 64 << 20):
+                        continue
+                    path = current.get(name)
+                    issue = "Missing" if not path else "Empty" if not path.stat().st_size else ""
+                    if not issue and path.stat().st_size <= 4 << 20:
+                        raw = path.read_bytes()
+                        if raw.lstrip().startswith((b"{", b"[")):
+                            try:
+                                json.loads(raw)
+                            except (ValueError, RecursionError):
+                                issue = "Invalid JSON"
+                    if not issue:
+                        continue
+                    lab.check_cancel(cancel)
+                    data = z.read(info)
+                    if data.lstrip().startswith((b"{", b"[")):
+                        json.loads(data)
+                    key = repair_state.digest([entry.id, name, hashlib.sha256(data).hexdigest()])
+                    if recover == key:
+                        folder = library.paths.data / "diagnosis" / "recovered-saves"
+                        folder.mkdir(parents=True, exist_ok=True)
+                        dest = Path(tempfile.mkdtemp(dir=folder)) / Path(name).name
+                        with dest.open("xb") as f:
+                            f.write(data)
+                        return dest
+                    options[name] = dict(key=key, label=f"{issue} · {Path(name).name}", created=row["created"])
+                    if len(options) >= 12:
+                        break
+        except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, RecursionError):
+            lab.check_cancel(cancel)
+    if recover:
+        raise ValueError("The save or backup has changed. Run a new diagnosis.")
+    return list(options.values())[:12]

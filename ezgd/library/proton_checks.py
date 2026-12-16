@@ -152,7 +152,7 @@ def scan(entry, prefix, tool, evidence):
                     gaps.append({"dll": dll, "function": function, "bits": bits, "optional": dll not in info.imports})
     requirements = [dict(verb=v, bits=b, dll=d, component=title) for (v, b, d), title in missing.items()]
     return {"dependencies": dependencies[:128], "runtime": requirements, "api_gaps": gaps[:64],
-            "unimplemented": re.findall(r"(?i)unimplemented function ([\w.@-]{1,128})", evidence)[:20]}
+            "unimplemented": re.findall(r"(?i)unimplemented function ([\w.!@?$-]{1,224})", evidence)[:20]}
 
 
 def runtimes(report):
@@ -161,3 +161,93 @@ def runtimes(report):
     if verbs:
         return dict(label="Test missing runtimes " + ", ".join(sorted({f"{r['verb']} ({r['bits']}-bit)" for r in rows})),
                     overrides={"winetricks": verbs})
+
+
+_STUB = re.compile(r"(?i)\bunimplemented function\s+([\w-]{1,96})(?:\.dll)?[.!]([\w@?$]{1,128})")
+
+
+def stubs(text):
+    return {dll.lower() + ".dll!" + fn for dll, fn in _STUB.findall(text)}
+
+
+def compare_builds(entry, report, tools, cancel):
+    """Exports guide tests only. A Wine stub can export a name and still fail at runtime."""
+    executable = pe.read_pe(Path(entry.executable))
+    needed = {(r["dll"].lower(), r["function"], r["bits"]) for r in report.get("api_gaps", [])
+              if not r["optional"] and re.fullmatch(r"[\w.-]+\.dll", r["dll"], re.I)}
+    if executable:
+        for token in report.get("unimplemented", []):
+            for symbol in stubs("unimplemented function " + token):
+                dll, name = symbol.split("!")
+                needed.add((dll, name, executable.bits))
+    if not needed:
+        return {}
+    results = {}
+    for tool in tools:
+        if tool.name in results:
+            continue
+        cache = {}
+        row = dict(exported=[], absent=[], unknown=[])
+        for dll, symbol, bits in sorted(needed)[:64]:
+            trial_lab.check_cancel(cancel)
+            arch = "x86_64-windows" if bits == 64 else "i386-windows"
+            if (dll, bits) not in cache:
+                exports = None
+                for folder in ("lib64", "lib"):
+                    file = tool.path / "files" / folder / "wine" / arch / dll
+                    if file.is_file():
+                        info = pe.read_pe(file, symbols=True)
+                        if info and info.bits == bits and info.exports is not None:
+                            exports = info.exports
+                            break
+                cache[dll, bits] = exports
+            names = cache[dll, bits]
+            kind = "unknown" if names is None else "exported" if symbol in names else "absent"
+            row[kind].append(f"{dll}!{symbol} ({bits}-bit)")
+        results[tool.name] = row
+    return results
+
+
+def api_score(candidate, matrix):
+    row = matrix.get(candidate["overrides"].get("proton_version"))
+    if row is None:
+        return 0
+    return len(row["exported"]) - 2 * len(row["absent"])
+
+
+def fallbacks(entry, text):
+    """Offer an alternate API only for a renderer or runtime implicated in the failure."""
+    from ezgd.library import fixgen, advisor
+    choices = []
+    args = entry.launch_args or ""
+    engine = diagnose.engine_of(Path(entry.executable))
+    def env(label, key, value):
+        if key + "=" not in args:
+            choices.append(dict(label=label, overrides=dict(launch_args=fixgen.with_env(args, {key: value}))))
+    def flags(label, value):
+        if value.split()[0] not in args:
+            choices.append(dict(label=label, overrides=dict(launch_args=advisor.with_game_args(args, value))))
+    if re.search(r"(?i)d3d12|vkd3d", text) and not re.search(r"(?i)-dx\d|-d3d\d|-force-|-vulkan", args):
+        if engine in ("Unity", "Unreal Engine"):
+            flags("Avoid the failing D3D12 path", "-force-d3d11" if engine == "Unity" else "-dx11")
+    if re.search(r"(?i)d3d(?:9|10|11)|dxgi|dxvk", text):
+        env("Compare WineD3D with DXVK", "PROTON_USE_WINED3D", "1")
+        if re.search(r"(?i)d3d9", text) and re.search(r"(?i)d3d11", text):
+            env("Test the game's older Direct3D path", "PROTON_NO_D3D11", "1")
+    if re.search(r"(?i)mfplat|mfreadwrite|quartz\.dll|medi[a_]foundation|video decoder", text):
+        if engine == "Source":
+            flags("Skip the Source intro video", "-novid")
+        if "quartz" in text.lower():
+            choices.append(dict(label="Test DirectShow playback components",
+                                overrides={"winetricks": ["quartz", "devenum"]}))
+    if re.search(r"(?i)hdr|pq_eotf|color_space.*(?:failed|unsupported)", text):
+        env("Test SDR presentation", "DXVK_HDR", "0")
+    if re.search(r"(?i)(?:refresh rate|display frequency|mode switch).*(?:fail|invalid|unsupported)", text):
+        if engine == "Source":
+            flags("Test a 60 Hz display mode", "-refresh 60")
+        elif engine == "Unity":
+            flags("Test windowed presentation", "-screen-fullscreen 0")
+    if re.search(r"(?i)(?:pipeline|shader).{0,48}(?:cache|corrupt|invalid)", text):
+        env("Test without DXVK shader caching", "DXVK_SHADER_CACHE", "0")
+        env("Test without the vkd3d shader cache", "VKD3D_SHADER_CACHE_PATH", "0")
+    return choices

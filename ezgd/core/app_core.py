@@ -1541,6 +1541,7 @@ class AppCore:
                                          **{k: v for k, v in kw.items() if k != "lab"})
         self._check_stop()
         if (result.get("outcome") == "ran" and result.get("stuck") and not kw.get("seconds")
+                and (lab is None or lab.used < lab.budget)
                 and result.get("picture") not in ("frozen", "error")
                 and (result.get("seconds") or 0) < self.PATIENT_SECONDS
                 and ("graphics started" in (result.get("progress") or [])
@@ -2070,6 +2071,8 @@ class AppCore:
                      "pattern": self._pattern, "generator": self._winning_generator,
                      "trial_setup": getattr(self, "_trial_setup", ""),
                      "mode": result.get("mode", "standard"),
+                     "steam_verify": result.get("steam_verify", False),
+                     "api_blockers": (result.get("analysis") or {}).get("api_blockers", []),
                      "menu_verified": bool(result.get("checked") == "repeated menu checks"),
                      "recipe": result.get("recipe"),
                      "environment": (result.get("analysis") or {}).get("environment"),
@@ -2220,7 +2223,8 @@ class AppCore:
             self._repair_failures.append("Could not save progress for restart.")
 
     async def fix_my_game(self, entry_id: int, symptom: str = "", test: bool = True,
-                          background: bool = False, mode: str = "standard", resume: dict | None = None) -> dict:
+                          background: bool = False, mode: str = "standard", resume: dict | None = None,
+                          menu_choice: str = "") -> dict:
         """One button: check, repair what has strong evidence, test setups, and give one answer.
         ``background``: the new-game check runs it (a press of the button stops that check first)."""
         if mode == "super_deep":
@@ -2231,6 +2235,7 @@ class AppCore:
             with self._watching(symptom), self._watching_longer(entry_id):
                 self._attempt = secrets.token_hex(10)
                 self._mode = mode
+                self._menu_choice = menu_choice if mode == "super_deep" else ""
                 self._resume_count = 1 if resume else 0
                 self._resume_failed = set((resume or {}).get("failed", []))
                 self._checkpoint_enabled = test and not background and mode != "super_deep"
@@ -2324,6 +2329,7 @@ class AppCore:
                         repair_state.write(self._state_file(entry_id, "watch"),
                                            {"attempt": self._attempt, "symptom": symptom, "at": time.time(),
                                             "advanced": mode == "super_deep",
+                                            "steam_verify": bool(result.get("steam_verify")),
                                             "previous_crash": "crash" in repair_state.read(
                                                 self._state_file(entry_id, "played")).get("issues", []),
                                             "build": repair_state.build(self.library.get(entry_id)),
@@ -2429,6 +2435,19 @@ class AppCore:
         if not e.executable or not Path(e.executable).is_file():
             return dict(status="not_fixed", kept=None, applied=self._repair_applied, before=before,
                         reason="Could not identify a unique game executable. Choose one in Launch files.")
+        self._observed = []
+        if advanced:
+            played = repair_state.read(self._state_file(entry_id, "played"))
+            if played.get("attempt") and await asyncio.to_thread(self._matches_repair, entry_id, played["attempt"]):
+                self._observed = played.get("issues", [])
+                if not symptom:
+                    from ezgd.library.gameplay import next_symptom
+                    symptom = next_symptom(self._observed)
+                    if symptom:
+                        self._attempt_symptom = symptom
+                        self.library.trial_symptom = symptom
+                        d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
+                        step("Checking the game", "done", "Following up on gameplay · " + symptom.replace("_", " "))
         if not symptom and test:
             symptom = repair_planner.symptom_for(d["findings"])
             if symptom:
@@ -3447,6 +3466,14 @@ class AppCore:
                 log.warning("Repair failed for entry %s: %s", entry_id, exc)
                 step(name, "running", f"✗ {f['title']}: {exc}")
 
+    async def export_save_candidate(self, entry_id, attempt, key):
+        from ezgd.library import environment_repair
+        self._require_super_deep()
+        if self.library.is_running(entry_id) or not self._matches_repair(entry_id, attempt):
+            raise SourceError("Stop the game and verify the current save backups again.")
+        return await asyncio.to_thread(environment_repair.save_candidates, self.library,
+                                       self.library.get(entry_id), recover=key)
+
     async def change_verified_mods(self, entry_id, attempt=None):
         from ezgd.library import environment_repair
         self._check_stop()
@@ -3766,6 +3793,11 @@ class AppCore:
                         or pending.get("build") and pending["build"] != repair_state.build(self.library.get(eid))):
                     path.unlink(missing_ok=True)
                     continue
+                if pending.get("steam_verify"):
+                    from ezgd.library import steamrun
+                    session = steamrun.read_marker(self.library.running_dir, eid)
+                    if not session or not session.get("shortcut"):
+                        continue
                 watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - elapsed,
                                        advanced=bool(pending.get("advanced") and script_repair.SUPER_DEEP_READY),
                                        previous_crash=pending.get("previous_crash", False))
@@ -3812,7 +3844,13 @@ class AppCore:
         if not watch and hasattr(self, "_play_checks"):
             # The game can close before the first reaper tick.
             pending = repair_state.read(self._state_file(entry_id, "watch"))
-            if (pending.get("attempt") and time.time() - pending.get("at", 0) <= 14 * 86400
+            steam_exit = False
+            if pending.get("steam_verify"):
+                from ezgd.library import history
+                last = history.runs(self.paths.logs / f"game-{entry_id}.log", limit=1)
+                steam_exit = bool(last and last[-1].facet("through_steam"))
+            if (pending.get("attempt") and (not pending.get("steam_verify") or steam_exit)
+                    and time.time() - pending.get("at", 0) <= 14 * 86400
                     and (not pending.get("setup") or pending["setup"] == repair_state.digest(
                         repairs.launch_settings(self.library.get(entry_id))))
                     and pending.get("build") == repair_state.build(self.library.get(entry_id))):

@@ -49,6 +49,33 @@ def _prefix_processes(prefix: Path) -> list[int]:
     return pids
 
 
+def _trial_children(proc, prefix, root, proc_root=Path("/proc")):
+    """After a launcher exits, only follow identified game binaries in this private trial."""
+    found = {}
+    owned = set(_prefix_processes(prefix))
+    if not IS_LINUX:
+        return found
+    for item in proc_root.iterdir():
+        if not item.name.isdigit() or int(item.name) == proc.pid:
+            continue
+        try:
+            pid = int(item.name)
+            stat = (item / "stat").read_text().rsplit(")", 1)[1].split()
+            if stat[0] == "Z" or (pid not in owned and int(stat[3]) != proc.pid):
+                continue
+            argv = (item / "cmdline").read_bytes()[:8192].split(b"\0")
+            for arg in argv[:3]:
+                path = Path(os.fsdecode(arg).replace("\\", "/").removeprefix("Z:"))
+                if not path.is_absolute() and path.suffix.lower() == ".exe":
+                    path = (item / "cwd").resolve() / path
+                if path.is_absolute() and path.resolve().is_relative_to(root) and path.is_file():
+                    found[pid] = path.name
+                    break
+        except (OSError, IndexError, ValueError, RuntimeError):
+            continue
+    return found
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
@@ -2504,7 +2531,9 @@ class LibraryManager:
             return False
         prefix.mkdir(parents=True, exist_ok=True)
         try:
+            # Prefix preparation must run Proton's own cmd, even for games configured as Steam shortcuts.
             plan = self.launch_plan(entry_id, {"prefix_dir": str(prefix), "proton_version": proton.name,
+                                               "launch_method": LaunchMethod.PROTON,
                                                "executable": str(cmd), "launch_args": "/c exit 0"})
         except (LibraryError, launcher.LaunchError, OSError):
             return False
@@ -2558,6 +2587,9 @@ class LibraryManager:
         try:
             if cancel is not None and cancel.is_set():
                 return dict(result, outcome="cancelled", detail="Stopped", seconds=0)
+            if getattr(trial_entry, "_first_launch", False) and not prefix_ready(prefix):
+                if not self.init_prefix(entry_id, prefix, cand["overrides"].get("proton_version")):
+                    return dict(result, outcome="error", seconds=0, detail="Could not initialize the test prefix.")
             if getattr(trial_entry, "_profile_dirs", None):
                 from ezgd.library import environment_repair
                 environment_repair.directories(prefix, trial_entry._profile_dirs)
@@ -2656,6 +2688,10 @@ class LibraryManager:
                     if use_hidden else None
                 if hs is not None and not hs.start():
                     hs = None
+                if time.monotonic() >= getattr(trial_entry, "_trial_deadline", float("inf")):
+                    if hs is not None:
+                        hs.stop()
+                    return dict(result, outcome="error", seconds=0, detail="Super Deep time limit reached.")
                 try:
                     proc = self._spawn(plan, run_log)
                 except Exception:
@@ -2677,17 +2713,26 @@ class LibraryManager:
                 loading_checks = 0
                 wins: list = []
                 checked = 0.0
+                children = {}
                 while time.monotonic() - started < limit:
+                    if time.monotonic() >= getattr(trial_entry, "_trial_deadline", float("inf")):
+                        break
                     if cancel is not None and cancel.is_set():
                         break
                     code = proc.poll()
                     if code is not None:
-                        break
+                        children = (_trial_children(proc, prefix, Path(trial_entry.install_path))
+                                    if trial_entry else {})
+                        if not children:
+                            break
+                        run_pids.update(children)
+                        result["handoff"] = sorted(set(children.values()))
+                        code = None
                     if box.seen():                         # the game stopped on an error pop-up: read, close, done
                         break
                     if time.monotonic() - checked >= (1.0 if hs is not None else 2.0):
                         checked = time.monotonic()
-                        ours = self._trial_pids(proc, prefix)
+                        ours = self._trial_pids(proc, prefix) | set(children)
                         run_pids |= ours                   # (the kernel names the processes it kills by pid)
                         if probe is not None:              # the reported problem, watched while it runs
                             probe.sample(ours)
@@ -2746,9 +2791,19 @@ class LibraryManager:
                 result["picture_file"] = picture.thumbnail(
                     last_img, self.paths.data / "investigations" / f"trial-{entry_id}-{n}.jpg")
             result["picture"] = shown
-            still = proc.poll() is None and not box.found and not on_screen
+            if trial_entry and proc.poll() is not None:
+                children = _trial_children(proc, prefix, Path(trial_entry.install_path))
+            still = (proc.poll() is None or bool(children)) and not box.found and not on_screen
             if proc.poll() is None:
                 launcher.terminate(proc)
+            elif children:
+                import signal
+                for pid in children:
+                    try:
+                        if os.getsid(pid) == proc.pid:
+                            os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        pass
             text = _read_run(run_log, offset, condense=deep)
             if deep:                                   # which of the files it asked for were not there
                 text = _mark_missing_files(text, prefix)

@@ -721,12 +721,29 @@ unresolved cases stay in the total. Confirming a repair requires feedback on the
 setup. A changed game, driver or Proton environment prompts another check. Local recipes
 rank independently generated options and cannot supply commands or file contents.
 
+For Steam shortcuts, the private copy uses the same underlying launch method as play mode.
+Choose **Verify through Steam** to start the real game through its managed shortcut and check
+Steam Input, sign-in and the overlay. If the original game already reaches the menu, settings
+and mod tests offer repeatedly successful choices. Choosing one repeats the checks before applying it.
+
+Super Deep compares missing Windows functions with exports from trusted, installed Proton builds.
+It checks for recurring failures during launch because a named export can still be unimplemented.
+Repair history counts player-confirmed Windows API cases separately. A game may still require
+a newer Proton build or a developer change. Trial notes also identify filesystem and add-on
+dependency problems. Archive checks process batches and can verify an individual large member
+when temporary storage allows. Supported save slots can be recovered from a matching backup to
+a separate folder under `diagnosis/recovered-saves`. The original slot remains untouched.
+
 For maintainers, the local data directory's `diagnosis/super-deep.json` can limit test launches
 (`launches` 3–40, default 24), script edits (`edits` 1–10, default 6) and successful runs
-(`confirmations` 2–5, default 2). Custom Proton builds require a local name-to-fingerprint
+(`confirmations` 2–5, default 2). With no explicit launch cap, new failure evidence or a later
+startup milestone can extend the budget by four launches at a time, up to 40. The launch window
+(`minutes` 1–180, default 45) limits new starts and gameplay sampling in trials. Preparation and
+cleanup may take longer. Custom Proton builds require a local name-to-fingerprint
 mapping in `diagnosis/trusted-protons.json`. Use `proton_checks.fingerprint` on a separately verified
 installation. A changed distribution needs a new fingerprint. Neither file unlocks the feature.
-The offline test suite includes `tests/test_super_deep.py`. The encrypted vote and publication test
+The offline tests include `tests/test_super_deep.py`, `tests/test_advanced.py` and
+`tests/test_super_deep_cases.py`. The encrypted vote and publication test
 runs with `node --test server/knowledge/outcomes.test.mjs` on Node with built-in SQLite.
 
 *Learning on this computer:* every fix the assistant applies is followed up by the game's next start. A fix that
