@@ -24,6 +24,7 @@ SYMPTOMS = {
     "crash_later": "Crashes after a while",
     "load_save": "Crashes when loading a save",
     "loading": "Stuck on a loading screen",
+    "freeze": "Freezes before reaching the menu",
     "mods": "Mod or overlay conflict",
     "settings": "Test clean game settings",
     "black_screen": "Black screen or no picture",
@@ -229,7 +230,7 @@ _RENDERERS = {
 
 
 def _renderers(ctx, symptom: str, findings: list[dict]) -> list[GeneratedFix]:
-    graphics = symptom in ("black_screen", "no_start", "crash_later") or any(
+    graphics = symptom in ("black_screen", "loading", "freeze", "no_start", "crash_later") or any(
         k in f["key"] for f in findings for k in ("graphics", "vulkan", "dx12", "crash", "dump"))
     if not graphics:
         return []

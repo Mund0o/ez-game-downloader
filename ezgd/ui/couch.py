@@ -3059,7 +3059,8 @@ class _Couch(OwnAppId):
                              lambda err: self.message("Could not check the game", str(err)), owner=self)
         self.show_overlay(f"Fix {e.title}?", "The app checks the game and repairs what it is sure about. It may start "
                           "the game for a test. Tests stop at a detected menu. Diagnose checks 20 minutes of gameplay on your "
-                          "next launch. Use ‘I’m in gameplay’ in the quick menu if needed.", [("Fix problems", go, "primary"),
+                          "next launch. Use ‘I’m in gameplay’ in the quick menu if needed. An immediate crash can undo "
+                          "the latest settings repair.", [("Fix problems", go, "primary"),
                                                          ("Cancel", self._close_overlay, "ghost")])
 
     def _stop_fix(self, e) -> None:
@@ -3076,6 +3077,8 @@ class _Couch(OwnAppId):
     def _fixed(self, e, v: dict) -> None:
         applied = v.get("applied") or []
         lines = [("Failed", a) for a in (v.get("failures") or [])[:3]]
+        if v.get("confidence"):
+            lines.insert(0, ("Evidence", v["confidence"]))
         lines += [("Changed", a) for a in applied[:6]]
         status = v.get("status")
         if status == "fixed":

@@ -269,6 +269,7 @@ class DiagnoseDialog(QDialog):
                 "game a few times in a throw-away copy of its prefix to find a setup that works. Game windows will "
                 "open and close. Testing stops at a recognized menu. Diagnose checks 20 minutes of gameplay on your "
                 "next launch. If gameplay isn’t detected, choose ‘I’m in gameplay’ in Diagnose. "
+                "An immediate crash after a successful test can automatically undo the latest settings repair. "
                 "Undo restores launch settings and unchanged small config files, including after a restart. "
                 "File repairs, runtime installations and registry changes remain. Start?") != QMessageBox.Yes:
             return
@@ -341,6 +342,8 @@ class DiagnoseDialog(QDialog):
             head = label(f"✗ Not fixed: {v.get('reason', '')}", "h2", wrap=True)
             head.setStyleSheet(f"color: {theme.CURRENT.danger};")
         cl.addWidget(head)
+        if v.get("confidence"):
+            cl.addWidget(label(v["confidence"], wrap=True))
         if v.get("failures"):
             cl.addWidget(label("Unsuccessful repairs\n" + "\n".join(v["failures"]), wrap=True, selectable=True))
         if v.get("runs") or v.get("steps"):

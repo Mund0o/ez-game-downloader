@@ -124,3 +124,66 @@ async def test_recheck_after_dependency_repair(core, tmp_path, monkeypatch):
     monkeypatch.setattr(core, "apply_fix", apply)
     await core.fix_my_game(e.id, test=False)
     assert actions == ["vcrun2013", "xact"]
+
+
+@pytest.mark.parametrize("picture,expected", [("black", "black_screen"), ("frozen", "freeze"),
+                                               ("loading", "loading"), ("menu", "")])
+def test_inferred_symptom(picture, expected):
+    from ezgd.library import repair_planner
+    assert repair_planner.symptom_for([], {"picture": picture}) == expected
+
+
+def test_cross_game_pattern_and_older_profile(tmp_path):
+    from ezgd.library import repair_planner as planner
+    e, _ = game(tmp_path, [])
+    (Path(e.executable).parent / "UnityPlayer.dll").touch()
+    key = planner.pattern(e, "black_screen", [])
+    generated = [dict(gen_id="a"), dict(gen_id="b")]
+    assert key and planner.rank_generated(generated, [dict(pattern=key, player=True, generator="b")], key)[0] == generated[1]
+    profiles = {"old": dict(install=e.added_at, settings=dict(executable=e.executable), symptom="", at=1)}
+    assert not planner.prior_setup(profiles, "new", [], e, "")[0]
+    assert planner.prior_setup(profiles, "new", [dict(key="regression")], e, "")[0] == profiles["old"]
+
+
+async def test_three_changes_and_real_failure(core, tmp_path, monkeypatch):
+    e, _ = install(core, tmp_path, {})
+    choices = [dict(label=arg, overrides=dict(launch_args=arg)) for arg in ("-dx11", "-windowed", "-nosplash")]
+
+    async def diagnosis(*args, **kwargs):
+        return dict(summary="", findings=[], suggest_diagnostic_run=False)
+
+    def trial(eid, cand, n, cancel, **kwargs):
+        ok = all(c["label"] in cand["overrides"].get("launch_args", "") for c in choices)
+        return dict(cand, outcome="ran" if ok else "crashed", progress=["graphics started"],
+                    picture="menu" if ok else None, detail="test", seconds=5)
+
+    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    monkeypatch.setattr(core.library, "run_trial", trial)
+    monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **kw: choices.copy())
+    result = await core.fix_my_game(e.id)
+    assert result["status"] == "fixed" and "Menu reached twice" in result["confidence"]
+    assert core.library.get(e.id).launch_args
+    assert core._matches_repair(e.id, result["attempt"])
+    core._finish_session(e.id, 1, 4, core._followups())
+    import asyncio
+    await asyncio.gather(*list(core._soon_tasks))
+    assert not core.library.get(e.id).launch_args
+    assert core.repair_history(e.id)["recent"][-1]["rolled_back"]
+
+
+@pytest.mark.parametrize("mode,expected", [("standard", 3), ("deep", 6)])
+async def test_identical_strategy_failures(core, tmp_path, monkeypatch, mode, expected):
+    e, _ = install(core, tmp_path, {})
+    candidates = [dict(label=str(i), overrides={"proton_version": str(i)}) for i in range(6)]
+    candidates.append(dict(label="other", overrides={"launch_args": "-windowed"}))
+
+    def fail(eid, cand, n, cancel, **kwargs):
+        return dict(cand, outcome="crashed", exit_code=1, detail="test", seconds=1)
+
+    monkeypatch.setattr(core.library, "run_trial", fail)
+    async with core._testing(e.id):
+        core._attempt, core._mode, core._past_failures = "test", mode, set()
+        core._resume_count, core._resume_failed, core._checkpoint_enabled = 0, set(), False
+        core._repair_steps = []
+        runs = await core._run_candidates(e.id, candidates, adaptive=False)
+        assert len(runs) == expected + 1 and runs[-1]["label"] == "other"

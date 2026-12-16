@@ -112,6 +112,9 @@ def merge_overrides(a: dict, b: dict) -> dict | None:
         before = bef_a + [t for t in bef_b if t not in bef_a]
         after = aft_a + [t for t in aft_b if t not in aft_a]
         args = {t.lower() for t in after}
+        if (sum(t.startswith(("-force-d3d", "-force-vulkan", "-force-gl"))
+                for t in args) > 1 or ("--rendering-driver" in args and {"vulkan", "opengl3"} <= args)):
+            return None
         if ((args & {"-dx11", "-d3d11"} and args & {"-dx12", "-d3d12", "-vulkan"})
                 or (args & {"-dx12", "-d3d12"} and "-vulkan" in args)
                 or {"-windowed", "-fullscreen"} <= args):
@@ -2819,6 +2822,7 @@ class LibraryManager:
             else:
                 result.update(outcome="exited", seconds=secs, detail=f"exited with code {code} after {secs}s"
                               + (f" (got to: {progress[-1]})" if progress else ""))
+            result["exit_code"] = code
             if symptom:
                 self._judge_symptom(entry_id, result, cand, symptom, seen, perf)
             with open(log_path, "a", encoding="utf-8") as fh:

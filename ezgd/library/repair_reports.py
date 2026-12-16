@@ -80,10 +80,16 @@ def history_text(rows: list[dict]) -> str:
         status = STATES.get(row.get("status"), "Incomplete")
         if "player" in row:
             status = "Verified by player" if row["player"] else "Player reported failure"
+        elif row.get("rolled_back"):
+            status = "Failed on real launch · settings restored"
         elif row.get("observed_issues"):
             status = "Gameplay check needs review"
+        elif row.get("automatic") is False:
+            status = "Failed in gameplay"
+        elif row.get("play_verified"):
+            status = "20 minutes of gameplay observed without the startup failure"
         elif "automatic" in row:
-            status = "Clean session, unconfirmed" if row["automatic"] else "Failed in gameplay"
+            status = "Clean session, unconfirmed"
         topic = SYMPTOMS.get(row.get("symptom"), "Automatic diagnosis")
         lines.append(f"{when} · {topic} · {status}\n{row.get('change') or 'No setup kept'}")
         if row.get("play_note"):

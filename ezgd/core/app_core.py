@@ -37,7 +37,7 @@ from ezgd.installation.archives import detect_format, find_archives
 from ezgd.installation.volumes import set_status as vol_set_status, volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
-from ezgd.library import gameplay, repair_reports, repair_state, repairs
+from ezgd.library import gameplay, repair_planner, repair_reports, repair_state, repairs
 from ezgd.library.manager import LibraryError, LibraryManager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from ezgd.net import adblock, filterlists
@@ -1547,7 +1547,10 @@ class AppCore:
         if (self.library.trial_symptom == "black_screen" and result["outcome"] == "ran"
                 and result.get("picture") not in ("menu", "moving")):
             result.update(outcome="symptom", detail="Could not confirm a visible menu or moving picture.")
-        if self.library.trial_symptom == "loading" and result["outcome"] == "ran" and result.get("picture") != "menu":
+        if (not cand["overrides"] and result.get("picture") in ("loading", "black", "frozen")
+                and not self.library.trial_symptom and self._attempt and not self._attempt_symptom):
+            self.library.trial_symptom = self._attempt_symptom = repair_planner.symptom_for([], result)
+        if self.library.trial_symptom in ("loading", "freeze") and result["outcome"] == "ran" and result.get("picture") != "menu":
             result.update(outcome="symptom", detail="Loading never reached a confirmed menu within the test window.")
         if cand.get("why"):
             result["why"] = cand["why"]
@@ -1579,17 +1582,25 @@ class AppCore:
         self._stops_with_the_app()
         if self.library.is_running(entry_id):
             raise SourceError("Stop the game first.")
-        with self._watching(symptom):
-            cands = self.library.trial_candidates(entry_id, findings, generated, deep=deep, protons=protons)
         from ezgd.library.repairs import launch_settings
         entry = self.library.get(entry_id)
+        if self._attempt:
+            self._pattern = repair_planner.pattern(entry, symptom, findings)
+            if self._pattern and generated:
+                rows = repair_reports.load(self._attempts_path())
+                generated = repair_planner.rank_generated(generated, rows, self._pattern)
+        with self._watching(symptom):
+            cands = self.library.trial_candidates(entry_id, findings, generated, deep=deep, protons=protons)
         profile_key = repair_state.digest([repair_state.build(entry), symptom])
-        profile = repair_state.read(self._state_file(entry_id, "profiles")).get(profile_key)
+        profile, title = repair_planner.prior_setup(repair_state.read(self._state_file(entry_id, "profiles")),
+                                                    profile_key, findings, entry, symptom)
         if profile and isinstance(profile.get("settings"), dict) and profile["settings"] != launch_settings(entry):
             settings = {k: v for k, v in profile["settings"].items() if k in ("compat", "launch_args", "proton_version")}
             cands = [cand for cand in cands if cand["overrides"] != settings]
-            cands.insert(1, {"label": "Player-verified setup for this game version", "overrides": settings,
-                             "why": "You confirmed this setup for the same game build and problem."})
+            version = settings.get("proton_version")
+            if not version or any(p.name == version for p in self.library.protons()):
+                cands.insert(1, {"label": title, "overrides": settings,
+                                 "why": "You confirmed these settings. Retesting on the current installation."})
         found: list = [] if repairs is None else repairs
         for cand in cands:
             for finding in findings:
@@ -1670,10 +1681,16 @@ class AppCore:
                     cand["why"] = "This failed on the same setup recently. Retrying after untried options."
         queued = {self._key(c["overrides"]) for c in cands}
         added = 0
+        stalled = {}
         total = first - 1 + len(cands)
         n = first - 1
         while cands:
             cand = cands.pop(0)
+            family = repair_planner.strategy(cand)
+            if (family and getattr(self, "_attempt", None) and self._mode != "deep"
+                    and stalled.get(family, (None, 0))[1] >= 3 and not cand.get("adaptive")):
+                self._repair_steps.append(f"Skipped {cand['label']} after three identical failures. Deep retries it.")
+                continue
             if (getattr(self, "_attempt", None) and self._resume_count and cand["overrides"]
                     and repair_state.digest(cand["overrides"]) in self._resume_failed):
                 continue
@@ -1686,6 +1703,9 @@ class AppCore:
             self.emit("trial", {"id": entry_id, "index": n, "total": total, "label": cand["label"],
                                 "status": "running"})
             r = await self._test_setup(entry_id, cand, n, self._trial_cancel)
+            failure = repair_planner.failure(r)
+            last, count = stalled.get(family, (None, 0))
+            stalled[family] = failure, (count + 1 if last == failure else 1) if failure else 0
             r["gen_id"] = cand.get("gen_id")
             r["adaptive"] = bool(cand.get("adaptive"))
             r["generated"] = bool(cand.get("generated"))
@@ -1789,7 +1809,10 @@ class AppCore:
         if self._attempt:
             await self._checkpoint_changes(entry_id)
         e = self.library.get(entry_id)
-        if gen_id and problems:
+        if self._attempt:
+            self._winning_generator = gen_id or ""
+            self._trial_setup = repair_state.digest(overrides)
+        if gen_id and problems and not self._attempt:
             exe = Path(e.executable) if e.executable else None
             await asyncio.to_thread(fixgen.remember, self.library.learned_path,
                                     engine=engine_of(exe) if exe else None, problems=problems, gen_id=gen_id,
@@ -2009,6 +2032,8 @@ class AppCore:
                   and (run.get("rejected") or run.get("outcome") in ("crashed", "exited", "symptom"))]
         entry = self.library.get(entry_id)
         rows.append({"setup": repair_state.digest(repairs.launch_settings(entry)), "build": repair_state.build(entry),
+                     "pattern": self._pattern, "generator": self._winning_generator,
+                     "trial_setup": getattr(self, "_trial_setup", ""),
                      "context": self._initial_context, "failed": failed[-64:], "id": self._attempt,
                      "entry": entry_id, "at": time.time(), "symptom": symptom,
                      "started": self._repair_before.get("at", time.time()),
@@ -2079,7 +2104,8 @@ class AppCore:
             profiles = repair_state.read(path)
             key = repair_state.digest([recent[-1]["build"], recent[-1].get("symptom")])
             if worked and recent[-1].get("setup") == repair_state.digest(repairs.launch_settings(e)):
-                profiles[key] = {"settings": repairs.launch_settings(e), "at": time.time(), "attempt": attempt}
+                profiles[key] = {"settings": repairs.launch_settings(e), "at": time.time(), "attempt": attempt,
+                                 "install": e.added_at, "symptom": recent[-1].get("symptom")}
             elif not worked and profiles.get(key, {}).get("attempt") == attempt:
                 del profiles[key]
             try:
@@ -2161,11 +2187,18 @@ class AppCore:
                 self._past_failures = {key for row in self.repair_history(entry_id)["recent"]
                                        if row.get("context") == self._repair_context
                                        and time.time() - row["at"] < 7 * 86400 for key in row.get("failed", [])}
+                self._past_failures.update(row["trial_setup"] for row in self.repair_history(entry_id)["recent"]
+                                           if row.get("trial_setup") and row.get("context") == self._repair_context
+                                           and time.time() - row["at"] < 7 * 86400
+                                           and row.get("player", row.get("automatic")) is False)
                 self._first_diagnosis = {}
                 self._repair_steps = []
                 self._repair_before = {}
                 self._repair_applied = []
                 self._tried_actions = set()
+                self._winning_generator = ""
+                self._trial_setup = ""
+                self._pattern = ""
                 self._repair_failures = []
                 if self.library.is_running(entry_id):
                     raise SourceError("Stop the game first.")
@@ -2186,6 +2219,7 @@ class AppCore:
                     self._repair_failures.append(str(exc))
                     result = dict(status="error", reason="The check could not finish.", kept=None,
                                   applied=self._repair_applied, before=self._repair_before)
+                symptom = self._attempt_symptom
                 if self._checkpoint_enabled and not self.library.closing:
                     try:
                         (self.paths.data / "diagnosis" / "interrupted.json").unlink(missing_ok=True)
@@ -2211,6 +2245,7 @@ class AppCore:
                     result["reason"] = (result.get("reason", "") + " " + prompt).strip()
                 result.update(failures=self._repair_failures, attempt=self._attempt, symptom=symptom, mode=mode,
                               steps=self._repair_steps, runs=self._trial_log)
+                result["confidence"] = repair_planner.confidence(result, self._trial_log)
                 result["share"] = repair_reports.share_text(getattr(self, "_first_diagnosis", {}), result,
                                                            self._trial_log)
                 if result.get("before"):
@@ -2224,7 +2259,8 @@ class AppCore:
                     if test and result["status"] not in ("cancelled", "error"):
                         repair_state.write(self._state_file(entry_id, "watch"),
                                            {"attempt": self._attempt, "symptom": symptom, "at": time.time(),
-                                            "build": repair_state.build(self.library.get(entry_id))})
+                                            "build": repair_state.build(self.library.get(entry_id)),
+                                            "setup": repair_state.digest(repairs.launch_settings(self.library.get(entry_id)))})
                 except OSError:
                     result.pop("attempt", None)
                     result["failures"].append("Could not save repair history. Check free space.")
@@ -2266,7 +2302,7 @@ class AppCore:
         from ezgd.library import probes
         outer = self.library.trial_symptom
         if not outer:
-            self.library.trial_symptom = symptom if symptom in probes.PROBED or symptom in ("black_screen", "loading", "mods", "settings") else ""
+            self.library.trial_symptom = symptom if symptom in probes.PROBED or symptom in ("black_screen", "loading", "freeze", "mods", "settings") else ""
         try:
             yield
         finally:
@@ -2308,6 +2344,11 @@ class AppCore:
         if not e.executable or not Path(e.executable).is_file():
             return dict(status="not_fixed", kept=None, applied=self._repair_applied, before=before,
                         reason="Could not identify a unique game executable. Choose one in Launch files.")
+        if not symptom and test:
+            symptom = repair_planner.symptom_for(d["findings"])
+            if symptom:
+                self._attempt_symptom = symptom
+                step("Checking the game", "done", "Detected " + symptom.replace("_", " "))
         late = self._late_crash(entry_id, symptom)
         if late is not None and test:
             # it crashed (or froze) while played, minutes in: a 45-second test cannot show that crash — start from
@@ -2324,7 +2365,12 @@ class AppCore:
             r = await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
                                         1, self._trial_cancel)
             ev = self.library.trial_evidence.get(entry_id, {}).get(1)
-            if ev and r["outcome"] != "ran":
+            if not symptom:
+                symptom = repair_planner.symptom_for([], r)
+                if symptom:
+                    self.library.trial_symptom = self._attempt_symptom = symptom
+                    step("Investigating", "running", "Detected " + symptom.replace("_", " "))
+            if ev and (r["outcome"] != "ran" or r.get("stuck")):
                 d = await self.diagnose_game(entry_id, symptom, evidence=ev)
                 seen_ev = ev
             step("Investigating", "done", r["detail"] + (f" — {d['summary']}" if ev and r["outcome"] != "ran" else ""))
@@ -2433,6 +2479,12 @@ class AppCore:
             if pairs:
                 step("Testing", "running", f"no single fix worked — trying {len(pairs)} combination(s)")
                 results += await self._run_candidates(entry_id, pairs, first=len(results) + 1, stop_on_success=True)
+            if not any(map(repairs.candidate, results)) and not self._trial_cancel.is_set():
+                triples = repair_planner.triples(results)
+                if triples:
+                    step("Testing", "running", "combining three changes that reached startup milestones")
+                    results += await self._run_candidates(entry_id, triples, first=len(results) + 1,
+                                                          stop_on_success=True, symptom=symptom)
         if not any(map(repairs.candidate, results)) and not self._trial_cancel.is_set():
             # still nothing: the general fixes the evidence did not point at ("Try everything")
             tried = {repr(sorted((k, repr(v)) for k, v in (r.get("overrides") or {}).items())) for r in results}
@@ -3476,6 +3528,8 @@ class AppCore:
                     continue
                 pending = repair_state.read(path)
                 if (not pending.get("attempt") or time.time() - pending.get("at", 0) > 14 * 86400
+                        or pending.get("setup") and pending["setup"] != repair_state.digest(
+                            repairs.launch_settings(self.library.get(eid)))
                         or pending.get("build") and pending["build"] != repair_state.build(self.library.get(eid))):
                     path.unlink(missing_ok=True)
                     continue
@@ -3505,6 +3559,10 @@ class AppCore:
             message += ". Confirm the result in Diagnose → Repair history."
         if result["issues"] and watch.attempt:
             self._update_attempt(watch.attempt, "observed_issues", result["issues"])
+        elif (result["timer"] in ("game", "player") and result["seconds"] >= gameplay.WINDOW
+              and watch.symptom in ("", "no_start", "black_screen", "loading", "freeze")
+              and self._matches_repair(entry_id, watch.attempt)):
+            self._update_attempt(watch.attempt, "play_verified", True)
         self.emit("notify", ("Gameplay check finished", message))
         self.emit("library_changed", entry_id)
 
@@ -3518,6 +3576,8 @@ class AppCore:
             # The game can close before the first reaper tick.
             pending = repair_state.read(self._state_file(entry_id, "watch"))
             if (pending.get("attempt") and time.time() - pending.get("at", 0) <= 14 * 86400
+                    and (not pending.get("setup") or pending["setup"] == repair_state.digest(
+                        repairs.launch_settings(self.library.get(entry_id))))
                     and pending.get("build") == repair_state.build(self.library.get(entry_id))):
                 watch = gameplay.Watch(pending["attempt"], pending["symptom"], time.time() - played)
                 self._play_checks[entry_id] = watch
@@ -3535,6 +3595,33 @@ class AppCore:
             if trial:
                 return  # wait for crash dumps and system events before crediting a clean exit
         AppCore._finish_session(self, entry_id, code, played, d)
+
+    def _matches_repair(self, entry_id, attempt):
+        recent = self.repair_history(entry_id)["recent"]
+        if not recent or recent[-1].get("id") != attempt:
+            return False
+        entry = self.library.get(entry_id)
+        return (recent[-1].get("build") == repair_state.build(entry)
+                and recent[-1].get("setup") == repair_state.digest(repairs.launch_settings(entry)))
+
+    async def _rollback_failed_start(self, entry_id, attempt):
+        """Roll back only our latest failed change and never overwrite newer settings."""
+        try:
+            if (self._testing_task or self.library.is_running(entry_id)
+                    or not self._matches_repair(entry_id, attempt)):
+                return
+            row = self.repair_history(entry_id)["recent"][-1]
+            backup = repair_state.read(self._state_file(entry_id, "undo")).get("before") or {}
+            if (row.get("automatic") is not False or "player" in row or row.get("status") != "fixed"
+                    or not backup.get("at") or row.get("started") != backup["at"]
+                    or backup.get("executable") != self.library.get(entry_id).executable):
+                return
+            message = await self.undo_last_repair(entry_id)
+            self._update_attempt(attempt, "rolled_back", True)
+            self.emit("notify", ("Failed launch · repair undone", message))
+            self.emit("library_changed", entry_id)
+        except (OSError, SourceError, LibraryError):
+            log.exception("Cannot undo failed launch settings")
 
     def _finish_session(self, entry_id, code, played, d, crashed=False):
         from ezgd.library.crashes import NORMAL_EXITS
@@ -3557,7 +3644,14 @@ class AppCore:
         what = " + ".join(p.get("what") or ["the fix"])
         keys = p.get("keys") or []
         if p.get("attempt"):
+            if not self._matches_repair(entry_id, p["attempt"]):
+                return
+            row = self.repair_history(entry_id)["recent"][-1]
+            if "player" in row or (code == 0 and not frozen and row.get("observed_issues")):
+                return
             self._update_attempt(p["attempt"], "automatic", code == 0 and not frozen)
+            if code not in NORMAL_EXITS and played < 60:
+                self._soon(self._rollback_failed_start(entry_id, p["attempt"]))
         if code == 0 and not frozen:
             self._record_outcome(e.title, True, p.get("what") or [], keys, e)
             self.emit("notify", ("The game ran", f"{e.title} ran for {max(1, played // 60)} min after {what}. "
