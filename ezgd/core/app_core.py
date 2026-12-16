@@ -1688,7 +1688,7 @@ class AppCore:
         while cands:
             cand = cands.pop(0)
             family = repair_planner.strategy(cand)
-            if (family and getattr(self, "_attempt", None) and self._mode != "deep"
+            if (family and getattr(self, "_attempt", None) and self._mode not in ("deep", "super_deep")
                     and stalled.get(family, (None, 0))[1] >= 3 and not cand.get("adaptive")):
                 self._repair_steps.append(f"Skipped {cand['label']} after three matching failures. Deep retries it.")
                 continue
@@ -2190,11 +2190,13 @@ class AppCore:
                           background: bool = False, mode: str = "standard", resume: dict | None = None) -> dict:
         """One button: check, repair what has strong evidence, test setups, and give one answer.
         ``background``: the new-game check runs it (a press of the button stops that check first)."""
+        if mode == "super_deep":
+            self._require_super_deep()
+        elif mode not in ("quick", "standard", "deep"):
+            raise SourceError("Unknown diagnosis mode.")
         async with self._testing(entry_id):
             with self._watching(symptom), self._watching_longer(entry_id):
                 self._attempt = secrets.token_hex(10)
-                if mode not in ("quick", "standard", "deep"):
-                    raise SourceError("Unknown diagnosis mode.")
                 self._mode = mode
                 self._resume_count = 1 if resume else 0
                 self._resume_failed = set((resume or {}).get("failed", []))
@@ -2327,8 +2329,14 @@ class AppCore:
         finally:
             self.library.trial_symptom = outer
 
+    @staticmethod
+    def _require_super_deep():
+        if not script_repair.SUPER_DEEP_READY:
+            raise SourceError("Super Deep is still a work in progress.")
+
     async def _test_script_chain(self, entry_id, step, expected):
         """Reproduce first. Keep the whole chain only after two clean menu checks."""
+        self._require_super_deep()
         entry = self.library.get(entry_id)
         patches = []
         kept = False
@@ -2472,7 +2480,7 @@ class AppCore:
             verdict.update(status="changed" if applied else "nothing", kept=None)
             return verdict
         scripts = {f["fix"]["value"] for f in d["findings"] if (f.get("fix") or {}).get("kind") == "script_patch"}
-        if (scripts and self._mode == "deep" and not background and not self._resume_count
+        if (scripts and self._mode == "super_deep" and not background and not self._resume_count
                 and symptom in ("", "no_start", "black_screen", "freeze", "loading")):
             backup = await self._test_script_chain(entry_id, step, scripts)
             if backup:
@@ -2556,7 +2564,7 @@ class AppCore:
         self._check_stop()
         found_repairs: list = []
         generated = list(d2.get("generated") or [])
-        deep = self._mode == "deep"
+        deep = self._mode in ("deep", "super_deep")
         if deep:
             generated.extend(d2.get("generated_deep") or [])
         results = rounds + await self.run_trials(entry_id, d2["findings"], generated, repairs=found_repairs,
@@ -3494,6 +3502,7 @@ class AppCore:
                 log.exception("Could not roll back interrupted script repair. Preserved backup.")
 
     async def apply_script_patch(self, entry_id, token):
+        self._require_super_deep()
         self._check_stop()
         last_id, evidence = getattr(self, "_script_evidence", (None, None))
         if last_id != entry_id:

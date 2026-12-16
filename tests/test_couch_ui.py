@@ -943,3 +943,20 @@ def test_couch_browser_stops_stepping_when_couch_mode_closes_under_it(ui, qtbot,
         cb._step()                                             # no RuntimeError from the deleted couch window
         assert not cb._tick.isActive()
         cb.dlg.close()
+
+
+def test_super_deep_controller_preview(ui, qtbot):
+    win, _, _ = ui
+    couch = _open_couch(win, qtbot)
+    couch._repair_mode(None, "no_start")
+    mode = couch.overlay
+    index = next(i for i, row in enumerate(mode.buttons) if row[0] == "Super Deep")
+    mode.focus = index
+    couch._overlay_command("a")
+    assert couch.overlay.tag == "super-deep" and couch.overlay.text == "Work in progress"
+    couch.grab()
+    assert not couch._paint_failed
+    couch._overlay_command("b")
+    assert couch.overlay.title == "Diagnosis depth" and couch.overlay.focus == index
+    couch.force_close()
+    qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)

@@ -18,6 +18,9 @@ from pathlib import Path
 
 from ezgd.library import game_files, repair_state
 
+# Release gate. Recovery of existing backups is always available.
+SUPER_DEEP_READY = False
+
 MAX_SIZE = 512 * 1024
 SUFFIXES = {".py", ".js", ".lua", ".gd", ".rpy"}
 ABC = {"Mapping", "MutableMapping", "Sequence", "MutableSequence", "Iterable", "Iterator", "Callable",
@@ -280,6 +283,8 @@ def discover(entry, chunks):
 
 
 def findings(ctx):
+    if not SUPER_DEEP_READY:
+        return []
     from ezgd.library.diagnose import Finding, Fix
     return [Finding("script-patch:" + p.rule, "A local script repair is available",
                     p.preview + ". This changes one reference in the installed script and keeps a private backup.",

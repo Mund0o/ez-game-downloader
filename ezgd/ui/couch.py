@@ -2989,6 +2989,15 @@ class _Couch(OwnAppId):
                  ("deep", "Include more settings and Proton versions from the first search")]
         rows = [(key.title(), lambda key=key: self._confirm_repair(e, symptom, key), "ghost", note)
                 for key, note in modes]
+
+        def preview():
+            def back():
+                self._repair_mode(e, symptom)
+                self.overlay.focus = len(modes)
+            self.show_overlay("Super Deep", "Work in progress", [("Back", back, "primary")],
+                              cancel=back, tag="super-deep")
+
+        rows.append(("Super Deep", preview, "ghost", "Locked · Work in progress"))
         rows.append(("Back", lambda: self.fix_game(e), "ghost"))
         self.menu("Diagnosis depth", rows, focus=1)
 
@@ -3067,10 +3076,8 @@ class _Couch(OwnAppId):
         self.show_overlay(f"Fix {e.title}?", "The app checks the game and repairs what it is sure about. It may start "
                           "the game for a test. Tests stop at a detected menu. Diagnose checks 20 minutes of gameplay on your "
                           "next launch. Use ‘I’m in gameplay’ in the quick menu if needed. An immediate crash can undo "
-                          "the latest repair." + (" Deep may edit installed scripts. It keeps edits only after "
-                          "two menu checks. Undo in Repair history." if mode == "deep" else ""),
-                          [("Fix problems", go, "primary"),
-                                                         ("Cancel", self._close_overlay, "ghost")])
+                          "the latest repair.", [("Fix problems", go, "primary"),
+                                                 ("Cancel", self._close_overlay, "ghost")])
 
     def _stop_fix(self, e) -> None:
         """B / "Stop testing" while Fix my game runs: the test start is ended (the game closed) and the answer so far
@@ -4709,7 +4716,8 @@ class _Couch(OwnAppId):
         f_text = self._font(21 * s, 500)
         f_line = self._font(19 * s, 500)
         inner = cw - 96 * s
-        h = 56 * s
+        preview = o.tag == "super-deep"
+        h = (56 + (260 if preview else 0)) * s
         p.setFont(f_title)
         th = p.boundingRect(QRectF(0, 0, inner, 1000), Qt.TextWordWrap, o.title).height()
         h += th + 16 * s
@@ -4741,14 +4749,22 @@ class _Couch(OwnAppId):
         p.setPen(QPen(QColor(255, 255, 255, 40), 1.5 * s))
         p.drawPath(path)
         x, y = r.left() + 48 * s, r.top() + 44 * s
+        align = Qt.TextWordWrap
+        if preview:
+            from ezgd.ui.widgets.super_deep import paint_lock
+            paint_lock(p, QPointF(r.center().x(), y + 122 * s), 1.15 * s, 0 if self.reduce_motion else self.frame_now)
+            if not self.reduce_motion:
+                self._schedule_frame(33)
+            y += 260 * s
+            align |= Qt.AlignHCenter.value
         p.setFont(f_title)
         p.setPen(QColor("white"))
-        p.drawText(QRectF(x, y, inner, th), Qt.TextWordWrap, o.title)
+        p.drawText(QRectF(x, y, inner, th), align, o.title)
         y += th + 16 * s
         if o.text:
             p.setFont(f_text)
             p.setPen(QColor(255, 255, 255, 205))
-            p.drawText(QRectF(x, y, inner, xh), Qt.TextWordWrap, o.text)
+            p.drawText(QRectF(x, y, inner, xh), align, o.text)
             y += xh + 18 * s
         p.setFont(f_line)
         for (k, v), hh in zip(o.lines, lh):

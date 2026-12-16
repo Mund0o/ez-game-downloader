@@ -1690,7 +1690,9 @@ def test_script_preview_decline_apply_and_undo(ui, qtbot, tmp_path, monkeypatch)
     from ezgd.ui.dialogs.diagnose import DiagnoseDialog
     from test_release_fixes import install
     from test_script_repair import LOG, SOURCE
+    from ezgd.library import script_repair
 
+    monkeypatch.setattr(script_repair, "SUPER_DEEP_READY", True)
     win, core, _ = ui
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
     path = root / "Game/main.py"
@@ -1718,3 +1720,38 @@ def test_script_preview_decline_apply_and_undo(ui, qtbot, tmp_path, monkeypatch)
     assert path.read_bytes() == SOURCE.replace(b"xrange", b"range")
     find("Undo last script repair").click()
     qtbot.waitUntil(lambda: path.read_bytes() == SOURCE and find(review) is not None, timeout=10000)
+
+
+@pytest.mark.parametrize("reduced", [False, True])
+def test_super_deep_preview(ui, qtbot, tmp_path, reduced, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+    from ezgd.ui.dialogs.diagnose import DiagnoseDialog
+    from test_release_fixes import install
+    from test_script_repair import LOG, SOURCE
+    win, core, _ = ui
+    e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
+    monkeypatch.setitem(win.actions.settings, "reduce_motion", reduced)
+    dlg = DiagnoseDialog(win.actions, e, win)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.waitUntil(lambda: bool(dlg.verdict_text), timeout=10000)
+    assert dlg.tabs.currentIndex() == 0
+    assert [dlg.mode.itemData(i) for i in range(dlg.mode.count())] == ["quick", "standard", "deep"]
+    assert not any(b.text() == "Review script repair" for b in dlg.findChildren(QPushButton))
+    dlg.mode.setCurrentIndex(2)
+    preview = dlg.tabs.widget(1)
+    anim = preview.animation
+    assert not anim.timer.isActive()
+    dlg.tabs.setCurrentIndex(1)
+    assert dlg.tabs.tabText(1) == "Super Deep" and not dlg.tabs.tabIcon(1).isNull()
+    assert "Work in progress" in [l.text() for l in preview.findChildren(QLabel)]
+    assert anim.timer.isActive() == (not reduced)
+    frame = anim.grab().toImage()
+    qtbot.wait(100)
+    assert (anim.grab().toImage() == frame) == reduced
+    back, = preview.findChildren(QPushButton)
+    assert back.text() == "Back to Diagnose"
+    back.click()
+    assert not anim.timer.isActive() and dlg.tabs.currentIndex() == 0
+    assert dlg.mode.currentData() == "deep"
+    assert (root / "Game/main.py").read_bytes() == SOURCE

@@ -123,7 +123,7 @@ def share_text(diagnosis: dict, verdict: dict | None, runs: list[dict]) -> str:
     symptom = v.get("symptom", diagnosis.get("symptom"))
     lines = [f"EZ Game Downloader {__version__} · {platform.system()}",
              SYMPTOMS.get(symptom, "Unspecified problem"), STATES.get(v.get("status"), "Diagnosis only")]
-    if v.get("mode") in ("quick", "standard", "deep"):
+    if v.get("mode") in ("quick", "standard", "deep", "super_deep"):
         lines.append("Mode · " + v["mode"])
     if summary := play_summary(diagnosis.get("played")):
         lines.append(summary)

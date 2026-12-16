@@ -7,13 +7,15 @@ import logging
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QScrollArea,
-                               QVBoxLayout, QWidget)
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from ezgd.library import repair_reports
 from ezgd.library.repairs import passed
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_folder
+from ezgd.ui.icons import icon
 from ezgd.ui.widgets.common import button, card, chip, clear_layout, label
+from ezgd.ui.widgets.super_deep import SuperDeepPreview
 
 log = logging.getLogger(__name__)
 
@@ -68,10 +70,19 @@ class DiagnoseDialog(QDialog):
         self.verdict_text = ""
         self.setWindowTitle(f"Debugging assistant — {entry.title}")
         self.resize(860, 760)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 14)
+        outer.addWidget(label(f"Why isn't {entry.title} working?", "h2", wrap=True))
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs)
+        diagnose = QWidget()
+        self.tabs.addTab(diagnose, "Diagnose")
+        preview = SuperDeepPreview(lambda: self.tabs.setCurrentIndex(0), actions.settings.get("reduce_motion", False))
+        self.tabs.addTab(preview, icon("lock", theme.CURRENT.muted), "Super Deep")
+        self.tabs.setTabToolTip(1, "Locked · Work in progress")
+        lay = QVBoxLayout(diagnose)
+        lay.setContentsMargins(0, 10, 0, 0)
         lay.setSpacing(10)
-        lay.addWidget(label(f"Why isn't {entry.title} working?", "h2", wrap=True))
         srow = QHBoxLayout()
         srow.addWidget(label("What happens?", "muted"))
         self.symptom = QComboBox()
@@ -280,8 +291,7 @@ class DiagnoseDialog(QDialog):
                 "next launch. If gameplay isn’t detected, choose ‘I’m in gameplay’ in Diagnose. "
                 "An immediate crash after a successful test can automatically undo the latest settings repair. "
                 "Undo restores launch settings and unchanged small config files, including after a restart. "
-                "Deep mode can temporarily edit installed scripts. It keeps edits only after two menu checks. "
-                "You can undo script repairs separately. File recovery and runtime installations remain. Start?") != QMessageBox.Yes:
+                "File recovery and runtime installations remain. Start?") != QMessageBox.Yes:
             return
         clear_layout(self.body)
         self._fm_rows.clear()
@@ -302,7 +312,7 @@ class DiagnoseDialog(QDialog):
         self.body.addStretch(1)
         for b in (self.mode, self.symptom, self.fix_btn, self.try_btn, self.deep_btn, self.diag_btn, self.more_btn, self.inv_btn):
             b.setEnabled(False)
-        self.stop_btn.show()
+        self._show_stop()
         self.summary.setText("Working on it — this takes a few minutes.")
         mode = self.mode.currentData()
         options = {} if mode == "standard" else {"mode": mode}
@@ -488,7 +498,6 @@ class DiagnoseDialog(QDialog):
     def _answer_card(self, d: dict, top: dict | None) -> QWidget:
         """The answer, big: the cause, how sure, and the one button that fixes it."""
         from PySide6.QtWidgets import QProgressBar
-        from ezgd.ui.icons import icon
         c, cl = card(margins=(22, 18, 22, 18), spacing=10)
         c.setStyleSheet(f"#card {{ border: 1px solid {theme.CURRENT.accent}; }}")
         head = QHBoxLayout()
@@ -610,7 +619,6 @@ class DiagnoseDialog(QDialog):
 
     def _reasoning(self, steps: list[dict]) -> QWidget:
         """The assistant's reasoning, one step per line — so its conclusion can be checked, not just trusted."""
-        from ezgd.ui.icons import icon
         w = QWidget()
         wl = QVBoxLayout(w)
         wl.setContentsMargins(0, 0, 0, 0)
@@ -774,7 +782,7 @@ class DiagnoseDialog(QDialog):
         self.deep_btn.setEnabled(False)
         self.more_btn.setEnabled(False)
         self.diag_btn.setEnabled(False)
-        self.stop_btn.show()
+        self._show_stop()
         self.summary.setText("Testing candidate fixes one after another…")
         gen = self._generated + (self._generated_deep if deep else [])
         trials = (self.core.run_trials(self.entry.id, self._findings, gen, deep=True, symptom=self._symptom) if deep
@@ -800,7 +808,7 @@ class DiagnoseDialog(QDialog):
         self.body.addStretch(1)
         for b in (self.fix_btn, self.try_btn, self.deep_btn, self.diag_btn, self.inv_btn, self.more_btn):
             b.setEnabled(False)
-        self.stop_btn.show()
+        self._show_stop()
         self.summary.setText("Running the game once with detailed logging…")
 
         def done(d: dict) -> None:
@@ -889,7 +897,13 @@ class DiagnoseDialog(QDialog):
             w.setLayout(row)
             self._trial_box.addWidget(w)
 
+    def _show_stop(self) -> None:
+        self.tabs.setTabEnabled(1, False)  # Keep the Stop control visible during tests.
+        self.stop_btn.setEnabled(True)
+        self.stop_btn.show()
+
     def _trials_finished(self) -> None:
+        self.tabs.setTabEnabled(1, True)
         self.mode.setEnabled(True)
         self.symptom.setEnabled(True)
         self.try_btn.setEnabled(True)

@@ -700,20 +700,10 @@ renderer). It says plainly when a cause has **no fix under Proton** (anti-cheat,
 lacks, an old crack patching Windows code — the Black Ops II case) and when **nothing** in the logs matches,
 instead of guessing.
 
-**Local script repairs.** If a traceback points to an installed script, **Review script repair** shows
-the file, line and exact replacement. Applying it saves a private backup first. Launch the game to verify
-a manual edit. **Undo last script repair** is in Diagnose on desktop and Repair history in couch mode.
-Undo checks the game build and contents so later player edits are preserved.
-
-For startup failures, **Fix my game → Deep** can edit installed scripts during testing. It first reproduces
-the error, follows up to three distinct failing lines, then requires two launches to reach the main menu
-without the error. Failed or stopped tests roll back the whole chain. After an interruption the app checks
-pending backups on startup. Quick, Standard and background checks leave scripts alone.
-
-These rules run locally without AI. They cover specific Python and Ren’Py compatibility errors, JavaScript,
-Lua and Godot API changes, and unambiguous asset references in those scripts. They require writable UTF-8
-source files up to 512 KiB under the game executable’s directory. Compiled executables, DLLs, archives and
-encrypted scripts are outside the script editor’s scope. Shared repair reports omit source and file paths.
+**Super Deep** is locked while we work on advanced Proton checks and script repairs.
+Quick, Standard and Deep remain available and leave game scripts unchanged. If an earlier build
+edited a script, **Undo last script repair** remains available in Diagnose on desktop and in
+Repair history in couch mode. Recovery checks for interrupted repairs still run at startup.
 
 *Learning on this computer:* every fix the assistant applies is followed up by the game's next start. A fix that
 did not help a game ranks lower for it next time ("✗ You tried this for this game before"); one that fixed other

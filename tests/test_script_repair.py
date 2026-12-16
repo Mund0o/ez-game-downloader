@@ -17,6 +17,12 @@ SOURCE = b"\xef\xbb\xbfids = xrange(9)  # secret source\r\nitems = db.iteritems(
 
 
 @pytest.fixture
+def preview_build(monkeypatch):
+    """Exercise the unreleased editor without unlocking it for users."""
+    monkeypatch.setattr(sr, "SUPER_DEEP_READY", True)
+
+
+@pytest.fixture
 def entry(tmp_path):
     exe = tmp_path / "demo.exe"
     exe.write_bytes(b"MZ")
@@ -96,7 +102,7 @@ async def preview(core, eid):
     return finding["fix"]["value"]
 
 
-async def test_preview_backup_preserve_user_edits_and_undo(core, tmp_path):
+async def test_preview_backup_preserve_user_edits_and_undo(preview_build, core, tmp_path):
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
     path = root / "Game/main.py"
     token = await preview(core, e.id)
@@ -156,11 +162,11 @@ def simulate(core, monkeypatch, path, responses):
     return calls
 
 
-async def test_deep_two_errors_verified_and_undo(core, tmp_path, monkeypatch):
+async def test_deep_two_errors_verified_and_undo(preview_build, core, tmp_path, monkeypatch):
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
     path = root / "Game/main.py"
     calls = simulate(core, monkeypatch, path, [ERROR, SECOND, "menu", "menu"])
-    result = await core.fix_my_game(e.id, mode="deep")
+    result = await core.fix_my_game(e.id, mode="super_deep")
     once = SOURCE.replace(b"xrange", b"range")
     twice = once.replace(b"db.iteritems()", b"iter(db.items())")
     assert calls == [SOURCE, once, twice, twice]
@@ -173,7 +179,7 @@ async def test_deep_two_errors_verified_and_undo(core, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("responses", [[ERROR, "menu", "crash"], [ERROR, "recurs"], ["other"], [SECOND],
                                        ["menu"], [ERROR, "menu", SECOND], [ERROR + "\n" + SECOND]])
-async def test_no_unverified_script_is_kept(core, tmp_path, monkeypatch, responses):
+async def test_no_unverified_script_is_kept(preview_build, core, tmp_path, monkeypatch, responses):
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
     path = root / "Game/main.py"
     calls = simulate(core, monkeypatch, path, responses)
@@ -186,11 +192,11 @@ async def test_no_unverified_script_is_kept(core, tmp_path, monkeypatch, respons
     assert not sr.backups(core.paths.data, e.id)
 
 
-async def test_deep_stop_restores(core, tmp_path, monkeypatch):
+async def test_deep_stop_restores(preview_build, core, tmp_path, monkeypatch):
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
     path = root / "Game/main.py"
     simulate(core, monkeypatch, path, [ERROR, "stop"])
-    result = await core.fix_my_game(e.id, mode="deep")
+    result = await core.fix_my_game(e.id, mode="super_deep")
     assert result["status"] == "cancelled"
     assert core.library.script_trial is None and path.read_bytes() == SOURCE
     assert not sr.backups(core.paths.data, e.id)
@@ -205,7 +211,7 @@ def test_game_absolute_path_only(entry, tmp_path):
         assert not sr.trial_plans(entry, {"text": ERROR.replace("main.py", name)})
 
 
-async def test_live_investigation_and_integrity_check(core, tmp_path, monkeypatch):
+async def test_live_investigation_and_integrity_check(preview_build, core, tmp_path, monkeypatch):
     from ezgd.installation import integrity
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE})
     d = await core.diagnose_game(e.id, evidence={"text": ERROR, "extra": ""})
@@ -223,11 +229,11 @@ async def test_live_investigation_and_integrity_check(core, tmp_path, monkeypatc
     assert len((await core.integrity_report(e.id)).issues) == 2
 
 
-async def test_real_launch_failure_restores_deep_edit(core, tmp_path, monkeypatch):
+async def test_real_launch_failure_restores_deep_edit(preview_build, core, tmp_path, monkeypatch):
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
     path = root / "Game/main.py"
     simulate(core, monkeypatch, path, [ERROR, "menu", "menu"])
-    result = await core.fix_my_game(e.id, mode="deep")
+    result = await core.fix_my_game(e.id, mode="super_deep")
     assert path.read_bytes() != SOURCE
     core._update_attempt(result["attempt"], "automatic", False)
     await core._rollback_failed_start(e.id, result["attempt"])
@@ -259,3 +265,26 @@ def test_pending_multi_file_rollback_preserves_only_external_edits(entry, tmp_pa
 def test_skip_renpy_dialogue(entry, tmp_path):
     (tmp_path / "game.rpy").write_text('"""\n    $ a = xrange(2)\n"""')
     assert sr.propose(entry, "game.rpy", 2, ERROR) is None
+
+
+async def test_super_deep_locked_but_recovery_available(core, tmp_path):
+    e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
+    patch = sr.propose(e, "main.py", 1, ERROR)
+    d = await core.diagnose_game(e.id)
+    assert not any(f["key"].startswith("script-patch:") for f in d["findings"])
+    assert "xrange → range" not in str(d)
+    with pytest.raises(SourceError, match="work in progress"):
+        await core.fix_my_game(e.id, mode="super_deep")
+    with pytest.raises(SourceError, match="work in progress"):
+        await core.apply_fix(e.id, "script_patch", patch.token)
+    with pytest.raises(SourceError, match="work in progress"):
+        await core._test_script_chain(e.id, lambda *a: None, {patch.token})
+    assert (root / "Game/main.py").read_bytes() == SOURCE
+    assert not sr.backups(core.paths.data, e.id)
+
+    # A backup from an earlier build can still be restored.
+    tx = sr.Transaction(core.paths.data, e)
+    tx.add(patch)
+    tx.keep()
+    await core.undo_script_repair(e.id)
+    assert (root / "Game/main.py").read_bytes() == SOURCE
