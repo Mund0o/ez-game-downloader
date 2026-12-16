@@ -611,12 +611,14 @@ class LibraryManager:
         return rank(find_executables(root), root if root.is_dir() else root.parent, e.title, hint)
 
     def set_executable(self, entry_id: int, exe: Path | str) -> LibraryEntry:
-        e = self.get(entry_id)
+        return self._set_executable(self.get(entry_id), exe)
+
+    def _set_executable(self, e: LibraryEntry, exe: Path | str) -> LibraryEntry:
         exe = Path(exe)
         if not exe.is_file():
             raise LibraryError(f"{exe} is not a file")
         st = e.setup or {}
-        if st.get("state") in ("pending", "installing") and st.get("root") and entry_id not in self._installers \
+        if st.get("state") in ("pending", "installing") and st.get("root") and e.id not in self._installers \
                 and not is_within(exe, st["root"]):
             # the repack was installed some other way (its setup.exe run by hand): the game is there now
             game_dir = exe.parent
@@ -672,8 +674,9 @@ class LibraryManager:
                 raise LibraryError(f"{p} is not a folder")
             e.install_path = str(p)
         if executable:
-            self.set_executable(entry_id, executable)
-            e = self.get(entry_id)
+            # Keep the chosen root on this entry. Reloading it would default to the executable's subfolder.
+            e.status = LibraryStatus.INSTALLED
+            return self._set_executable(e, executable)
         if not e.install_path:
             raise LibraryError("Choose the installation folder first.")
         e.status = LibraryStatus.INSTALLED

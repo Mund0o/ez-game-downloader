@@ -587,3 +587,23 @@ async def test_leftover_archives_are_listed_and_deleted(tmp_path, app_paths):
         assert d == {"files": 2, "freed": 1010} and not a.exists() and not a.parent.exists() and outside.exists()
     finally:
         await core.shutdown()
+
+
+def test_mark_installed_keeps_chosen_folder_above_nested_executable(library, tmp_path):
+    archive = tmp_path / "Game.zip"
+    archive.touch()
+    entry = library.import_folder("Game", archive)
+    root = tmp_path / "Installed Game"
+    exe = root / "bin" / "Win64" / "Game.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+
+    with pytest.raises(LibraryError):
+        library.mark_installed(entry.id, root, exe.parent / "missing.exe")
+    assert not library.get(entry.id).install_path
+
+    library.mark_installed(entry.id, root, exe)
+    saved = library.get(entry.id)
+    assert saved.status is LibraryStatus.INSTALLED
+    assert saved.install_path == str(root)
+    assert saved.executable == str(exe)
