@@ -72,7 +72,7 @@ async def deep_run(core, tmp_path, monkeypatch):
     result = await core.fix_my_game(e.id, symptom="no_start", mode="deep")
     assert result["status"] == "not_fixed"
     history = core.repair_history(e.id)
-    assert history["benchmark"] is None and not script_repair.SUPER_DEEP_READY
+    assert script_repair.SUPER_DEEP_READY and history["benchmark"]["after_deep"]["cases"] == 0
     assert history["recent"][-1]["deep_trials"]
     return e, root
 

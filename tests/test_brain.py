@@ -43,7 +43,8 @@ def assert_no_component_names(value):
         assert part not in text
 
 
-async def test_locked_default_and_missing_models(core, monkeypatch):
+async def test_locked_fallback_and_missing_models(core, monkeypatch):
+    monkeypatch.setattr(script_repair, "SUPER_DEEP_READY", False)
     assert not (await core.brain_control())["enabled"]
     with pytest.raises(SourceError, match="work in progress"):
         await core.brain_control("install")

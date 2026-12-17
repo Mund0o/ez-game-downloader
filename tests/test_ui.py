@@ -1748,6 +1748,8 @@ def test_script_preview_decline_apply_and_undo(ui, qtbot, tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("reduced", [False, True])
 def test_super_deep_preview(ui, qtbot, tmp_path, reduced, monkeypatch):
+    from ezgd.library import script_repair
+    monkeypatch.setattr(script_repair, "SUPER_DEEP_READY", False)
     from PySide6.QtWidgets import QLabel
     from ezgd.ui.dialogs.diagnose import DiagnoseDialog
     from test_release_fixes import install

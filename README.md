@@ -700,17 +700,17 @@ renderer). It says plainly when a cause has **no fix under Proton** (anti-cheat,
 lacks, an old crack patching Windows code — the Black Ops II case) and when **nothing** in the logs matches,
 instead of guessing.
 
-**Super Deep** is locked while we work on advanced Proton checks and script repairs.
+**Super Deep** is available as an opt-in experimental tab in Diagnose.
 Quick, Standard and Deep remain available and leave game scripts unchanged. If an earlier build
 edited a script, **Undo last script repair** remains available in Diagnose on desktop and in
 Repair history in couch mode. Recovery checks for interrupted repairs still run at startup.
 
-The experimental checks run only in development tests. Each trial uses a disposable game directory
+Start Super Deep manually for a trusted installation. Each trial uses a disposable game directory
 and a test prefix. These copies isolate file edits but do not confine a running game at the OS level.
 A menu check establishes startup only. Gameplay observations and player feedback are recorded separately.
-The release gate also disables sending Super Deep outcomes. This separate sharing option defaults to off.
+Sharing Super Deep outcomes is optional and defaults to off.
 
-**The Brain** is also behind the Super Deep lock. Once unlocked, choose **Install what is needed for The Brain**
+For Super Deep, choose **Install what is needed for The Brain**
 in Super Deep or Settings. Setup downloads about 1.32 GB on x64 Linux or Windows, verifies the
 download and turns on The Brain. Select **Pause installation** to stop and use the install button
 again to resume. Other modes need no downloads.
@@ -766,7 +766,7 @@ startup milestone can extend the budget by four launches at a time, up to 40. Th
 (`minutes` 1–180, default 45) limits new starts and gameplay sampling in trials. Preparation and
 cleanup may take longer. Custom Proton builds require a local name-to-fingerprint
 mapping in `diagnosis/trusted-protons.json`. Use `proton_checks.fingerprint` on a separately verified
-installation. A changed distribution needs a new fingerprint. Neither file unlocks the feature.
+installation. A changed distribution needs a new fingerprint.
 The offline tests include `tests/test_deep_history.py`, `tests/test_super_deep.py`, `tests/test_advanced.py` and
 `tests/test_super_deep_cases.py`. The encrypted vote and publication test
 runs with `node --test server/knowledge/outcomes.test.mjs` on Node with built-in SQLite.
@@ -1102,8 +1102,7 @@ its `.sig` file alongside it. The pack is for launches managed by the app with t
 It matches both Steam app ID and executable SHA-256. A failed startup within 60 seconds,
 before reaching the game, can quarantine the profile for that executable. The next start can
 use the previous signed profile if it differs. Explicit launch options take priority.
-Super Deep stays locked. Its additional experiments and script repair review are exclusive to
-that mode. A protection error calls for official runtime or publisher guidance.
+Super Deep has additional experiments and a separate script repair review. A protection error calls for official runtime or publisher guidance.
 
 Maintainers can issue an independent pack using a positive, increasing revision. Replace the
 example key with the verified game ID and lowercase digest. Only profile names listed in

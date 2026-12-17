@@ -19,7 +19,7 @@ from pathlib import Path
 from ezgd.library import game_files, repair_state
 
 # Release gate. Recovery of existing backups is always available.
-SUPER_DEEP_READY = False
+SUPER_DEEP_READY = True
 
 MAX_SIZE = 512 * 1024
 CONFIGS = {"settings.json", "config.json", "settings.ini", "gameusersettings.ini", "options.cfg"}

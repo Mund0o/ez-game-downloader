@@ -945,7 +945,9 @@ def test_couch_browser_stops_stepping_when_couch_mode_closes_under_it(ui, qtbot,
         cb.dlg.close()
 
 
-def test_super_deep_controller_preview(ui, qtbot):
+def test_super_deep_controller_preview(ui, qtbot, monkeypatch):
+    from ezgd.library import script_repair
+    monkeypatch.setattr(script_repair, "SUPER_DEEP_READY", False)
     win, _, _ = ui
     couch = _open_couch(win, qtbot)
     couch._repair_mode(None, "no_start")

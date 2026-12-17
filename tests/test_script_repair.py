@@ -271,7 +271,8 @@ def test_skip_renpy_dialogue(entry, tmp_path):
     assert sr.propose(entry, "game.rpy", 2, ERROR) is None
 
 
-async def test_super_deep_locked_but_recovery_available(core, tmp_path):
+async def test_super_deep_locked_but_recovery_available(core, tmp_path, monkeypatch):
+    monkeypatch.setattr(sr, "SUPER_DEEP_READY", False)
     e, root = install(core, tmp_path, {"Game/main.py": SOURCE}, log=LOG)
     patch = sr.propose(e, "main.py", 1, ERROR)
     d = await core.diagnose_game(e.id)

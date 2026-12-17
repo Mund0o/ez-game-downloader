@@ -87,7 +87,7 @@ def test_security_and_regressions():
     cases.append(("EZ-Proton-11-19-r1", good))
     assert trial_lab.regression(cases) == [("EZ-Proton-11-19-r1", "EZ-Proton-11-19-r2")]
     assert not trial_lab.regression(cases + [("EZ-Proton-11-19-r2", good)])
-    assert not script_repair.SUPER_DEEP_READY
+    assert script_repair.SUPER_DEEP_READY
 
 
 def test_signed_profile_rollback(tmp_path, monkeypatch):

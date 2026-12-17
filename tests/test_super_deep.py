@@ -286,9 +286,9 @@ def test_verified_rates_require_signature_and_threshold(tmp_path):
     assert not crowd.signed_rates(path, server.sign)
 
 
-def test_release_lock(core, tmp_path):
+def test_release_access_and_safety(core, tmp_path):
     from ezgd.library.super_deep import safe_args
-    assert sr.SUPER_DEEP_READY is False
+    assert sr.SUPER_DEEP_READY is True
     assert not core.settings.settings.share_super_deep_outcomes
     assert safe_args("PROTON_USE_WINED3D=1 %command% -windowed")
     assert not safe_args("bash %command%")

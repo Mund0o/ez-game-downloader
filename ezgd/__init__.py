@@ -1,5 +1,5 @@
 """EZ Game Downloader."""
 
-__version__ = "0.6.21"
+__version__ = "0.6.22"
 APP_NAME = "EZGameDownloader"
 APP_DISPLAY_NAME = "EZ Game Downloader"
