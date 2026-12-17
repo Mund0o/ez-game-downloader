@@ -1065,6 +1065,28 @@ MangoHud (offered once installed).
 
 Open a game in **Library** and press **Play**. The ⚙ button opens Steam-style **Properties**.
 
+**EZ-Proton** is an optional x86-64 Linux runner. In **Settings → Library & launching**, click
+**Install EZ-Proton**. Choose it under **Properties → Compatibility → Proton version** for the game
+you want to try. Switch that field back to the previous version to undo the selection. Steam may
+need a restart to show the new tool in its own list.
+
+The app verifies the pinned [GE-Proton 11-19 release](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-19)
+and builds one runner in Steam’s `compatibilitytools.d`. It keeps GE’s Wine, graphics components,
+prefix version and protonfixes. The EZ launcher recognizes numeric game IDs for GE’s controller
+and CPU settings while keeping Steam’s own game ID authoritative. With Proton logging enabled,
+launches without a Steam game ID write a separate `steam-ez-*.log` per prefix.
+
+To build the standalone archive, run `packaging/build_ez_proton.sh` from the repository root
+with Python 3.12 or 3.13. Pass the GE tarball as the first argument for an offline build.
+The archive and SHA-512 file go in `dist/`. Update the pinned release and review the launcher
+changes in `ezgd/platform/ez_proton.py` when rebasing on GE. Increment the revision for each
+new EZ patch set so earlier versions remain selectable.
+
+After extracting the archive, run `packaging/test_ez_proton.sh /path/to/EZ-Proton-11-19-r1`
+to launch Wine’s command prompt twice and check both game ID formats and log names. The
+test uses Bubblewrap with a temporary home and no network. GE may report an unavailable
+upscaler catalog during this offline test.
+
 **General → Launch options** use Steam's syntax:
 
 | You type | What runs |

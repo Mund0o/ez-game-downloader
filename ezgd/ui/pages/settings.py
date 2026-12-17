@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
 
 from ezgd.core.fsutil import format_bytes
 from ezgd.core.settings import ACCENTS
+from ezgd.platform import ez_proton
 from ezgd.ui import theme
 from ezgd.ui.dialogs.download_options import folder_row
 from ezgd.ui.dialogs.misc import EventsDialog, open_folder
@@ -496,6 +497,16 @@ class SettingsPage(QWidget):
         self._steam_friends_row(f)
         self.env_label = label("", "small", wrap=True)
         f.addRow("", self.env_label)
+        self.ez_busy = False
+        if ez_proton.supported():
+            ez_row = QHBoxLayout()
+            ez_row.setContentsMargins(0, 0, 0, 0)
+            ez_row.addWidget(label(f"{ez_proton.NAME} · Based on {ez_proton.BASE} with controller and logging "
+                                   f"fixes. Choose it per game in Properties. Download is {format_bytes(ez_proton.SIZE)}.",
+                                   "small", wrap=True), 1)
+            self.ez_btn = button("Install EZ-Proton", "download", "ghost", on_click=self._install_ez)
+            ez_row.addWidget(self.ez_btn)
+            f.addRow("EZ-Proton", ez_row)
         grow = QHBoxLayout()
         grow.setContentsMargins(0, 0, 0, 0)
         self.ge_info = label("Checking for GE-Proton updates…", "small", wrap=True)
@@ -879,6 +890,29 @@ class SettingsPage(QWidget):
         else:
             self.ge_info.setText("Could not check GitHub for GE-Proton (offline?).")
 
+    def ez_proton_progress(self, progress) -> None:
+        if self.ez_busy:
+            self.ez_btn.setText("Building…" if progress == "building" else f"Downloading {progress}%")
+
+    def _install_ez(self) -> None:
+        self.ez_busy = True
+        self.ez_btn.setEnabled(False)
+        self.ez_btn.setText("Downloading…")
+
+        def done(name: str) -> None:
+            self.ez_busy = False
+            self.ez_btn.setText("Installed")
+            self.actions.toasts.show(f"{name} installed", "Choose it per game in Properties.", "success")
+            self.bridge.call(self.bridge.core.library_environment(), self._env, owner=self)
+
+        def failed(err) -> None:
+            self.ez_busy = False
+            self.ez_btn.setText("Try again")
+            self.ez_btn.setEnabled(True)
+            self.actions.fail("EZ-Proton", err)
+
+        self.bridge.call(self.bridge.core.install_ez_proton(), done, failed, owner=self)
+
     def _install_ge(self) -> None:
         self.ge_btn.setEnabled(False)
         self.ge_btn.setText("Downloading…")
@@ -967,6 +1001,10 @@ class SettingsPage(QWidget):
         parts = []
         parts.append(f"Steam: {env['steam_root']}" if env.get("steam_root") else "Steam: not found")
         if env.get("linux"):
+            if ez_proton.supported() and not self.ez_busy:
+                installed = ez_proton.NAME in env.get("protons", [])
+                self.ez_btn.setEnabled(not installed)
+                self.ez_btn.setText("Installed" if installed else "Install EZ-Proton")
             parts.append("Proton: " + (", ".join(env["protons"]) if env.get("protons") else "none found"))
             parts.append("Wine: " + ("installed" if env.get("wine") else "not installed"))
         self.env_label.setText(" · ".join(parts))

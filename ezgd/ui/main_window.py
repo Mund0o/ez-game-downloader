@@ -525,6 +525,8 @@ class MainWindow(QMainWindow):
             self._wishlist_timer.start()
         elif name == "saves_changed":
             pages["library"].saves_changed(payload)
+        elif name == "ez_proton_install":
+            pages["settings"].ez_proton_progress(payload)
         elif name in ("app_update", "app_update_progress"):
             pages["settings"].app_update_event(name, payload)
 

@@ -230,6 +230,7 @@ class AppCore:
         self._soon_tasks: set[asyncio.Task] = set()    # (_soon: the loop holds its tasks only weakly)
 
         self.bucket = TokenBucket(s.http_speed_limit_kbps * 1024)
+        self._ez_proton_lock = asyncio.Lock()
         self.http_engine = HttpEngine(self.client, self.bucket, max_retries=s.http_max_retries)
         self.torrents: TorrentEngine | None = None
         self.torrent_error: str | None = None
@@ -2004,6 +2005,35 @@ class AppCore:
         newer = bool(rel and (newest_local is None or pi.ge_version(rel.tag) > pi.ge_version(newest_local)))
         return {"latest": rel.tag if rel else None, "size": rel.size if rel else 0, "installed": have,
                 "newest_installed": newest_local, "newer_available": newer}
+
+    async def install_ez_proton(self) -> str:
+        """Build the app's reviewed EZ-Proton revision only when the player requests it."""
+        from ezgd.downloads.models import DownloadKind, DownloadTask
+        from ezgd.platform import ez_proton as ez, proton_install as pi
+        if not ez.supported():
+            raise pi.ProtonInstallError("EZ-Proton requires x86-64 Linux.")
+        async with self._ez_proton_lock:
+            root = self.library.steam_root()
+            if root is None and self.settings.settings.steam_root:
+                raise pi.ProtonInstallError("Check the Steam folder in Settings before installing EZ-Proton.")
+            directory = pi.compat_dir(root)
+            if not await asyncio.to_thread(ez.installed, directory):
+                task = DownloadTask(id=None, kind=DownloadKind.HTTP, title=ez.NAME, uri=ez.URL,
+                                    dest_dir=str(self.paths.cache / "ez-proton"), filename=ez.ARCHIVE,
+                                    expected_checksum=f"sha512:{ez.SHA512}")
+
+                def progress(t) -> None:
+                    self.emit("ez_proton_install", min(100, t.downloaded_bytes * 100 // ez.SIZE))
+
+                archive = await self.http_engine.run(task, progress, lambda _t: None)
+                try:
+                    self.emit("ez_proton_install", "building")
+                    await asyncio.to_thread(ez.build, Path(archive), directory)
+                finally:
+                    Path(archive).unlink(missing_ok=True)
+            self.library.protons(refresh=True)
+            self.emit("settings_changed", "protons")
+            return ez.NAME
 
     async def install_ge_proton(self) -> str:
         """Download (SHA-512 verified) and install the latest GE-Proton; returns its name."""

@@ -179,6 +179,9 @@ def find_proton_versions(steam_root: Path | None) -> list[ProtonInstall]:
     custom_dirs = [] if os.environ.get("EZGD_STEAM_ROOT") else [Path.home() / ".steam" / "root" / "compatibilitytools.d"]
     if steam_root:
         custom_dirs.insert(0, steam_root / "compatibilitytools.d")
+    elif not os.environ.get("EZGD_STEAM_ROOT"):
+        from ezgd.platform.proton_install import compat_dir
+        custom_dirs.append(compat_dir(None))
     for cd in custom_dirs:
         if cd.is_dir():
             for d in cd.iterdir():
@@ -191,7 +194,9 @@ def _proton_sort_key(p: ProtonInstall):
     """Default preference: custom builds (e.g. GE-Proton, usually best for non-Steam games),
     then Proton Experimental, then official releases — newest first within each group."""
     nums = [-int(x) for x in re.findall(r"\d+", p.name)]
-    if p.path.parent.name == "compatibilitytools.d":
+    if p.name.startswith("EZ-Proton-"):
+        group = 3  # explicit choice, preserve the player's current default when adding EZ-Proton
+    elif p.path.parent.name == "compatibilitytools.d":
         group = 0
     elif "experimental" in p.name.lower():
         group = 1

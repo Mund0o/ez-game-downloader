@@ -163,6 +163,28 @@ def test_cards_name_the_source_and_password(ui, qtbot):
     assert chip.text().startswith("🔒") and "online-fix.me" in chip.toolTip()
 
 
+def test_settings_ez_proton_install(ui, qtbot, monkeypatch, routes, tmp_path):
+    from ezgd.platform import ez_proton as ez
+    from test_ez_proton import ge_archive
+    if not ez.supported():
+        pytest.skip("x86-64 Linux runner")
+    win, core, _ = ui
+    steam = tmp_path / "Steam"
+    (steam / "steamapps").mkdir(parents=True)
+    win.bridge.run_sync(core.set_setting("steam_root", str(steam)))
+    archive = ge_archive(monkeypatch)
+    routes.add_handler(ez.URL, lambda req: httpx.Response(200, stream=httpx.ByteStream(archive),
+                                                         headers={"Content-Length": str(len(archive))}))
+    win.navigate("settings")
+    page = win.pages["settings"]
+    assert page.ez_btn.isEnabled() and not (steam / "compatibilitytools.d").exists()
+    page.ez_btn.click()
+    assert not page.ez_btn.isEnabled()
+    qtbot.waitUntil(lambda: page.ez_btn.text() == "Installed", timeout=10000)
+    qtbot.waitUntil(lambda: ez.NAME in page.env_label.text(), timeout=5000)
+    assert not page.ez_btn.isEnabled() and ez.installed(steam / "compatibilitytools.d")
+
+
 def test_settings_apply_live(ui, qtbot):
     win, core, _ = ui
     win.navigate("downloads")

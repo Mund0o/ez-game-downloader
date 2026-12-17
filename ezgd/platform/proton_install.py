@@ -15,6 +15,7 @@ import shutil
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 RELEASES = "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest"
 
@@ -82,7 +83,7 @@ def ge_version(name: str) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def extract(tarball: Path, steam_root: Path | None, tag: str) -> Path:
+def extract(tarball: Path | BinaryIO, steam_root: Path | None, tag: str) -> Path:
     """Extract a GE-Proton tarball into compatibilitytools.d; returns the new tool folder.
 
     The archive must hold exactly one folder, named after the release (``GE-Proton11-7`` or, since GE-Proton 11,
@@ -93,7 +94,8 @@ def extract(tarball: Path, steam_root: Path | None, tag: str) -> Path:
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
     try:
-        with tarfile.open(tarball, "r:gz") as tf:
+        with (tarfile.open(tarball, "r:gz") if isinstance(tarball, Path) else
+              tarfile.open(fileobj=tarball, mode="r:gz")) as tf:
             tops = {m.name.lstrip("./").split("/", 1)[0] for m in tf.getmembers()} - {""}
             if len(tops) != 1 or not belongs_to(next(iter(tops)), tag):
                 raise ProtonInstallError(f"Unexpected archive layout: expected one {tag} folder, found "
