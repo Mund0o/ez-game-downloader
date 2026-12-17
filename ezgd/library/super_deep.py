@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ezgd.library import advanced, crowd, engine_repairs, proton_checks, repair_state, repairs, script_repair, trial_lab as lab
 from ezgd.library import deep_history, diagnose, environment_repair as recovery, game_profiles, probes, repair_planner
-from ezgd.library import script_lab, source_trace, anticheat, repair_research
+from ezgd.library import script_lab, source_trace, anticheat, repair_research, investigation
 from ezgd.platform.ez_profiles import OPTIONS as EZ_OPTIONS
 from ezgd.platform.proton import COMPAT_OPTIONS
 from ezgd.sources.base import SourceError
@@ -105,6 +105,12 @@ class Session:
         self.limits = limits
         self.default_tool = core.settings.settings.proton_version
         self.alternative = None
+        self.recovering = False
+        self.focus = ("unknown", "", "")
+        self.focus_ev = None
+        self.loader_cache = {}
+        self.reviews = set()
+        self.rank_seconds = 60.0
         self.scratch = core.paths.data / "diagnosis" / "lab"
         self.build = repair_state.build(entry)
         self.patches, self.events = [], []
@@ -187,7 +193,7 @@ class Session:
                 candidates.append(tool)
         return candidates
 
-    async def recover_runner(self, tools, diagnosis, verdict, inventory, history):
+    async def recover_runner(self, tools, diagnosis, verdict):
         """The original runner cannot be used. Keep its identity separate from every verified test."""
         report = self.report
         prefix = self.library.prefix_dir(self.eid)
@@ -215,7 +221,9 @@ class Session:
         self.tools.update(t.name for t in tools)
         self.runners = {t.name: t for t in tools}
         self.original_runner = None
+        self.recovering = True
         base = winner = None
+        best = -1
         for tool in tools:
             if self.budget - self.used < self.confirmations:
                 break
@@ -234,29 +242,22 @@ class Session:
             if lab.menu(trial):
                 winner = dict(label=tool.name, overrides=ov)
                 break
-            if (trial["outcome"] in ("crashed", "exited", "symptom") or trial.get("stuck")) and base is None:
-                base = (tool, trial, self.last_ev, self.evidence)
+            if trial["outcome"] in ("crashed", "exited", "symptom") or trial.get("stuck"):
+                signal = investigation.signature(self.last_ev, trial)
+                score = (2 if signal[0] != "loader" else 0) + int("drawing frames" in trial.get("progress", ()))
+                if score > best:
+                    best = score
+                    base = (tool, trial, self.last_ev, self.evidence, self.plans, self.repeated, self.last_source)
+        self.recovering = False
         if not base and not winner:
             return dict(verdict, reason=(reason or diagnosis["summary"]) +
                         " No verified alternative completed repeated menu checks.")
         if not winner:
-            self.alternative, trial, self.base_ev, self.evidence = base
-            self.last_ev = self.base_ev
-            self.original_error = self.evidence
-            self.baseline = {k: trial[k] for k in ("outcome", "picture", "progress", "exit_code") if k in trial}
-            self.set_profile(inventory, history)
-            self.initial, fresh = await self.follow(self.base_ev)
-            report.update(await asyncio.to_thread(proton_checks.scan, self.entry, prefix, self.alternative,
-                                                  self.original_error))
-            for key in ("findings", "generated", "generated_deep"):
-                fresh[key] = fresh.get(key, []) + diagnosis.get(key, [])
-            winner, report["regressions"] = await self.settings(fresh, trial)
-            if not winner:
-                rows = await asyncio.to_thread(proton_checks.load_report, self.entry, prefix, tools,
-                                               self.original_error, self.core._trial_cancel)
-                report["load_failures"] = rows or loads
-                cause = proton_checks.load_reason(rows) or reason or fresh["summary"]
-                return dict(verdict, reason=f"{cause} Tested {self.used} isolated launches. No repair passed verification.")
+            # Resume the common pipeline with a coherent snapshot of the best verified baseline.
+            (self.alternative, trial, self.last_ev, self.evidence, self.plans,
+             self.repeated, self.last_source) = base
+            self.original_runner = self.alternative.name
+            return trial
         ov = self.with_runner(winner["overrides"])
         await self.verify_source()
         if not self.supported(ov):
@@ -296,6 +297,7 @@ class Session:
             trial._profile_dirs = self.profile_dirs
             if self.seed:
                 trial._recovery_prefix = self.seed
+            trial._loader_focus = self.focus[1] if self.focus[0] == "loader" else ""
             if self.need_detail and not self.used_detail and cand["overrides"]:
                 kw["deep"] = True
                 self.used_detail = True
@@ -338,7 +340,7 @@ class Session:
             self.plans = script_repair.trial_plans(trial, ev)
             self.last_source = None
             if (self.core.settings.settings.brain_code_repairs and self.core.settings.settings.brain_enabled
-                    and not cand["overrides"] and not self.patches and not self.plans and not lab.menu(run)):
+                    and (not cand["overrides"] or self.recovering) and not self.patches and not self.plans and not lab.menu(run)):
                 self.last_source = source_trace.trace(trial, ev)
             return run
 
@@ -483,6 +485,9 @@ class Session:
             if current != self.binary:
                 raise ValueError("The executable changed during verification.")
         self.guard()
+        if self.alternative:
+            await asyncio.to_thread(self.check_tool, self.with_runner({}), self.core._trial_cancel)
+            self.guard()
 
     async def commit_patches(self):
         await self.verify_source()
@@ -534,7 +539,8 @@ class Session:
         if not ov or set(ov) - {"launch_args", "compat", "proton_version", "winetricks",
                                 "executable", "edits", "registry"}:
             return False
-        if (self.patches and "executable" in ov) or (self.seed and ("proton_version" in ov or "executable" in ov)):
+        if (self.patches and "executable" in ov) or (self.seed and ("executable" in ov or (
+                "proton_version" in ov and ov["proton_version"] != getattr(self.alternative, "name", None)))):
             return False
         if ov.get("proton_version") and ov["proton_version"] not in self.tools:
             return False
@@ -779,6 +785,40 @@ class Session:
         if self.previous and self.profile_scores.get(self.previous) != 100:
             self.previous = ""
 
+    async def inspect_failure(self, ev, run):
+        self.focus_ev = ev
+        self.focus = investigation.signature(ev, run)
+        kind, name, code = self.focus
+        if kind != "loader":
+            return
+        if name not in self.loader_cache:
+            rows = await asyncio.to_thread(
+                proton_checks.load_report, self.entry, self.library.prefix_dir(self.eid),
+                self.runners.values(), "Failed to load " + name, self.core._trial_cancel)
+            self.loader_cache[name] = rows
+        rows = self.loader_cache[name]
+        if rows:
+            self.report["load_failures"] = rows
+        if ev.get("lookups"):
+            self.report.setdefault("lookup_history", []).append(ev["lookups"])
+
+    async def order_tests(self, candidates):
+        """Spend the shared ranking allowance once per distinct failure, never per retry."""
+        remaining = min(self.rank_seconds, self.deadline - time.monotonic() - 30)
+        if (len(candidates) > 1 and self.focus not in self.reviews
+                and not self.core._trial_cancel.is_set() and remaining > 0):
+            self.reviews.add(self.focus)
+            started = time.monotonic()
+            try:
+                async with asyncio.timeout(remaining):
+                    await self.core.brain.rank(self, candidates)
+            except TimeoutError:
+                self.report["notes"].append("The Brain timed out. Continuing in the usual test order.")
+            finally:
+                self.rank_seconds -= time.monotonic() - started
+            self.core._check_stop()
+        candidates.sort(key=lambda c: investigation.relevance(c, self.focus, self.report))
+
     async def settings(self, diagnosis, baseline):
         current = self.alternative or self.library._proton_for(self.entry)
         versions = [(current.name, baseline)] if current else []
@@ -814,15 +854,8 @@ class Session:
                     choices[key] = option
                     candidates.append(option)
         candidates.sort(key=lambda c: -votes.get(repair_state.digest(c["overrides"]), 0))
-        # Optional ranking must leave time for tests and their confirmations.
-        remaining = self.deadline - time.monotonic() - 30
-        if not self.core._trial_cancel.is_set() and remaining > 0:
-            try:
-                async with asyncio.timeout(min(60, remaining)):
-                    await self.core.brain.rank(self, candidates)
-            except TimeoutError:
-                self.report["notes"].append("The Brain timed out. Continuing in the usual test order.")
-            self.core._check_stop()
+        await self.inspect_failure(self.base_ev, baseline)
+        await self.order_tests(candidates)
         # Verified matches and negative feedback take precedence over a speculative ranking.
         if not self.layers:
             candidates.sort(key=lambda c: -votes.get(repair_state.digest(c["overrides"]), 0))
@@ -855,7 +888,7 @@ class Session:
             if not queue:
                 break
             candidate = queue.pop(0)
-            ov = candidate["overrides"]
+            ov = self.with_runner(candidate["overrides"])
             key = repair_state.digest(ov)
             if key in self.tried or not self.supported(ov) or self.defer_retry(ov):
                 continue
@@ -865,7 +898,7 @@ class Session:
             if version and not lab.menu(run):
                 versions.append((version, run))
             if lab.menu(run):
-                reduced = await self.reduce_setup(ov)
+                reduced = self.with_runner(await self.reduce_setup(ov))
                 confirmed = await self.confirm(candidate["label"], reduced)
                 if not confirmed and reduced != ov and self.budget - self.used >= self.confirmations:
                     reduced = ov
@@ -875,21 +908,28 @@ class Session:
                     if version and key in choices:
                         versions.append((version, run))
                         await self.narrow_regression(versions, choices)
-                    winner = candidate if reduced == ov else dict(label="Reduced setup", overrides=reduced)
+                    winner = dict(candidate, overrides=ov) if reduced == ov else dict(label="Reduced setup", overrides=reduced)
                     break
                 continue
             if run["outcome"] not in ("crashed", "exited", "symptom") and not run.get("stuck"):
                 continue
             failed.append(run)
+            previous = self.focus
+            await self.inspect_failure(self.last_ev, run)
+            self.report.setdefault("observations", []).append(dict(
+                trial=self.used, failure=self.focus, repeated=investigation.same(previous, self.focus)))
             more, fresh = await self.follow(self.last_ev)
             more.extend(candidate for candidate in fresh.get("generated", []) + fresh.get("generated_deep", [])
                         if candidate.get("effectiveness", 0) > 0 and candidate.get("overrides"))
+            if not investigation.same(previous, self.focus):
+                await self.order_tests(queue)
             if not more:
                 continue
             # A new symptom after progress can require retaining the preceding changes.
-            progress = len(run.get("progress", [])) > len(baseline.get("progress", []))
-            changed = lab.advanced_past(self.base_ev, self.last_ev)
-            milestone = (tuple(run.get("progress", [])), lab.failures(self.last_ev))
+            progress = (self.focus[0] == "unknown" and self.report["primary_failure"][0] == "unknown"
+                        and len(run.get("progress", [])) > len(baseline.get("progress", [])))
+            changed = investigation.advanced(self.report["primary_failure"], self.focus, self.base_ev, self.last_ev)
+            milestone = self.focus
             if ((progress or changed) and milestone not in self.milestones and self.adaptive):
                 self.milestones.add(milestone)
                 self.budget = min(40, self.budget + 4)
@@ -907,6 +947,7 @@ class Session:
                                                overrides=combined, combined=True))
                 next_steps.append(action)
             queue[:0] = next_steps
+            queue.sort(key=lambda c: investigation.relevance(c, self.focus, self.report))
         if winner and set(winner["overrides"]) == {"proton_version"}:
             # Use the newest passing version inside the tested regression range.
             boundaries = lab.regression(versions)
@@ -930,6 +971,13 @@ class Session:
                 self.stage = Path(stage)
                 with ExitStack() as self.resources:
                     verdict = await self.investigate(diagnosis, symptom, before)
+                if self.alternative and verdict["status"] == "fixed":
+                    # A confirmed standalone layer (folders, asset, script, prefix) used this
+                    # runner too. Keep its existing follow-up keys and rollback tracking.
+                    self.library.update(self.eid, proton_version=self.alternative.name)
+                    self.entry = self.library.get(self.eid)
+                    verdict["applied"].append("Selected " + self.alternative.name)
+                    verdict.update(status="trying", verify_play=True)
                 if verdict["status"] == "fixed" and symptom in {"crash_later", "load_save", "controller",
                                                                "online", "slow", "no_sound"}:
                     verdict.update(status="trying", verify_play=True,
@@ -958,18 +1006,19 @@ class Session:
     async def rebuild(self):
         prefix = self.library.prefix_dir(self.eid)
         if (not prefix.is_dir() or self.entry.launch_method not in ("auto", "proton", "steam")
-                or not self.library._proton_for(self.entry)
+                or not (self.alternative or self.library._proton_for(self.entry))
                 or self.budget - self.used < self.confirmations):
             return
         cancel = self.core._trial_cancel
         self.guard()
-        await asyncio.to_thread(self.check_tool, {}, cancel)
+        await asyncio.to_thread(self.check_tool, self.with_runner({}), cancel)
         await asyncio.to_thread(self.core._protect_saves, self.eid)
         tmp = self.resources.enter_context(tempfile.TemporaryDirectory(dir=prefix.parent))
         self.seed = Path(tmp) / "fresh"
         try:
             verbs = [row["verb"] for row in self.report["runtime"]]
-            stamp = await asyncio.to_thread(recovery.build_prefix, self.library, self.eid, self.seed, verbs, cancel)
+            stamp = await asyncio.to_thread(recovery.build_prefix, self.library, self.eid, self.seed, verbs, cancel,
+                                           **({"runner": self.alternative.name} if self.alternative else {}))
             if not lab.menu(await self.test("Fresh Proton environment")):
                 self.pending_seed = (self.seed, stamp)
                 return
@@ -1081,8 +1130,11 @@ class Session:
             self.confirmations = max(4, self.confirmations)
         alternatives = await asyncio.to_thread(self.alternatives)
         if alternatives is not None:
-            return await self.recover_runner(alternatives, diagnosis, verdict, inventory, history)
-        base = await self.test("Reproduce in an isolated installation")
+            base = await self.recover_runner(alternatives, diagnosis, verdict)
+            if "status" in base:
+                return base
+        else:
+            base = await self.test("Reproduce in an isolated installation")
         if intermittent or report.get("changes") or report.get("profile", "").startswith("changed"):
             for _ in range(2 if intermittent else 1):
                 if not lab.menu(base):
@@ -1098,6 +1150,9 @@ class Session:
         report["api_trials"] = self.api_trials
         report["api_blockers"] = sorted(self.blockers)[:20]
         self.base_ev = self.last_ev
+        self.focus = investigation.signature(self.base_ev, base)
+        self.focus_ev = self.base_ev
+        report["primary_failure"] = self.focus
         base_source = self.last_source
         self.set_profile(inventory, history)
         if "save-write" in report["gameplay"]:
@@ -1158,7 +1213,7 @@ class Session:
                          generated=fresh.get("generated", []) + diagnosis.get("generated", []),
                          generated_deep=fresh.get("generated_deep", []) + diagnosis.get("generated_deep", []))
         report.update(await asyncio.to_thread(proton_checks.scan, self.entry, self.library.prefix_dir(self.eid),
-                                              self.library._proton_for(self.entry), self.original_error))
+                                              self.alternative or self.library._proton_for(self.entry), self.original_error))
         if not anticheat.classify(self.original_error):
             reviews = proton_checks.proposals(report, self.blockers)
             if reviews:
@@ -1172,7 +1227,7 @@ class Session:
                 notes.append("EZ-Proton developer review · " + reviews[0]["symbol"] + " · " + reviews[0]["change"])
         prefix = self.library.prefix_dir(self.eid)
         from ezgd.platform.proton import prefix_ready
-        self.first_launch = bool(self.library._proton_for(self.entry) and not prefix_ready(prefix)
+        self.first_launch = bool((self.alternative or self.library._proton_for(self.entry)) and not prefix_ready(prefix)
                                  and self.entry.executable.lower().endswith(".exe")
                                  and self.entry.launch_method in ("auto", "proton", "steam"))
         if self.first_launch:
@@ -1188,7 +1243,7 @@ class Session:
             report["notes"].append("Testing first-run initialization in a disposable Proton prefix.")
         env, dirs = recovery.windows_options(self.entry, self.original_error, prefix)
         self.initial[:0] = env
-        if dirs and prefix.is_dir() and self.library._proton_for(self.entry):
+        if dirs and prefix.is_dir() and (self.alternative or self.library._proton_for(self.entry)):
             self.profile_dirs = dirs
             try:
                 if lab.menu(await self.test("Missing Windows folders")) and await self.confirm("Verify folders"):
@@ -1255,6 +1310,9 @@ class Session:
         tested = {"set_overrides", "winetricks", "enable_fix", "launch_args", "set_executable", "restore_setup"}
         structural = [f for f in diagnosis["findings"] if (f.get("fix") or {}).get("kind")
                       in self.core.AUTO_FIX_KINDS and f["fix"]["kind"] not in tested]
+        if self.alternative:
+            # Prefix operations must go through rebuild with the verified runner.
+            structural = [f for f in structural if f["fix"]["kind"] not in ("repair_prefix", "separate_prefix")]
         if structural and not self.plans:
             previous = len(verdict["applied"])
             await self.core._auto_repair(self.eid, structural, verdict["applied"], self.step, "Repairing")
@@ -1275,7 +1333,7 @@ class Session:
                 self.tried.clear()
                 self.initial, diagnosis = await self.follow(self.last_ev)
                 report.update(await asyncio.to_thread(proton_checks.scan, self.entry, prefix,
-                                                      self.library._proton_for(self.entry), self.original_error))
+                                                      self.alternative or self.library._proton_for(self.entry), self.original_error))
         prefix_issue = any("prefix" in f.get("key", "") for f in diagnosis["findings"])
         rebuilt = False
         if prefix_issue:
@@ -1296,8 +1354,7 @@ class Session:
             if verdict["applied"]:
                 return dict(verdict, status="changed", reason="Repairs were applied but startup is still unconfirmed.")
             if self.report.get("loader_errors"):
-                loads = await asyncio.to_thread(proton_checks.load_report, self.entry, prefix,
-                                                self.runners.values(), self.original_error, self.core._trial_cancel)
+                loads = self.loader_cache.get(self.focus[1]) or self.report.get("load_failures")
                 if loads:
                     self.report["load_failures"] = loads
                     return dict(verdict, reason=proton_checks.load_reason(loads) +
@@ -1309,6 +1366,7 @@ class Session:
                           "No verified workaround. Retest after a Proton update or report the call and affected builds upstream.")
                 return dict(verdict, reason=reason)
             return dict(verdict, reason="No confirmed repair in the tested setups.")
+        winner = dict(winner, overrides=self.with_runner(winner["overrides"]))
         if self.layers:
             await self.trim_layers(winner["overrides"])
             if self.restoring:
@@ -1366,5 +1424,5 @@ class Session:
                                     [], winner["overrides"], [winner["label"]])
             except OSError:
                 report["notes"].append("Could not update local crash memory.")
-        return dict(verdict, status="fixed" if symptom in ("", "no_start", "black_screen", "loading") else "trying",
+        return dict(verdict, status="fixed" if not self.alternative and symptom in ("", "no_start", "black_screen", "loading") else "trying",
                     kept=winner["label"], checked="repeated menu checks")

@@ -324,14 +324,22 @@ class Brain:
                 or len(candidates) < 2 or self.task or not self.idle()):
             return
         try:
-            query = brain_runtime.describe(session.symptom, session.base_ev)
+            query = brain_runtime.describe(session.symptom, getattr(session, "focus_ev", None) or session.base_ev)
+            focus = getattr(session, "focus", None)
+            if focus and focus[0] != "unknown":
+                query = " ".join(focus) + " " + query
             if not query:
                 return
-            subset = candidates[:8]
+            subset = candidates
             labels = [" ".join(str(c["label"]).split())[:110] for c in subset]
             session.step("Investigating", "running", "The Brain · matching symptoms to tests")
-            data = await self._ask(MINI, "/v1/embeddings", {"input": [query] + labels})
-            scores = brain_runtime.similarity(data, len(labels))
+            scores = []
+            for i in range(0, len(labels), 8):
+                if not self.core.settings.settings.brain_enabled or not self.idle():
+                    return
+                batch = labels[i:i + 8]
+                data = await self._ask(MINI, "/v1/embeddings", {"input": [query] + batch})
+                scores.extend(brain_runtime.similarity(data, len(batch)))
             order = sorted(range(len(labels)), key=lambda i: -scores[i])
             best, second = order[:2]
             clear = scores[best] >= .36 and scores[best] - scores[second] >= .06

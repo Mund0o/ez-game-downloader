@@ -95,9 +95,65 @@ def missing_libraries(evidence):
     """Runtime loads (including dialog text) can be absent from every import table."""
     names = re.findall(r"(?im)\b([\w.-]+\.dll)\b[^\n]{0,200}(?:not found|missing|bad exe format)", evidence)
     names += re.findall(
-        r"""(?i)\b(?:failed to load|missing|cannot (?:open|load)|could not load|unable to load)\s+(?:library\s+)?['"]?([\w.-]+\.dll)\b""",
+        r"""(?i)\b(?:failed to load|missing|cannot (?:open|load)|could not load|unable to load)\s+(?:(?:library|module)\s+)?(?:L(?="))?['"]?([\w.-]+\.dll)\b""",
         evidence)
     return sorted({name.lower() for name in names if re.fullmatch(r"[\w.-]{1,150}\.dll", name, re.I)})[:64]
+
+
+def loader_trace(text, names):
+    """Keep only module names, search locations and status codes, never paths from the log."""
+    rows = []
+    wanted = set(names)
+    if not wanted:
+        return rows
+    for line in text[-1536 * 1024:].splitlines():
+        if not re.search(r"(?i):(?:file|module|loaddll):", line):
+            continue
+        low = line[:2048].lower()
+        for dll in re.findall(r"[\w.-]{1,150}\.dll\b", low):
+            if dll not in wanted:
+                continue
+            status = re.search(r"status[ =:]+(c[0-9a-f]{7})", low)
+            location = next((k for k in ("system32", "syswow64", "drive_c", "windows") if k in low), "other")
+            event = "loaded" if ":loaddll:" in low and "loaded " in low else "lookup"
+            row = dict(dll=dll, location=location, event=event, status=status[1] if status else "")
+            if row not in rows:
+                rows.append(row)
+            if len(rows) >= 32:
+                return rows
+    return rows
+
+
+def dependency_chains(candidate, bits, local, system, inventory, cancel):
+    """Walk regular imports of runtime-loaded plugins, bounding cycles, fan-out and disk reads."""
+    queue = [(candidate, [candidate.name.lower()])]
+    seen, issues, folders = set(), [], {}
+    while queue and len(seen) < 48 and len(issues) < 16:
+        trial_lab.check_cancel(cancel)
+        path, route = queue.pop(0)
+        if path in seen or path.is_symlink():
+            continue
+        seen.add(path)
+        image = pe.read_pe(path)
+        if not image:
+            continue
+        if image.bits != bits:
+            issues.append(dict(chain=route, issue="architecture mismatch"))
+            continue
+        if path.parent not in folders:
+            folders[path.parent] = _images(path.parent)
+        for dep in image.imports[:128]:
+            if not re.fullmatch(r"[\w.-]{1,150}\.dll", dep) or dep.startswith(("api-ms-", "ext-ms-")):
+                continue
+            child = folders[path.parent].get(dep) or local.get(dep)
+            if child:
+                if len(route) < 10 and len(queue) < 64 and child not in seen:
+                    queue.append((child, route + [dep]))
+            elif dep not in system and not any(dep in dlls for dlls in inventory.values()):
+                issues.append(dict(chain=route + [dep], issue="provider not located"))
+                if len(issues) >= 16:
+                    break
+    return issues
 
 
 def load_report(entry, prefix, tools, evidence, cancel=None):
@@ -140,17 +196,11 @@ def load_report(entry, prefix, tools, evidence, cancel=None):
         matches = [key for key, dlls in inventory.items() if name in dlls]
         candidate = local.get(name) or elsewhere.get(name) or system.get(name)
         info = pe.read_pe(candidate) if candidate else None
-        unresolved = []
-        if info and info.bits == bits:
-            neighbours = _images(candidate.parent)
-            for dep in info.imports[:128]:
-                if (re.fullmatch(r"[\w.-]{1,150}\.dll", dep) and not dep.startswith(("api-ms-", "ext-ms-"))
-                        and dep not in neighbours and dep not in local and dep not in system
-                        and not any(dep in dlls for dlls in inventory.values())):
-                    unresolved.append(dep)
+        chains = dependency_chains(candidate, bits, local, system, inventory, cancel) if info else []
+        unresolved = list(dict.fromkeys(row["chain"][-1] for row in chains if row["issue"] == "provider not located"))
         result.append(dict(dll=name, bits=bits, game=name in local, prefix=name in system,
                            elsewhere=name in elsewhere, found_bits=info.bits if info else None,
-                           dependencies=unresolved[:8], runners=matches, runtime=bool(diagnose._runtime_for(name))))
+                           dependencies=unresolved[:8], chains=chains, runners=matches, runtime=bool(diagnose._runtime_for(name))))
     return result
 
 

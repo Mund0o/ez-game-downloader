@@ -2661,6 +2661,8 @@ class LibraryManager:
             plan = self.launch_plan(entry_id, launch, **opts)
             plan.env = {**plan.env, **self.GRAPHICS_LOG_ENV,
                         "WINEDEBUG": self.DIAGNOSTIC_WINEDEBUG + (self.DEEP_WINEDEBUG if deep else "")}
+            if getattr(trial_entry, "_loader_focus", ""):
+                plan.env["WINEDEBUG"] += ",trace+module"
             if trial_entry:
                 from ezgd.library import proton_checks
                 graphics = Path(trial_entry.install_path).parent / f"graphics-{time.time_ns()}"
@@ -2927,6 +2929,9 @@ class LibraryManager:
             if trial_entry:
                 from ezgd.library import trial_lab
                 ev[n]["graphics"] = proton_checks.graphics_logs(graphics)
+                focus = getattr(trial_entry, "_loader_focus", "")
+                if focus:
+                    ev[n]["lookups"] = proton_checks.loader_trace(text, [focus])
                 dumps = trial_lab.dumps(trial_entry, prefix, wall_start)
                 ev[n]["timeline"] = trial_lab.timeline(ev[n], dumps)
                 ev[n]["faults"] = trial_lab.faults(dumps)
