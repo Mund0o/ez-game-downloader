@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ezgd.library import advanced, crowd, engine_repairs, proton_checks, repair_state, repairs, script_repair, trial_lab as lab
-from ezgd.library import diagnose, environment_repair as recovery, probes, repair_planner
+from ezgd.library import diagnose, environment_repair as recovery, game_profiles, probes, repair_planner
+from ezgd.platform.ez_profiles import OPTIONS as EZ_OPTIONS
+from ezgd.platform.proton import COMPAT_OPTIONS
 from ezgd.sources.base import SourceError
 
 
@@ -19,6 +21,14 @@ _ENV = {
     "VKD3D_SHADER_CACHE_PATH": "0", "DRI_PRIME": "1", "__NV_PRIME_RENDER_OFFLOAD": "1",
     "__GLX_VENDOR_LIBRARY_NAME": "nvidia", "__VK_LAYER_NV_optimus": "NVIDIA_only",
     "PULSE_LATENCY_MSEC": "90", "WINE_CPU_TOPOLOGY": "8:0,1,2,3,4,5,6,7",
+}
+
+
+# Only flags understood by our own compatibility options. Do not pass arbitrary
+# PROTON_* settings through a shell (some tell the runner to start another program).
+_SWITCHES = {o.env for o in COMPAT_OPTIONS if o.value in {"0", "1"}} | {
+    "DOORSTOP_ENABLED", "DXVK_ENABLE_NVAPI", "DXVK_SHADER_CACHE", "DXVK_HDR", "RENPY_DISABLE_FULLSCREEN",
+    "PROTON_HEAP_ZERO_MEMORY", "PROTON_FORCE_LARGE_ADDRESS_AWARE", "PROTON_NO_D7VK",
 }
 
 
@@ -39,15 +49,24 @@ def safe_args(args):
             return False
         name, value = match.groups()
         before = before[match.end():]
-        if name in _ENV:
+        if name == "EZ_PROTON_FIX":
+            if value not in EZ_OPTIONS:
+                return False
+        elif name in _ENV:
             if value != _ENV[name]:
                 return False
         elif name in ("DXVK_FILTER_DEVICE_NAME", "VKD3D_FILTER_DEVICE_NAME"):
             if len(value) > 180:
                 return False
-        elif (not re.fullmatch(r"(?:(?:PROTON|DXVK|VKD3D|RENPY|DOORSTOP)_[A-Z_0-9]+|LANG|LC_ALL|HOST_LC_ALL)", name)
-              or re.search(r"PATH|PRELOAD|DLLDIR|LOG_DIR|WINEPREFIX|LD_", name)
-              or "'" in value):
+        elif name in ("LANG", "LC_ALL", "HOST_LC_ALL"):
+            if not re.fullmatch(r"(?:C|[a-z]{2}_[A-Z]{2})\.(?:UTF-8|utf8)", value):
+                return False
+        elif name in {"DXVK_CONFIG", "VKD3D_CONFIG", "VKD3D_FEATURE_LEVEL", "RENPY_RENDERER"}:
+            if value not in {"DXVK_CONFIG": {"dxvk.numCompilerThreads=2"},
+                              "VKD3D_CONFIG": {"nodxr", "no_upload_hvv"},
+                              "VKD3D_FEATURE_LEVEL": {"12_0"}, "RENPY_RENDERER": {"gl2"}}[name]:
+                return False
+        elif name not in _SWITCHES or value not in {"0", "1"}:
             return False
     return True
 
@@ -176,6 +195,14 @@ class Session:
                 self.report["handoff"] = run["handoff"]
             self.last_ev["extra"] = (ev.get("extra") or "") + "\n" + (ev.get("graphics") or "")
             self.evidence = "\n".join((ev.get(k) or "")[-96000:] for k in ("text", "extra", "graphics"))
+            if getattr(self, "report", None):
+                name = cand["overrides"].get("proton_version") or self.entry.proton_version or self.default_tool
+                if not name and trial.executable.lower().endswith(".exe"):
+                    name = getattr(self.library._proton_for(self.entry), "name", None)
+                self.report.setdefault("comparisons", []).append(dict(
+                    runner=name or "default", trial=n, outcome=run.get("outcome"), picture=run.get("picture"),
+                    comparable=run.get("comparable", True), faults=ev.get("faults", []),
+                    threads=run.get("thread_state"), settings=repair_state.digest(cand["overrides"])))
             stubs = proton_checks.stubs(self.evidence)
             if stubs or self.blockers:
                 tool = self.library._proton_for(self.entry)
@@ -204,8 +231,14 @@ class Session:
         self.guard()
         if self.patches and (self.plans or self.repeated) and lab.menu(result):
             result.update(outcome="symptom", detail="A script error persisted at the menu.")
-        if overrides and result.get("outcome") == "error":
-            return result
+        comparisons = getattr(self, "report", {}).get("comparisons", [])
+        if comparisons and comparisons[-1].get("trial") == n:
+            comparisons[-1].update(outcome=result.get("outcome"), comparable=bool(
+                result.get("comparable", True) and not result.get("rejected") and result.get("outcome") != "error"))
+        if overrides and (result.get("outcome") == "error" or result.get("rejected")
+                          or not result.get("comparable", True)):
+            # One unusable alternative must not end the entire investigation.
+            return dict(result, outcome="error", comparable=False)
         if (not result.get("comparable", True) or result.get("rejected")
                 or not self.library.trial_evidence.get(self.eid, {}).get(n)):
             raise SourceError("The test could not reproduce the original environment.")
@@ -321,6 +354,10 @@ class Session:
             return False
         if "launch_args" in ov and not safe_args(ov["launch_args"]):
             return False
+        if "EZ_PROTON_FIX=" in ov.get("launch_args", ""):
+            from ezgd.platform import ez_proton
+            if ov.get("proton_version", getattr(self, "original_runner", None)) != ez_proton.NAME:
+                return False
         root, prefix = Path(self.entry.install_path), self.library.prefix_dir(self.eid)
         try:
             if "executable" in ov:
@@ -366,7 +403,10 @@ class Session:
 
     async def candidates(self, diagnosis, current):
         generated = diagnosis.get("generated", []) + diagnosis.get("generated_deep", [])
-        choices = self.library.trial_candidates(self.eid, diagnosis["findings"], generated, deep=True)
+        # Use the same generation and filtering as Deep. Apply this session's
+        # test budget after scoring the complete set against the exact failure.
+        choices = self.library.trial_candidates(self.eid, diagnosis["findings"], generated, deep=True,
+                                                all_candidates=True)
         tools = self.tools
         trusted = []
         if current:
@@ -391,6 +431,8 @@ class Session:
         if self.entry.executable.lower().endswith(".exe"):
             choices = proton_checks.fallbacks(self.entry, self.original_error) + choices
         choices = engine_repairs.specific(self.entry, self.original_error, self.symptom, choices, current) + choices
+        from ezgd.library import ez_trials
+        choices = ez_trials.choices(self.entry, self.original_error, self.runners, self.original_runner) + choices
         result = {}
         for choice in choices:
             ov = choice["overrides"]
@@ -457,6 +499,7 @@ class Session:
                 break
             lower, upper = map(lab.version, boundaries[0])
             between = sorted((name for name in available - tested if lab.version(name)
+                              and lab.family(name) == lab.family(boundaries[0][0])
                               and lower < lab.version(name) < upper), key=lab.version)
             if not between:
                 break
@@ -535,6 +578,16 @@ class Session:
             self.tried.clear()
         return await self.settings(diagnosis, base)
 
+    def set_profile(self, inventory):
+        from ezgd.library import repair_reports
+        current = game_profiles.profile(self.entry, inventory, self.binary, self.environment,
+                                        self.symptom, self.base_ev)
+        self.report["game_profile"] = current
+        self.recipe = current["identity"]
+        self.profile_scores = game_profiles.preferences(current, repair_reports.load(self.core._attempts_path()))
+        if self.previous and self.profile_scores.get(self.previous) != 100:
+            self.previous = ""
+
     async def settings(self, diagnosis, baseline):
         current = self.library._proton_for(self.entry)
         versions = [(current.name, baseline)] if current else []
@@ -559,6 +612,7 @@ class Session:
                     scores[key] = (passed + 2) / (total + 4)
             candidates.sort(key=lambda c: -scores.get(repair_state.digest(c["overrides"]), 0.5))
         votes = advanced.recipes(self.core.paths.data, self.recipe)
+        votes.update(self.profile_scores)
         if votes and not self.layers:
             restored = await asyncio.to_thread(advanced.recipe_combinations, self.entry, candidates, votes)
             for key, option in restored.items():
@@ -575,6 +629,11 @@ class Session:
             except TimeoutError:
                 self.report["notes"].append("The Brain timed out. Continuing in the usual test order.")
             self.core._check_stop()
+        # Verified matches and negative feedback take precedence over a speculative ranking.
+        if not self.layers:
+            candidates.sort(key=lambda c: -votes.get(repair_state.digest(c["overrides"]), 0))
+            if candidates and votes.get(repair_state.digest(candidates[0]["overrides"]), 0) > 0:
+                self.report["notes"].append("Retesting a repair confirmed for a matching failure.")
         prior_failures = getattr(self.core, "_past_failures", set())
         candidates.sort(key=lambda c: repair_state.digest(c["overrides"]) in prior_failures)
         if self.previous in choices and self.previous not in prior_failures:
@@ -646,7 +705,9 @@ class Session:
             boundaries = lab.regression(versions)
             if boundaries:
                 name = boundaries[0][0]
-                winner = choices[repair_state.digest({"proton_version": name})]
+                key = repair_state.digest({"proton_version": name})
+                if key in choices and lab.family(name) == lab.family(winner["overrides"]["proton_version"]):
+                    winner = choices[key]
         return winner, lab.regression(versions)
 
     async def run(self, diagnosis, symptom, before):
@@ -713,7 +774,7 @@ class Session:
         """When the baseline also passes, the player selects which verified change to try."""
         choices = await self.candidates(diagnosis, self.library._proton_for(self.entry))
         wanted = getattr(self.core, "_menu_choice", "")
-        family = ("clean:",) if self.symptom == "settings" else ("disable:", "mods:", "toggle:no-")
+        family = ("clean:",) if self.symptom == "settings" else ("disable:", "mods:", "toggle:no-game-dlls")
         offers = []
         for choice in choices.values():
             if self.budget - self.used < self.confirmations:
@@ -776,13 +837,18 @@ class Session:
         def scope(key):
             return crowd.scope(self.binary, (self.entry.release or {}).get("version"), hardware, symptom, key)
         self.scope = scope
-        self.recipe = repair_state.digest([self.binary, (self.entry.release or {}).get("version"), symptom,
-                                         self.hardware, self.environment.get("gpu"), self.entry.launch_method])
         self.previous = ""
+        inventory = await asyncio.to_thread(game_profiles.inventory, self.entry, mods)
         recent = self.core.repair_history(self.eid)["recent"]
         for row in reversed(recent):
             if row.get("environment") and row.get("symptom") == symptom:
                 report["changes"] = advanced.drift(row["environment"], self.environment)
+                old = row.get("game_profile") or {}
+                for field in ("modules", "mods"):
+                    if old.get(field) and old[field] != inventory[field]:
+                        report["changes"].append(field)
+                if report["changes"]:
+                    notes.append("Changed since the last check · " + ", ".join(report["changes"]))
                 break
         for row in reversed(recent):
             if (row.get("hardware") == self.hardware and row.get("symptom") == symptom and row.get("trial_setup")):
@@ -810,6 +876,13 @@ class Session:
         report["api_trials"] = self.api_trials
         report["api_blockers"] = sorted(self.blockers)[:20]
         self.base_ev = self.last_ev
+        self.set_profile(inventory)
+        if "save-write" in report["gameplay"]:
+            notes.append("Save writes failed during play. Check free space and save folder permissions.")
+        if "level-load" in report["gameplay"]:
+            notes.append("A level failed to load during play. Recheck the affected level after repair.")
+        if "video-playback" in report["gameplay"]:
+            notes.append("Video playback failed during play. Verify the same cutscene before confirming.")
         pad_choices = []
         if symptom == "controller":
             status = await asyncio.to_thread(self.library.controller_status, self.eid)
@@ -939,7 +1012,7 @@ class Session:
                         + ", ".join(conflict))
         # Changes with a trial representation must be proven in the copy. Reuse the
         # regular automatic repair policy for structural actions without one.
-        tested = {"winetricks", "enable_fix", "launch_args", "set_executable", "restore_setup"}
+        tested = {"set_overrides", "winetricks", "enable_fix", "launch_args", "set_executable", "restore_setup"}
         structural = [f for f in diagnosis["findings"] if (f.get("fix") or {}).get("kind")
                       in self.core.AUTO_FIX_KINDS and f["fix"]["kind"] not in tested]
         if structural and not self.plans:
@@ -953,6 +1026,10 @@ class Session:
                 if lab.menu(base) and await self.confirm("Structural repairs"):
                     return dict(verdict, status="fixed", kept="Structural repairs", checked="repeated menu checks")
                 self.base_ev, self.original_error = self.last_ev, self.evidence
+                self.environment = await asyncio.to_thread(advanced.environment, self.library, self.entry)
+                mods = await asyncio.to_thread(lab.plugins, self.entry)
+                self.set_profile(await asyncio.to_thread(game_profiles.inventory, self.entry, mods))
+                self.tried.clear()
                 self.initial, diagnosis = await self.follow(self.last_ev)
                 report.update(await asyncio.to_thread(proton_checks.scan, self.entry, prefix,
                                                       self.library._proton_for(self.entry), self.original_error))

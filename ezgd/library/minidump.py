@@ -34,6 +34,7 @@ class Minidump:
     access: int | None = None           # access violation: 0 read, 1 write, 8 execute
     target: int | None = None           # the address that was accessed
     modules: list[DumpModule] = field(default_factory=list)
+    thread_id: int | None = None
 
     @property
     def module(self) -> DumpModule | None:
@@ -86,6 +87,7 @@ def _parse(path: Path, mtime: float, data) -> Minidump | None:
         if stype == EXCEPTION and rva + 168 <= len(data):
             # thread id, alignment, then MINIDUMP_EXCEPTION
             code, _flags, _rec, addr, nparams = struct.unpack_from("<IIQQI", data, rva + 8)
+            d.thread_id = struct.unpack_from("<I", data, rva)[0]
             d.code, d.address = code, addr
             if code == 0xC0000005 and nparams >= 2:
                 d.access, d.target = struct.unpack_from("<QQ", data, rva + 8 + 32)

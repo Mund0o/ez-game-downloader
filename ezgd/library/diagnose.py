@@ -149,6 +149,10 @@ def _newest(paths) -> Path | None:
 
 def engine_of(exe: Path) -> str | None:
     d = exe.parent
+    if (d / "re_chunk_000.pak").is_file():
+        return "RE Engine"
+    if any((d / name).is_file() for name in ("CrySystem.dll", "bin64/CrySystem.dll", "Bin64/CrySystem.dll")):
+        return "CryEngine"
     if (d / "data.win").is_file() and (d / "options.ini").is_file():
         return "GameMaker"
     if (d / "bin/engine.dll").is_file() and any(d.glob("*/gameinfo.txt")):
@@ -171,6 +175,11 @@ def engine_logs(exe: Path, prefix_dir: Path, engine: str | None) -> tuple[str, s
     """(name, text) of the newest log the game's engine wrote (empty when there is none)."""
     users = prefix_dir / "pfx" / "drive_c" / "users" / "steamuser"
     cands: list[str] = []
+    if engine in ("CryEngine", "RE Engine"):
+        filename = "Game.log" if engine == "CryEngine" else "re2_framework_log.txt"
+        log = exe.parent / filename
+        if log.is_file() and not log.is_symlink():
+            cands.append(str(log))
     if engine in (None, "Unity"):
         cands += glob.glob(str(users / "AppData" / "LocalLow" / "*" / "*" / "Player.log"))
     if engine in (None, "Unreal Engine"):
@@ -563,14 +572,15 @@ def r_dx12(c: Context) -> list[Finding]:
 
 
 def r_anticheat(c: Context) -> list[Finding]:
-    ev = _lines(c.everything, r"(EasyAntiCheat|EAC.*(error|failed|not installed)|BattlEye|BEService|"
-                              r"anti-?cheat.*(error|fail))")
-    if not ev:
+    from ezgd.library import anticheat
+    result = anticheat.classify(c.everything)
+    if not result:
         return []
-    return [Finding("anticheat", "Anti-cheat stops the game", "The game's anti-cheat (EasyAntiCheat/BattlEye) is "
-                    "refusing to run. Anti-cheat only works under Proton when the game's developer enabled it for "
-                    "Linux, and never for modified releases. There is no setting that fixes this; a release with "
-                    "the anti-cheat removed (as OnlineFix does) is needed.", 0.8, ev, fixable=False)]
+    kind, name, evidence, _ = result
+    title = {"runtime": "runtime problem", "unsupported": "platform restriction",
+             "authentication": "connection or sign-in failed", "failure": "reported a failure"}
+    return [Finding("anticheat:" + kind, f"{name} {title[kind]}", anticheat.advice(result),
+                    .96 if kind == "unsupported" else .85, [evidence], fixable=False)]
 
 
 def r_dotnet(c: Context) -> list[Finding]:
@@ -1942,10 +1952,6 @@ def _reason(c: Context, findings: list[Finding]) -> list[dict]:
         ok.append("the graphics driver works (DXVK/VKD3D started)")
     elif c.vulkan64:
         ok.append("a Vulkan driver is installed")
-    if "anticheat" not in keys:
-        root = Path(c.entry.install_path or c.exe.parent)
-        if not any((root / n).exists() for n in ("EasyAntiCheat", "BattlEye", "EasyAntiCheat_EOS_Setup.exe")):
-            ok.append("no anti-cheat in the game")
     if c.integrity and not (c.integrity.get("missing") or c.integrity.get("damaged")) and c.integrity.get("archives"):
         ok.append("the game's files match the download")
     if "disk-space" not in keys:

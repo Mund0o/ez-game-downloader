@@ -87,7 +87,7 @@ def findings(ctx):
 # matches to the installed game's relative paths, including Godot's res:// prefix.
 FRAME = re.compile(
     r"""(?:^|\bFile\s+["']|\bat\s+|\(|\s)(?:res://)?"""
-    r"""([a-zA-Z0-9_][\w./\\-]{0,200}\.(?:py|rpy|lua|js|gd|cs))"""
+    r"""([a-zA-Z0-9_][\w./\\-]{0,200}\.(?:pyw?|rpy|luau?|[cm]?js|gd|cs))"""
     r"""(?:["'],\s*line\s+|:)(\d{1,7})\b""", re.M)
 ERROR = re.compile(r"error|exception|traceback|failed|can't open|cannot open|not found|no such file|nil value", re.I)
 ASSET_LOAD = re.compile(

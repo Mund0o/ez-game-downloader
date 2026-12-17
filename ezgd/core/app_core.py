@@ -62,6 +62,10 @@ class RepairStopped(Exception):
     """Cooperative cancellation at a safe boundary."""
 
 
+class ProtectionStopped(SourceError):
+    """A fresh launch reported an anti-cheat failure. Preserve its guidance."""
+
+
 class ChecksumMismatchError(SourceError):
     """An imported file does not match the checksum its source publishes."""
 
@@ -1556,6 +1560,11 @@ class AppCore:
         result = await asyncio.to_thread(runner, entry_id, cand, n, cancel,
                                          **{k: v for k, v in kw.items() if k != "lab"})
         self._check_stop()
+        from ezgd.library import anticheat
+        evidence = self.library.trial_evidence.get(entry_id, {}).get(n, {})
+        failure = anticheat.classify((evidence.get("text") or "") + "\n" + (evidence.get("extra") or ""))
+        if failure:
+            raise ProtectionStopped(f"{failure[1]} · " + anticheat.advice(failure))
         if (result.get("outcome") == "ran" and result.get("stuck") and not kw.get("seconds")
                 and (lab is None or lab.used < lab.budget)
                 and result.get("picture") not in ("frozen", "error")
@@ -1883,6 +1892,8 @@ class AppCore:
                                     rep.to_dict() if rep else None, dest, community, evidence)
         try:
             findings = d.get("findings") or []
+            if getattr(self, "_attempt", None) and getattr(self, "_mode", "") != "super_deep":
+                findings[:] = [f for f in findings if (f.get("fix") or {}).get("kind") != "script_patch"]
             if not getattr(self, "_attempt", None):
                 # Retain only the bounded trial log tails behind the current preview.
                 captured = None
@@ -2006,6 +2017,13 @@ class AppCore:
         return {"latest": rel.tag if rel else None, "size": rel.size if rel else 0, "installed": have,
                 "newest_installed": newest_local, "newer_available": newer}
 
+    async def import_ez_fixes(self, path: str) -> int:
+        from ezgd.library import ez_updates
+        async with self._ez_proton_lock:
+            if self._testing_task:
+                raise SourceError("Finish diagnosing before changing EZ-Proton profiles.")
+            return await asyncio.to_thread(ez_updates.install, self.paths.data, path)
+
     async def install_ez_proton(self) -> str:
         """Build the app's reviewed EZ-Proton revision only when the player requests it."""
         from ezgd.downloads.models import DownloadKind, DownloadTask
@@ -2028,7 +2046,17 @@ class AppCore:
                 archive = await self.http_engine.run(task, progress, lambda _t: None)
                 try:
                     self.emit("ez_proton_install", "building")
-                    await asyncio.to_thread(ez.build, Path(archive), directory)
+                    from ezgd.library import proton_checks
+                    from ezgd.platform.steam import ProtonInstall
+                    pins = self.paths.data / "diagnosis" / "trusted-protons.json"
+                    verified = {}
+
+                    def capture(tool):
+                        verified[ez.NAME] = proton_checks.fingerprint(ProtonInstall(ez.NAME, tool))
+
+                    await asyncio.to_thread(ez.build, Path(archive), directory, verified=capture)
+                    if verified:
+                        repair_state.write(pins, {**repair_state.read(pins), **verified})
                 finally:
                     Path(archive).unlink(missing_ok=True)
             self.library.protons(refresh=True)
@@ -2061,7 +2089,17 @@ class AppCore:
         self.emit("proton_install", {"tag": rel.tag, "received": rel.size, "total": rel.size, "status": "unpacking"})
         await asyncio.to_thread(self.library.pin_current_protons)    # the new GE must not take over working games
         try:
-            await asyncio.to_thread(pi.extract, Path(path), root, rel.tag)
+            from ezgd.library import proton_checks
+            from ezgd.platform.steam import ProtonInstall
+            pins = self.paths.data / "diagnosis" / "trusted-protons.json"
+            verified = {}
+
+            def capture(tool):
+                verified[tool.name] = proton_checks.fingerprint(ProtonInstall(tool.name, tool))
+
+            await asyncio.to_thread(pi.extract, Path(path), root, rel.tag, verified=capture)
+            if verified:
+                repair_state.write(pins, {**repair_state.read(pins), **verified})
         finally:
             Path(path).unlink(missing_ok=True)
         self.library.protons(refresh=True)
@@ -2122,6 +2160,7 @@ class AppCore:
                      "api_blockers": (result.get("analysis") or {}).get("api_blockers", []),
                      "menu_verified": bool(result.get("checked") == "repeated menu checks"),
                      "recipe": result.get("recipe"),
+                     "game_profile": (result.get("analysis") or {}).get("game_profile"),
                      "environment": (result.get("analysis") or {}).get("environment"),
                      "scope": result.get("scope"),
                      "binary": result.get("binary"), "hardware": result.get("hardware"),
@@ -2313,6 +2352,9 @@ class AppCore:
                 try:
                     result = await self._fix_my_game(entry_id, symptom, test, background)
                     self._check_stop()
+                except ProtectionStopped as exc:
+                    result = dict(status="not_fixed", reason=str(exc), protected=True, kept=None,
+                                  applied=self._repair_applied, before=self._repair_before)
                 except QuickCheckComplete:
                     result = dict(status="changed" if self._repair_applied else "not_fixed", kept=None,
                                   applied=self._repair_applied, before=self._repair_before,
@@ -2373,7 +2415,7 @@ class AppCore:
                         repair_state.write(self._state_file(entry_id, "super-deep"),
                                            {"attempt": self._attempt, "analysis": result["analysis"]})
                     self._save_attempt(entry_id, symptom, result)
-                    if test and result["status"] not in ("cancelled", "error"):
+                    if test and not result.get("protected") and result["status"] not in ("cancelled", "error"):
                         repair_state.write(self._state_file(entry_id, "watch"),
                                            {"attempt": self._attempt, "symptom": symptom, "at": time.time(),
                                             "advanced": mode == "super_deep",
@@ -2465,6 +2507,11 @@ class AppCore:
         step("Checking the game", "running", "files, Steam setup, fix archives, logs and your system")
         d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
         advanced = self._mode == "super_deep"
+        from ezgd.library import anticheat
+        if problem := anticheat.blocker(d["findings"]):
+            step("Checking the game", "done", problem["title"])
+            return dict(status="not_fixed", kept=None, applied=[], before=None, findings=[problem],
+                        reason=problem["explanation"], protected=True)
         if advanced and (not test or background or self._resume_count):
             raise SourceError("Run Super Deep manually with testing enabled.")
         step("Checking the game", "done", d["summary"] + (f" — {self._watch_note()}" if self._watch_note() else ""))
@@ -3483,6 +3530,9 @@ class AppCore:
     async def _auto_repair(self, entry_id: int, findings: list[dict], applied: list[str], step, name: str,
                            threshold: float | None = None) -> None:
         """Apply the clear-cut fixes among ``findings`` (strong evidence, a repair the app can do itself)."""
+        from ezgd.library import anticheat
+        if anticheat.blocker(findings):
+            return
         threshold = self.AUTO_FIX_CONFIDENCE if threshold is None else threshold
         for f in sorted(findings, key=lambda row: row.get("key") != "prefix-incomplete"):
             fx = f.get("fix")

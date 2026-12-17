@@ -23,7 +23,8 @@ SUPER_DEEP_READY = False
 
 MAX_SIZE = 512 * 1024
 CONFIGS = {"settings.json", "config.json", "settings.ini", "gameusersettings.ini", "options.cfg"}
-SUFFIXES = {".py", ".js", ".lua", ".gd", ".rpy"}
+DIALECTS = {".pyw": ".py", ".cjs": ".js", ".mjs": ".js", ".luau": ".lua"}
+SUFFIXES = {".py", ".js", ".lua", ".gd", ".rpy", *DIALECTS}
 ABC = {"Mapping", "MutableMapping", "Sequence", "MutableSequence", "Iterable", "Iterator", "Callable",
        "Container", "Hashable", "MutableSet", "Set", "Sized", "Generator", "Collection", "Reversible"}
 
@@ -171,6 +172,10 @@ def _python(tree, line, number, error):
 
 # These substitutions preserve the argument list and do not introduce imports.
 CALLS = (
+    (".lua", "lua-gfind", "string.gfind", "string.gmatch",
+     r"attempt to call (?:a nil value \(field 'gfind'\)|field 'gfind' \(a nil value\))"),
+    (".gd", "godot-interpolation", "range_lerp", "remap", r"Function ['\"]range_lerp\(\)['\"] not found"),
+    (".gd", "godot-str-to-var", "str2var", "str_to_var", r"Function ['\"]str2var\(\)['\"] not found"),
     (".js", "js-parse-float", "Number.parseFloat", "parseFloat", r"TypeError: Number\.parseFloat is not a function"),
     (".gd", "godot-amplitude", "db2linear", "db_to_linear", r"Function ['\"]db2linear\(\)['\"] not found"),
     (".gd", "godot-decibels", "linear2db", "linear_to_db", r"Function ['\"]linear2db\(\)['\"] not found"),
@@ -193,7 +198,7 @@ CALLS = (
 
 
 def _edits(path, root, text, line, number, error):
-    suffix = path.suffix.lower()
+    suffix = DIALECTS.get(path.suffix.lower(), path.suffix.lower())
     tree = None
     if suffix != ".py":
         # Reject possible multiline strings and comments in scripts without a full parser.
@@ -345,7 +350,7 @@ def propose(entry, name, number, error):
         if not line.strip() or line.lstrip().startswith(("#", "//", "--", "/*")):
             return
         choices = list(_edits(path, Path(entry.executable).parent, text, line, number, error))
-        if not choices and path.suffix.lower() == ".py" and game_files.FILE_ERROR.search(error):
+        if not choices and path.suffix.lower() in (".py", ".pyw") and game_files.FILE_ERROR.search(error):
             return _imported_asset(entry, name, number, error, text)
         if len(choices) != 1:
             return
@@ -354,7 +359,7 @@ def propose(entry, name, number, error):
             return
         lines[number - 1] = line[:start] + new + lines[number - 1][start + len(old):]
         changed = "\n".join(lines)
-        if path.suffix.lower() == ".py":
+        if path.suffix.lower() in (".py", ".pyw"):
             ast.parse(changed)
         after = changed.encode("utf-8-sig" if before.startswith(b"\xef\xbb\xbf") else "utf-8")
         if len(after) <= MAX_SIZE:

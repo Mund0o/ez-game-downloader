@@ -133,15 +133,32 @@ def specific(entry, evidence, symptom, choices, current):
         elif engine == "Ren'Py":
             result.append(dict(label="Ren'Py windowed mode",
                                overrides=dict(launch_args=fixgen.with_env(options, {"RENPY_DISABLE_FULLSCREEN": "1"}))))
+    if engine == "Unity" and not re.search(r"(?i)-force-(?:gfx|device)", options) and re.search(
+            r"(?i)\b(?:gfxdeviceworker|gc\.waitforjobgroup|gfx\.waitforpresent)\b.*(?:deadlock|crash|timeout)", evidence):
+        result.append(dict(label="Unity single-threaded graphics",
+                           overrides=dict(launch_args=advisor.with_game_args(options, "-force-gfx-direct"))))
+    if engine == "Unreal Engine" and "-norhithread" not in options.lower() and re.search(
+            r"(?i)(?:crash|fatal|timeout|exception).{0,96}\brhithread\b|\brhithread\b.{0,96}(?:crash|timeout)", evidence):
+        result.append(dict(label="Unreal Engine without the separate rendering interface thread",
+                           overrides=dict(launch_args=advisor.with_game_args(options, "-norhithread"))))
+    if (engine == "Godot" and "--audio-driver" not in options.lower()
+            and re.search(r"(?i)audio drivers?.{0,120}\bXAudio2\b", evidence) and re.search(
+            r"(?i)\bwasapi\b.*(?:failed|unavailable|error)", evidence)):
+        result.append(dict(label="Godot alternate audio driver",
+                           overrides=dict(launch_args=advisor.with_game_args(options, "--audio-driver XAudio2"))))
     legacy = re.search(r"(?i)dxvk|d3d(?:9|10|11)|dxgi", evidence)
     modern = re.search(r"(?i)vkd3d|d3d12", evidence)
+    if (engine == "RE Engine" and modern and "VKD3D_CONFIG=" not in options
+            and re.search(r"(?i)(?:ray.?tracing|\bdxr\b).{0,120}(?:failed|unsupported|invalid)", evidence)):
+        result.append(dict(label="RE Engine without ray tracing",
+                           overrides=dict(launch_args=fixgen.with_env(options, {"VKD3D_CONFIG": "nodxr"}))))
     if current and (legacy or modern):
         for choice in choices:
             name = choice["overrides"].get("proton_version", "")
             if ((legacy and name.startswith(current.name + " + DXVK "))
                     or (modern and name.startswith(current.name + " + VKD3D-Proton "))):
                 result.append(choice)
-    if legacy and not modern and (engine in ("GameMaker", "Source") or symptom == "black_screen"):
+    if legacy and not modern and (engine in ("GameMaker", "Source", "CryEngine") or symptom == "black_screen"):
         cfg = entry.compat_config.to_dict()
         cfg["options"] = sorted(set(cfg["options"]) | {"wined3d"})
         result.append(dict(label=f"{engine or 'DirectX'} via WineD3D", overrides={"compat": cfg}))

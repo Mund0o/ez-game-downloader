@@ -215,6 +215,15 @@ class Watch:
                 r"\bmain[ _]?menu\b", text, re.I):
             self.menu_at = elapsed
             self.timer = "menu"
+        if self.advanced:
+            for issue, pattern in (
+                ("save-write", r"(?:failed to (?:write|create) (?:a )?save|savegame write failed|autosave failed)"),
+                ("video-playback", r"(?:cutscene|movieplayer|video decoder).{0,80}(?:failed|unsupported codec)"),
+                ("level-load", r"(?:failed to (?:stream|load) (?:level|map|scene)|loadmap failure)"),
+                ("device-lost", r"(?:dxgi_error_device_(?:removed|hung|reset)|vk_error_device_lost)"),
+            ):
+                if re.search(pattern, text[-8192:], re.I):
+                    self.issues.add(issue)
         if SAVE_ERROR.search(text):
             self.issues.add("save-load")
         if self.symptom == "online" and JOIN_ERROR.search(text):
@@ -260,7 +269,9 @@ def describe(result):
 def next_symptom(issues):
     for symptom, causes in (
             ("load_save", {"save-load", "save-load-suspected"}),
-            ("crash_later", {"crash", "recurring-crash", "freeze"}),
+            ("loading", {"level-load"}),
+            ("black_screen", {"video-playback"}),
+            ("crash_later", {"crash", "recurring-crash", "freeze", "device-lost", "save-write"}),
             ("controller", {"controller-interruption", "lost-handle", "doubled", "disconnected"}),
             ("slow", {"fps-drop", "memory-growth", "memory-pressure"}),
             ("no_sound", {"silent", "no-stream", "muted-stream", "other-output"}),

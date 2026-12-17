@@ -450,6 +450,14 @@ class DiagnoseDialog(QDialog):
                                  lambda err: self.actions.fail("Could not undo these changes", err), owner=self)
             cl.addWidget(button("Undo settings changes", on_click=undo))
         analysis = v.get("analysis") or {}
+        for trial in analysis.get("comparisons", [])[-8:]:
+            parts = [f"Test {trial['trial']} · {trial['runner']}", trial.get("outcome") or "unknown"]
+            if trial.get("threads"):
+                parts.append(trial["threads"])
+            for fault in trial.get("faults", [])[:2]:
+                offset = "+" + fault["offset"] if fault.get("offset") else ""
+                parts.append(f"{fault['module']}{offset} · {fault['code']} · thread {fault['thread']}")
+            cl.addWidget(label(" · ".join(parts), "small", wrap=True))
         for name, row in analysis.get("providers", {}).items():
             cl.addWidget(label(f"{name} · {len(row['exported'])} exports found, {len(row['absent'])} missing, "
                                f"{len(row['unknown'])} unknown. Launch tests verify support.", "small", wrap=True))
@@ -521,6 +529,16 @@ class DiagnoseDialog(QDialog):
             if self.brain_panel.testing:
                 return
             self.super_page.set_testing(False)
+        # Code changes belong to the isolated Super Deep workflow.
+        self._scripts = [f for f in d["findings"] if (f.get("fix") or {}).get("kind") == "script_patch"]
+        if self.brain_panel:
+            reviews = self.super_page.script_reviews
+            clear_layout(reviews)
+            for item in self._scripts:
+                review = button("Review script repair")
+                review.clicked.connect(lambda checked=False, fix=item["fix"], btn=review: self._apply(fix, btn))
+                reviews.addWidget(review)
+        d = dict(d, findings=[f for f in d["findings"] if f not in self._scripts])
         self._diagnosis = d
         self._verdict = None
         self._runs = []
@@ -781,7 +799,7 @@ class DiagnoseDialog(QDialog):
             ln.setStyleSheet(f"color: {theme.CURRENT.danger if 'did not help' in f['learned'] else theme.CURRENT.success};")
             cl.addWidget(ln)
         more = self._details(f)
-        if not f["fix"] and not f["fixable"]:
+        if not f["fix"] and not f["fixable"] and not f["key"].startswith("anticheat:"):
             no = label("No setting fixes this under Proton.", "small")
             no.setStyleSheet(f"color: {theme.CURRENT.danger}; font-weight: 600;")
             more.layout().addWidget(no)
@@ -793,7 +811,9 @@ class DiagnoseDialog(QDialog):
     # -------------------------------------------------------------- actions
     def _apply(self, fix: dict, btn=None) -> None:
         if fix["kind"] == "script_patch":
-            preview = next((f["explanation"] for f in self._findings if f.get("fix") == fix), None)
+            if not self.brain_panel or self.brain_panel.testing:
+                return
+            preview = next((f["explanation"] for f in self._scripts if f.get("fix") == fix), None)
             if not preview or QMessageBox.question(
                     self, "Edit installed script?", preview + "\n\nLaunch the game afterwards to verify. "
                     "You can undo this change in Diagnose. Apply now?", QMessageBox.Yes | QMessageBox.No,

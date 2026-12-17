@@ -2695,7 +2695,8 @@ class _Couch(OwnAppId):
         self.busy("Looking at the game…", "Its files, setup and logs — a few seconds.")
 
         def got(d: dict) -> None:
-            fs = sorted(d.get("findings") or [], key=lambda f: -f.get("confidence", 0))
+            fs = sorted((f for f in d.get("findings", []) if (f.get("fix") or {}).get("kind") != "script_patch"),
+                        key=lambda f: -f.get("confidence", 0))
             if not fs:
                 self.message("Nothing wrong found", d.get("summary") or "The files, the setup and the logs look "
                                                                         "fine. Fix problems can test-start the game.")

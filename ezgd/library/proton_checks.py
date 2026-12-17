@@ -100,6 +100,9 @@ def scan(entry, prefix, tool, evidence):
     queue = [(executable, [executable.name], None)]
     logged_missing = {name.lower() for name in re.findall(
         r"(?im)\b([\w.-]+\.dll)\b[^\n]{0,200}(?:not found|missing|bad exe format)", evidence)}
+    logged_missing.update(name.lower() for name in re.findall(
+        r"""(?i)\b(?:failed to load|missing|cannot (?:open|load)|could not load)\s+(?:library\s+)?['"]?([\w.-]+\.dll)\b""",
+        evidence))
     while queue and len(seen) < 32:
         path, route, required = queue.pop(0)
         if path in seen or path.is_symlink():
@@ -145,18 +148,25 @@ def scan(entry, prefix, tool, evidence):
             if not available and (logged or dll in info.imports):
                 dependencies.append(dict(chain=route + [dll], issue="load failure" if logged else "provider not located",
                                          required=bits))
-            if runtime and runtime[0] != "dotnet48" and (logged or (not available and dll in info.imports)):
+            if runtime and runtime[0] and runtime[0] != "dotnet48" and (logged or (not available and dll in info.imports)):
                 missing[(runtime[0], bits, dll)] = runtime[1]
             if available and available.exports is not None:
                 for function in sorted(info.functions.get(dll, set()) - available.exports)[:16]:
                     gaps.append({"dll": dll, "function": function, "bits": bits, "optional": dll not in info.imports})
+    # LoadLibrary failures need not occur in the static import table.
+    main = pe.read_pe(executable) if logged_missing else None
+    if main:
+        for dll in sorted(logged_missing)[:64]:
+            runtime = diagnose._runtime_for(dll)
+            if runtime and runtime[0] and runtime[0] != "dotnet48":
+                missing.setdefault((runtime[0], main.bits, dll), runtime[1])
     requirements = [dict(verb=v, bits=b, dll=d, component=title) for (v, b, d), title in missing.items()]
     return {"dependencies": dependencies[:128], "runtime": requirements, "api_gaps": gaps[:64],
             "unimplemented": re.findall(r"(?i)unimplemented function ([\w.!@?$-]{1,224})", evidence)[:20]}
 
 
 def runtimes(report):
-    rows = report["runtime"]
+    rows = [row for row in report["runtime"] if row.get("verb")]
     verbs = list(dict.fromkeys(r["verb"] for r in rows))
     if verbs:
         return dict(label="Test missing runtimes " + ", ".join(sorted({f"{r['verb']} ({r['bits']}-bit)" for r in rows})),

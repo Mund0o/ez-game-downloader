@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import io
+import json
 import os
 import tarfile
 
@@ -17,6 +18,7 @@ def ge_archive(monkeypatch, *, changed=False):
 import os
 class Session:
     def identity(self):
+        self.env = dict(os.environ)
         appid = os.environ.get("SteamGameId", 0)
         if not appid:
             umu_id = os.environ.get("UMU_ID", "")
@@ -46,6 +48,8 @@ class Session:
             "compatibilitytool.vdf": f'"compatibilitytools" {{ "compat_tools" {{ "{top}" {{ "display_name" "{top}" }} }} }}',
             "toolmanifest.vdf": '"manifest" { "require_tool_appid" "4183110" }',
             "version": f"123 {ez.BASE}",
+            "files/lib/wine/i386-windows/xinput1_4.dll": "test",
+            "files/lib/wine/x86_64-windows/xinput1_4.dll": "test",
             "files/bin/wine": "wine",
             "files/bin/wineserver": "wineserver",
             "protonfixes/__init__.py": "",
@@ -82,6 +86,9 @@ def test_build_and_identity(tmp_path, monkeypatch):
     assert first.startswith("/logs/steam-ez-") and first == session.setup_logging("/logs")
     monkeypatch.setenv("STEAM_COMPAT_DATA_PATH", "/prefix two")
     assert first != session.setup_logging("/logs")
+    monkeypatch.setenv("UMU_ID", "1702330")
+    monkeypatch.setenv("SteamGameId", "0")
+    assert session.identity() == "1702330"
     monkeypatch.setenv("SteamGameId", "42")
     assert session.identity() == "42" and session.setup_logging("/logs") == "/logs/steam-42.log"
 
@@ -124,6 +131,7 @@ async def test_on_demand_install(app_paths, tmp_path, server, monkeypatch):
         assert [p.name for p in core.library.protons()] == [previous.name, ez.NAME]
         assert (previous / "proton").read_text() == "unchanged"
         assert pi.installed(root) == [ez.NAME]
+        assert ez.NAME in json.loads((app_paths.data / "diagnosis/trusted-protons.json").read_text())
         assert not (app_paths.cache / "ez-proton" / ez.ARCHIVE).exists()
     finally:
         await core.shutdown()

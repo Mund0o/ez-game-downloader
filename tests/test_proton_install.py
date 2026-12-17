@@ -97,3 +97,14 @@ async def test_core_install(app_paths, tmp_path, server, monkeypatch):
         assert (await core.ge_proton_status())["newer_available"] is False
     finally:
         await core.shutdown()
+
+
+def test_release_requires_matching_archive_and_hash():
+    release = json.loads(release_json(123))
+    release["assets"].insert(0, dict(release["assets"][1], name="unrelated.tar.gz"))
+    assert pi.parse_release(json.dumps(release).encode()).tar_name == TOP + ".tar.gz"
+    with pytest.raises(pi.ProtonInstallError):
+        pi.parse_sha512("a" * 128 + "  other-" + TOP + ".tar.gz", TOP + ".tar.gz")
+    release["assets"][-1]["name"] = "unrelated.sha512sum"
+    with pytest.raises(pi.ProtonInstallError):
+        pi.parse_release(json.dumps(release).encode())

@@ -1,0 +1,31 @@
+--- a/dlls/xinput1_4/xinput1_4.spec
++++ b/dlls/xinput1_4/xinput1_4.spec
+@@ -7,3 +7,3 @@
+ 8 stdcall XInputGetKeystroke(long long ptr)
+-10 stub XInputGetAudioDeviceIds(long ptr ptr ptr ptr)
++10 stdcall XInputGetAudioDeviceIds(long ptr ptr ptr ptr)
+ 100 stdcall XInputGetStateEx(long ptr)
+--- a/dlls/xinput1_3/main.c
++++ b/dlls/xinput1_3/main.c
+@@ -1669 +1669,21 @@
++#if XINPUT_VER == 4
++/* Wine's controller backend has no associated headset endpoints. Report
++ * an empty pair for present slots. Never substitute the default microphone. */
++DWORD WINAPI DECLSPEC_HOTPATCH XInputGetAudioDeviceIds(DWORD index, WCHAR *render, UINT *render_count,
++                                                       WCHAR *capture, UINT *capture_count)
++{
++    XINPUT_CAPABILITIES caps;
++    DWORD ret;
++
++    if (index >= XUSER_MAX_COUNT || (render && !render_count) || (capture && !capture_count))
++        return ERROR_BAD_ARGUMENTS;
++    if ((ret = XInputGetCapabilities(index, 0, &caps))) return ret;
++    if (render && *render_count) *render = 0;
++    if (capture && *capture_count) *capture = 0;
++    if (render_count) *render_count = 0;
++    if (capture_count) *capture_count = 0;
++    return ERROR_SUCCESS;
++}
++#endif
++
+ DWORD WINAPI DECLSPEC_HOTPATCH XInputGetBatteryInformation(DWORD index, BYTE type, XINPUT_BATTERY_INFORMATION* battery)

@@ -38,25 +38,33 @@ def parse_release(body: bytes) -> GERelease:
         d = json.loads(body)
     except ValueError as exc:
         raise ProtonInstallError("GitHub returned an unexpected answer") from exc
-    tag = d.get("tag_name") or ""
-    assets = {a.get("name", ""): a for a in d.get("assets") or [] if isinstance(a, dict)}
-    tar = next((a for n, a in assets.items() if n.endswith(".tar.gz") and "aarch64" not in n), None)
-    sha = next((a for n, a in assets.items() if n.endswith(".sha512sum") and "aarch64" not in n), None)
-    if not tag or tar is None or sha is None:
-        raise ProtonInstallError("The latest GE-Proton release has no x86_64 download")
-    return GERelease(tag, tar["browser_download_url"], tar["name"], sha["browser_download_url"],
-                     int(tar.get("size") or 0))
+    if not isinstance(d, dict) or not isinstance(d.get("assets"), list):
+        raise ProtonInstallError("Invalid release details")
+    tag = d.get("tag_name")
+    if not isinstance(tag, str) or not re.fullmatch(r"GE-Proton\d+-\d+", tag):
+        raise ProtonInstallError("Unexpected GE-Proton version")
+    assets = {a["name"]: a for a in d["assets"] if isinstance(a, dict) and isinstance(a.get("name"), str)
+              and isinstance(a.get("browser_download_url"), str)}
+    for stem in (tag + "-x86_64", tag):
+        tar = assets.get(stem + ".tar.gz")
+        sha = assets.get(stem + ".sha512sum") or assets.get(stem + ".tar.gz.sha512sum")
+        if tar and sha:
+            return GERelease(tag, tar["browser_download_url"], tar["name"], sha["browser_download_url"],
+                             int(tar.get("size") or 0))
+    raise ProtonInstallError("The latest GE-Proton release has no matching x86_64 download and checksum")
 
 
 def parse_sha512(text: str, name: str) -> str:
+    matches = []
     for line in text.splitlines():
         parts = line.split()
-        if len(parts) >= 2 and parts[-1].lstrip("*").endswith(name) and re.fullmatch(r"[0-9a-f]{128}", parts[0]):
-            return parts[0]
-    m = re.search(r"\b[0-9a-f]{128}\b", text)
-    if not m:
-        raise ProtonInstallError("The release's SHA-512 checksum file could not be read")
-    return m.group(0)
+        if len(parts) == 2 and parts[1].removeprefix("*").removeprefix("./") == name:
+            matches.append(parts[0])
+    if not matches:
+        matches = [text.strip()]
+    if len(matches) != 1 or not re.fullmatch(r"[0-9a-fA-F]{128}", matches[0]):
+        raise ProtonInstallError("The release's SHA-512 checksum does not identify the selected archive")
+    return matches[0].lower()
 
 
 def compat_dir(steam_root: Path | None) -> Path:
@@ -83,11 +91,13 @@ def ge_version(name: str) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def extract(tarball: Path | BinaryIO, steam_root: Path | None, tag: str) -> Path:
+def extract(tarball: Path | BinaryIO, steam_root: Path | None, tag: str, *, verified=None) -> Path:
     """Extract a GE-Proton tarball into compatibilitytools.d; returns the new tool folder.
 
     The archive must hold exactly one folder, named after the release (``GE-Proton11-7`` or, since GE-Proton 11,
     ``GE-Proton11-7-x86_64``)."""
+    if not re.fullmatch(r"GE-Proton[0-9]+-[0-9]+", tag):
+        raise ProtonInstallError("Unexpected GE release name")
     dest = compat_dir(steam_root)
     dest.mkdir(parents=True, exist_ok=True)
     staging = dest / f".ezgd-installing-{tag}"
@@ -105,6 +115,8 @@ def extract(tarball: Path | BinaryIO, steam_root: Path | None, tag: str) -> Path
         tool = staging / top
         if not (tool / "proton").is_file() or not (tool / "compatibilitytool.vdf").is_file():
             raise ProtonInstallError("The download does not contain a Proton build")
+        if verified:
+            verified(tool)
         final = dest / top
         if final.exists():
             shutil.rmtree(final)

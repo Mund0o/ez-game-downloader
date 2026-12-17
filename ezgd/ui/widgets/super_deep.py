@@ -391,6 +391,8 @@ class SuperDeepPage(QWidget):
             layout.addWidget(frame)
         else:
             layout.addWidget(panel)
+            self.script_reviews = QVBoxLayout()
+            layout.addLayout(self.script_reviews)
         footer = QHBoxLayout()
         self.symptom = "Automatic diagnosis"
         self.hint = label("Quick, Standard and Deep are available now." if locked else self.symptom,

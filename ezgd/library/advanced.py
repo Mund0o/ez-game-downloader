@@ -45,10 +45,11 @@ def remap(edits, entry, trial, prefix, copy):
 
 
 def runtime_verbs(verbs):
-    allowed = {row[1] for row in diagnose._RUNTIME_DLLS}
+    allowed = {row[1] for row in diagnose._RUNTIME_DLLS if row[1]}
     allowed.update({"winxp", "win7", "win10", "win11", "corefonts", "tahoma", "cjkfonts", "quartz",
                     "devenum", "wmp11", "xinput", "xact_x64", "faudio", "dotnet35sp1", "dotnet40"})
-    return 0 < len(verbs) <= 12 and all(v in allowed for v in verbs)
+    return (isinstance(verbs, (list, tuple)) and 0 < len(verbs) <= 12
+            and all(isinstance(v, str) and v in allowed for v in verbs))
 
 
 def evidence_choices(core, entry, ev, diagnosis):
@@ -66,6 +67,16 @@ def evidence_choices(core, entry, ev, diagnosis):
     for finding in diagnosis["findings"]:
         fx = finding.get("fix") or {}
         if min(finding.get("confidence", 0), finding.get("evidence_score", 1)) < .7:
+            continue
+        if fx.get("kind") == "set_overrides":
+            from ezgd.platform.proton import validate_overrides
+            try:
+                overrides = validate_overrides(fx["value"])
+            except ValueError:
+                continue
+            cfg = entry.compat_config.to_dict()
+            cfg["dll_overrides"] = overrides
+            options.append(dict(label=finding["title"], overrides={"compat": cfg}))
             continue
         key = {"set_executable": "executable", "launch_args": "launch_args", "winetricks": "winetricks"}.get(fx.get("kind"))
         if key:

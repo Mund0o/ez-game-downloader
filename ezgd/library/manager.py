@@ -899,6 +899,16 @@ class LibraryManager:
             compat=e.compat_config, game_root=Path(e.install_path) if e.install_path else None,
             log_dir=self.paths.logs, fix_env=fx.env, fix_wrappers=fx.wrappers, fix_args=fx.args,
             fix_notes=fx.notes, steam_client=self.talks_to_steam_itself(e))
+        if IS_LINUX:
+            from ezgd.platform import ez_proton
+            if (plan.runner_name == ez_proton.NAME
+                    and "EZ_PROTON_FIX=" not in (o.get("launch_args", e.launch_args) or "")
+                    and "EZ_PROTON_FIX" not in plan.env):
+                from ezgd.library import ez_updates
+                plan.ez_profile = ez_updates.match(self.paths.data, app_id, exe)
+                if plan.ez_profile:
+                    plan.env["EZ_PROTON_FIX"] = plan.ez_profile["profile"]
+                    plan.description += f" · game profile {plan.ez_profile['revision']}"
         if IS_LINUX:                               # its shaders: built once, kept (see shader_cache_env)
             cache = self.shader_cache_env(e.id)
             plan.env = {**cache, **plan.env}             # (the game's own launch options and fixes still win)
@@ -1812,8 +1822,17 @@ class LibraryManager:
             if e is not None:
                 e.playtime_seconds += played
                 e.last_played_at = time.time()
+                from ezgd.library import crashes, ez_updates
+                if (getattr(plan, "ez_profile", None) and played < 60 and code not in crashes.NORMAL_EXITS
+                        and not self._reached_game(e, log_path)):
+                    try:
+                        if ez_updates.rollback(self.paths.data, plan.ez_profile):
+                            self.emit("notify", ("EZ-Proton fix rolled back",
+                                                 f"{e.title} exited during startup. The next launch skips this fix."))
+                    except OSError:
+                        log.exception("Could not roll back EZ-Proton profile")
                 self.remember_working_proton(e, info.get("proton"), played)
-                if info.get("overlay") and played < 20 and code not in (0, None) and \
+                if not getattr(plan, "ez_profile", None) and info.get("overlay") and played < 20 and code not in (0, None) and \
                         "no_steam_overlay" not in e.compat_config.fixes and not self._reached_game(e, log_path):
                     # quit within seconds with Steam's overlay loaded: try the next start without it
                     cfg = e.compat_config
@@ -2346,7 +2365,7 @@ class LibraryManager:
     MAX_DEEP_TRIALS = 18
 
     def trial_candidates(self, entry_id: int, findings: list[dict], generated: list[dict] | None = None,
-                         deep: bool = False, protons: bool = True) -> list[dict]:
+                         deep: bool = False, protons: bool = True, *, all_candidates=False) -> list[dict]:
         """What "Try fixes for me" will test: the current setup, the recommended fixes, other Proton versions.
         ``deep`` ("Try everything"): every generic fix too, up to MAX_DEEP_TRIALS setups."""
         e = self.get(entry_id)
@@ -2429,7 +2448,7 @@ class LibraryManager:
                 seen.add(k)
                 out.append(c)
         if deep:
-            return out[:self.MAX_DEEP_TRIALS]
+            return out if all_candidates else out[:self.MAX_DEEP_TRIALS]
         return out[:self.MAX_TRIALS + (2 if gen else 0)]
 
     MAX_PAIRS = 6
@@ -2641,6 +2660,7 @@ class LibraryManager:
                 graphics = Path(trial_entry.install_path).parent / f"graphics-{time.time_ns()}"
                 graphics.mkdir(mode=0o700)
                 plan.env.update(proton_checks.logging_env(graphics))
+                plan.env["PYTHONDONTWRITEBYTECODE"] = "1"
             limit = seconds or self.TRIAL_SECONDS
             if self.trial_watch and not early:         # it quits at random, later than a test: watched that long
                 limit = max(limit, self.trial_watch)   # (a test still ends as soon as the game fails)
@@ -2799,6 +2819,14 @@ class LibraryManager:
             if trial_entry and proc.poll() is not None:
                 children = _trial_children(proc, prefix, Path(trial_entry.install_path))
             still = (proc.poll() is None or bool(children)) and not box.found and not on_screen
+            if (trial_entry and still and shown in ("frozen", "loading", "black")
+                    and secs >= 15 and not (cancel and cancel.is_set())):
+                from ezgd.library import crashes
+                try:
+                    sample = crashes.snapshot([proc.pid, *list(children)[:7]], interval=.25)
+                    result["thread_state"] = sample.get("verdict") if sample.get("threads") else None
+                except (OSError, ValueError):
+                    pass  # Process exited during sampling.
             if proc.poll() is None:
                 launcher.terminate(proc)
             elif children:
@@ -2893,7 +2921,9 @@ class LibraryManager:
             if trial_entry:
                 from ezgd.library import trial_lab
                 ev[n]["graphics"] = proton_checks.graphics_logs(graphics)
-                ev[n]["timeline"] = trial_lab.timeline(ev[n], trial_lab.dumps(trial_entry, prefix, wall_start))
+                dumps = trial_lab.dumps(trial_entry, prefix, wall_start)
+                ev[n]["timeline"] = trial_lab.timeline(ev[n], dumps)
+                ev[n]["faults"] = trial_lab.faults(dumps)
             for old_n in sorted(ev)[:-8]:              # loader errors are early, crashes late: head + tail kept
                 del ev[old_n]
             result["frames"] = frames

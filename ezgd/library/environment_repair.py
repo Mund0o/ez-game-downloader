@@ -233,20 +233,31 @@ def save_candidates(library, entry, cancel=None, *, recover=None):
                         continue
                     path = current.get(name)
                     issue = "Missing" if not path else "Empty" if not path.stat().st_size else ""
+                    version = None
                     if not issue and path.stat().st_size <= 4 << 20:
                         raw = path.read_bytes()
                         if raw.lstrip().startswith((b"{", b"[")):
                             try:
-                                json.loads(raw)
+                                save = json.loads(raw)
+                                if isinstance(save, dict) and type(save.get("saveVersion")) is int:
+                                    version = save["saveVersion"]
                             except (ValueError, RecursionError):
                                 issue = "Invalid JSON"
-                    if not issue:
+                    if not issue and version is None:
                         continue
                     lab.check_cancel(cancel)
-                    data = z.read(info)
-                    if data.lstrip().startswith((b"{", b"[")):
-                        json.loads(data)
-                    key = repair_state.digest([entry.id, name, hashlib.sha256(data).hexdigest()])
+                    try:
+                        data = z.read(info)
+                        archived = json.loads(data) if data.lstrip().startswith((b"{", b"[")) else None
+                    except (ValueError, RecursionError, zipfile.BadZipFile):
+                        continue
+                    if version is not None:
+                        if (not isinstance(archived, dict) or type(archived.get("saveVersion")) is not int
+                                or archived["saveVersion"] >= version):
+                            continue
+                        issue = f"Earlier save format {archived['saveVersion']} (current {version})"
+                    live = lab.digest(path, cancel) if path else None
+                    key = repair_state.digest([entry.id, name, live, hashlib.sha256(data).hexdigest()])
                     if recover == key:
                         folder = library.paths.data / "diagnosis" / "recovered-saves"
                         folder.mkdir(parents=True, exist_ok=True)

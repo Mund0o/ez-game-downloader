@@ -506,6 +506,7 @@ class SettingsPage(QWidget):
                                    "small", wrap=True), 1)
             self.ez_btn = button("Install EZ-Proton", "download", "ghost", on_click=self._install_ez)
             ez_row.addWidget(self.ez_btn)
+            ez_row.addWidget(button("Import fixes…", "folder", "ghost", on_click=self._import_ez))
             f.addRow("EZ-Proton", ez_row)
         grow = QHBoxLayout()
         grow.setContentsMargins(0, 0, 0, 0)
@@ -893,6 +894,15 @@ class SettingsPage(QWidget):
     def ez_proton_progress(self, progress) -> None:
         if self.ez_busy:
             self.ez_btn.setText("Building…" if progress == "building" else f"Downloading {progress}%")
+
+    def _import_ez(self) -> None:
+        file, _ = QFileDialog.getOpenFileName(self, "Import a signed EZ-Proton fix pack", str(Path.home()),
+                                              "EZ-Proton fixes (*.json)")
+        if file:
+            self.bridge.call(self.bridge.core.import_ez_fixes(file),
+                             lambda n: self.actions.toasts.show("EZ-Proton updated",
+                                 f"{n} game profiles available for matching versions.", "success"),
+                             lambda e: self.actions.fail("EZ-Proton fixes", e), owner=self)
 
     def _install_ez(self) -> None:
         self.ez_busy = True

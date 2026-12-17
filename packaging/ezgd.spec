@@ -11,7 +11,8 @@ ROOT = Path(SPECPATH).parent
 ASSETS = Path(SPECPATH) / "build-assets"
 WINDOWS = sys.platform == "win32"
 
-datas = [(str(ROOT / "ezgd" / "resources" / "certs"), "ezgd/resources/certs"),
+datas = [(str(ROOT / "ezgd" / "resources" / "proton"), "ezgd/resources/proton"),
+         (str(ROOT / "ezgd" / "resources" / "certs"), "ezgd/resources/certs"),
          (str(ROOT / "ezgd" / "resources" / "adblock"), "ezgd/resources/adblock"),
          (str(ROOT / "ezgd" / "resources" / "couch"), "ezgd/resources/couch"),       # the couch intro video
          (str(ROOT / "config.sample.toml"), ".")]

@@ -13,6 +13,7 @@ dependencies = [
     "PySide6-WebEngine>=6.12,<6.13",
     "httpx>=0.28,<0.29",
     "httpcore>=1.0.7,<2",
+    "cryptography>=42",
     "certifi>=2025.1.31",
     "beautifulsoup4>=4.12,<5",
     "lxml>=5,<7",
@@ -32,7 +33,7 @@ ezgd = "ezgd.app:run"
 include = ["ezgd*"]
 
 [tool.setuptools.package-data]
-"ezgd.resources" = ["certs/*.pem", "*.svg", "*.png", "*.ico", "adblock/*.gz", "adblock/filters/*.gz"]
+"ezgd.resources" = ["proton/*", "certs/*.pem", "*.svg", "*.png", "*.ico", "adblock/*.gz", "adblock/filters/*.gz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

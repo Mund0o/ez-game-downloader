@@ -1071,21 +1071,51 @@ you want to try. Switch that field back to the previous version to undo the sele
 need a restart to show the new tool in its own list.
 
 The app verifies the pinned [GE-Proton 11-19 release](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-19)
-and builds one runner in Steam’s `compatibilitytools.d`. It keeps GE’s Wine, graphics components,
-prefix version and protonfixes. The EZ launcher recognizes numeric game IDs for GE’s controller
-and CPU settings while keeping Steam’s own game ID authoritative. With Proton logging enabled,
-launches without a Steam game ID write a separate `steam-ez-*.log` per prefix.
+and builds one runner in Steam’s `compatibilitytools.d`. Revision 2 retains GE’s graphics stack,
+prefix version and protonfixes. It replaces Wine’s 32-bit and 64-bit `xinput1_4.dll` with builds
+from the patched GE source. Games can query `XInputGetAudioDeviceIds` without hitting the Wine
+stub. A connected controller returns empty audio device IDs. Headset routing is still unsupported.
 
-To build the standalone archive, run `packaging/build_ez_proton.sh` from the repository root
-with Python 3.12 or 3.13. Pass the GE tarball as the first argument for an offline build.
-The archive and SHA-512 file go in `dist/`. Update the pinned release and review the launcher
-changes in `ezgd/platform/ez_proton.py` when rebasing on GE. Increment the revision for each
-new EZ patch set so earlier versions remain selectable.
+The launcher accepts numeric and `umu-` IDs when SteamGameId is empty or zero. A real Steam ID
+takes precedence. With Proton logging enabled, launches without a Steam game ID write separate
+`steam-ez-*.log` files per prefix. Set `EZ_PROTON_FIX=off %command%` in launch options to skip EZ’s
+extra launcher profiles. This leaves the Wine patch and upstream GE behavior in place.
 
-After extracting the archive, run `packaging/test_ez_proton.sh /path/to/EZ-Proton-11-19-r1`
-to launch Wine’s command prompt twice and check both game ID formats and log names. The
-test uses Bubblewrap with a temporary home and no network. GE may report an unavailable
-upscaler catalog during this offline test.
+**Game profiles.** In Settings, **Import fixes…** accepts a signed `ez-proton-fixes.json` with
+its `.sig` file alongside it. The pack is for launches managed by the app with that EZ build.
+It matches both Steam app ID and executable SHA-256. A failed startup within 60 seconds,
+before reaching the game, can quarantine the profile for that executable. The next start can
+use the previous signed profile if it differs. Explicit launch options take priority.
+Super Deep stays locked. Its additional experiments and script repair review are exclusive to
+that mode. A protection error calls for official runtime or publisher guidance.
+
+Maintainers can issue an independent pack using a positive, increasing revision. Replace the
+example key with the verified game ID and lowercase digest. Only profile names listed in
+`ezgd/platform/ez_profiles.py` are accepted. Sign the exact file with
+`python packaging/sign_release.py ez-proton-fixes.json 1` for revision 1.
+
+```json
+{"runner":"EZ-Proton-11-19-r2","revision":1,"games":{"<steam-id>/<sha256>":"pad"}}
+```
+
+**Building and testing.** Use Python 3.12 or 3.13 from the repository root.
+
+- Run `packaging/build_ez_proton.sh` for the same distribution as the installer. Pass the GE
+  tarball as the first argument for an offline build. The archive and SHA-512 file go in `dist/`.
+- Run `packaging/ez-proton/source.sh xinput` to prepare GE’s Wine source, apply
+  `ezgd/resources/proton/wine-xinput-audio.patch`, and compile both DLLs and Windows test programs.
+  This needs Wine build dependencies, Clang, LLVM and LLD. The pinned GE commit is
+  `ba902ccae8f8a56cce149154490078c8f0b780be` and its Wine base is
+  `7f082c6bc0fefc57c20b6081f65046a22ee8441e`. Keep the matching patched source and LGPL license
+  with release materials. Update the component hashes after rebuilding and reviewing the DLLs.
+- The `full` target uses GE’s SDK and recursive submodules. It needs Docker or Podman and rsync.
+  Validate this target on a build host before distributing a full SDK rebuild.
+- Run `packaging/test_ez_proton.sh /path/to/EZ-Proton-11-19-r2` to check identity, logs and
+  profiles in a disposable Bubblewrap environment. Offline upscaler catalog warnings are expected.
+  Run `packaging/ez-proton/compare.sh /path/to/build /path/to/EZ /path/to/GE /path/to/Experimental`
+  with the probe directory from the xinput build. The result measures a single Windows API call.
+- Run `python packaging/ez-proton/upstream.py` to review upstream changes. Review the launcher
+  patches and component pins on each rebase and increment the EZ revision to keep older builds selectable.
 
 **General → Launch options** use Steam's syntax:
 

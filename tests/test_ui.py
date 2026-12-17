@@ -1734,6 +1734,8 @@ def test_script_preview_decline_apply_and_undo(ui, qtbot, tmp_path, monkeypatch)
     monkeypatch.setattr(QMessageBox, "question", question)
     review = "Review script repair"
     qtbot.waitUntil(lambda: find(review) is not None, timeout=10000)
+    assert dlg.super_page.isAncestorOf(find(review))
+    dlg.tabs.setCurrentWidget(dlg.super_page)
     find(review).click()
     assert "main.py:1 · xrange → range" in prompts[0][0] and prompts[0][1] == QMessageBox.No
     assert path.read_bytes() == SOURCE

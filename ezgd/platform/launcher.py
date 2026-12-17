@@ -40,6 +40,8 @@ class LaunchPlan:
     pre: list = field(default_factory=list)      # ExtraCommand run before the game (Windows parser)
     post: list = field(default_factory=list)     # ExtraCommand run after the game exits (Windows parser)
     shell_script: str | None = None              # Linux: the launch-options line given to /bin/sh -c
+    ez_profile: dict | None = None
+    runner_name: str | None = None
 
 
 def is_windows_binary(path: Path) -> bool:
@@ -402,6 +404,8 @@ def build_plan(exe: Path, *, method: LaunchMethod, args: str = "", protons: list
 
     if method is LaunchMethod.PROTON:
         chosen = next((p for p in protons if p.name == proton_name), protons[0] if protons else None)
+        if (proton_name or "").startswith("EZ-Proton-") and (not chosen or chosen.name != proton_name):
+            raise LaunchError("The selected EZ-Proton build is missing. Install it or choose another in Properties.")
         umu = shutil.which("umu-run")
         steam_runtime_ok = bool(chosen and steam_root and (
             not compat.use_runtime or not chosen.require_tool_appid
@@ -420,7 +424,11 @@ def build_plan(exe: Path, *, method: LaunchMethod, args: str = "", protons: list
                                   "(Settings → System check → Install missing tools).")
         except ValueError as exc:
             raise LaunchError(str(exc)) from exc
-        return finish(cmd.argv, cmd.env, cmd.description)
+        plan = finish(cmd.argv, cmd.env, cmd.description)
+        plan.runner_name = chosen.name if chosen else None
+        if plan.runner_name and plan.runner_name.startswith(("GE-Proton", "EZ-Proton-")):
+            plan.env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+        return plan
 
     if method is LaunchMethod.WINE:
         wine = shutil.which("wine")

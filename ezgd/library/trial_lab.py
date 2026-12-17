@@ -251,6 +251,13 @@ def version(name):
     match = re.fullmatch(r"Proton (\d+)\.(\d+)(?:-(\d+))?", name)
     if match:
         return tuple(int(x or 0) for x in match.groups())
+    match = re.fullmatch(r"(?:GE-Proton|EZ-Proton-)(\d+)-(\d+)(?:-r(\d+))?(?:-x86_64)?", name)
+    if match:
+        return tuple(int(x or 0) for x in match.groups())
+
+
+def family(name):
+    return name.split("-", 1)[0] if "-" in name and not name.startswith("Proton ") else "Valve"
 
 
 def regression(rows):
@@ -259,9 +266,14 @@ def regression(rows):
     for name, run in rows:
         number = version(name)
         if number and run.get("comparable", True) and (menu(run) or run["outcome"] == "crashed"):
-            ordered.append((number, name, menu(run)))
-    ordered.sort()
-    return [(a[1], b[1]) for a, b in zip(ordered, ordered[1:]) if a[2] and not b[2]]
+            ordered.append((family(name), number, name, menu(run)))
+    # Contradictory repeats are inconclusive. Never bisect unrelated release lines.
+    samples = {}
+    for line, number, name, ok in ordered:
+        samples.setdefault((line, number, name), set()).add(ok)
+    tested = sorted((*key, next(iter(flags))) for key, flags in samples.items() if len(flags) == 1)
+    return [(a[2], b[2]) for a, b in zip(tested, tested[1:])
+            if a[0] == b[0] and a[1] < b[1] and a[3] and not b[3]]
 
 
 _EVENTS = (("API unavailable", r"unimplemented function"), ("Missing dependency", r"import_dll.*not found"),
@@ -296,6 +308,15 @@ def timeline(evidence, dumps=()):
         return (2, "") if clock is None else (int(bool(rollover) and clock < "12"), clock)
 
     return sorted(rows, key=order)[-64:]
+
+
+def faults(dumps):
+    """Module-relative offsets remain comparable across address randomization."""
+    return [dict(code=f"0x{dump.code:08x}", thread=dump.thread_id,
+                 module=Path(dump.module.name.replace("\\", "/")).name[:100] if dump.module else "unknown",
+                 offset=hex(dump.offset) if dump.offset is not None else None,
+                 access={0: "read", 1: "write", 8: "execute"}.get(dump.access))
+            for dump in dumps if dump and dump.code is not None]
 
 
 def dumps(entry, prefix, since):
@@ -392,6 +413,25 @@ def dependencies(entry, mods):
     edges = {}
     for key, (name, info) in manifests.items():
         edges[key] = set()
+        for field in ("loadAfter", "loadBefore", "conflicts"):
+            targets = info.get(field)
+            if not isinstance(targets, list):
+                continue
+            for target in targets[:64]:
+                if not isinstance(target, str) or target.lower() not in manifests or target.lower() == key:
+                    continue
+                other = target.lower()
+                peer = manifests[other][0]
+                if field == "conflicts":
+                    notes.append(f"Declared add-on conflict · {key} and {other}")
+                    suspects.extend([name, peer])
+                    continue
+                first, last = (other, key) if field == "loadAfter" else (key, other)
+                order = manifests[first][1].get("loadOrder")
+                later = manifests[last][1].get("loadOrder")
+                if type(order) is int and type(later) is int and order >= later:
+                    suspects.extend([name, peer])
+                    notes.append(f"Load {first} before {last}")
         deps = info.get("Dependencies", info.get("dependencies", []))
         if not isinstance(deps, list):
             continue
