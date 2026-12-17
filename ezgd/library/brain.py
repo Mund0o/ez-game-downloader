@@ -82,21 +82,23 @@ class Brain:
         self.installing = False
         self.generation = 0
 
+    def _asset_stamp(self, asset):
+        file = self.package / asset.name
+        st = file.lstat()
+        if file.is_symlink() or not file.is_file() or st.st_nlink != 1 or st.st_size != asset.size:
+            raise OSError("Incomplete package")
+        return [asset.sha, st.st_size, st.st_ino, st.st_mtime_ns, st.st_ctime_ns]
+
     def fingerprint(self):
         if self.root.is_symlink() or self.package.is_symlink():
             raise OSError("Linked package directory")
-        result = {}
-        for asset in self.assets:
-            file = self.package / asset.name
-            st = file.stat()
-            if file.is_symlink() or not file.is_file() or st.st_size != asset.size:
-                raise OSError("Incomplete package")
-            result[asset.name] = [asset.sha, st.st_size, st.st_ino, st.st_mtime_ns, st.st_ctime_ns]
-        return result
+        return {asset.name: self._asset_stamp(asset) for asset in self.assets}
 
     def installed(self):
         try:
-            return bool(self.assets and self.fingerprint() == repair_state.read(self.package / "ready.json"))
+            marker = self.package / "ready.json"
+            return bool(self.assets and not marker.is_symlink() and marker.is_file()
+                        and marker.stat().st_size <= 4096 and self.fingerprint() == repair_state.read(marker))
         except OSError:
             return False
 
@@ -195,9 +197,13 @@ class Brain:
     async def _digest(self, path, sha):
         h = hashlib.sha256()
         with path.open("rb") as f:
+            start = os.fstat(f.fileno())
             while data := await asyncio.to_thread(f.read, 2**20):
                 h.update(data)
-        return h.hexdigest() == sha
+            end = os.fstat(f.fileno())
+        return (h.hexdigest() == sha and start.st_nlink == end.st_nlink == 1
+                and start.st_mtime_ns == end.st_mtime_ns and start.st_ctime_ns == end.st_ctime_ns
+                and not path.is_symlink() and os.path.samestat(end, path.lstat()))
 
     async def _fetch(self, asset, completed):
         self.done = completed
@@ -251,13 +257,16 @@ class Brain:
     async def _install(self):
         self.package.mkdir(mode=0o700, exist_ok=True)
         completed = 0
+        checked = {}
         for asset in self.assets:
             await self._fetch(asset, completed)
+            checked[asset.name] = self._asset_stamp(asset)
             completed += asset.size
+        if checked != self.fingerprint():
+            raise SourceError("Files changed during setup. Install The Brain again.")
         self.done = completed
-        fingerprint = self.fingerprint()
-        repair_state.write(self.package / "ready.json", fingerprint)
-        self.verified = fingerprint
+        repair_state.write(self.package / "ready.json", checked)
+        self.verified = checked
 
     async def action(self, action):
         if action == "off":
@@ -301,6 +310,8 @@ class Brain:
                     if not await self._digest(self.package / asset.name, asset.sha):
                         (self.package / "ready.json").unlink(missing_ok=True)
                         raise SourceError("Install The Brain again to replace a damaged file.")
+                if self.fingerprint() != stamp:
+                    raise SourceError("Files changed during verification. Install The Brain again.")
                 self.verified = stamp
             async with asyncio.timeout(50):
                 return await brain_runtime.request(self.package, self.assets[0], model, endpoint, body,

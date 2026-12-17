@@ -333,7 +333,8 @@ async def test_import_cannot_grant_access(core, tmp_path):
     assert not settings.brain_enabled and not settings.brain_research and not settings.brain_code_repairs
 
 
-async def test_turning_off_stops_running_replay(core, tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupt", ["off", "steam"])
+async def test_turning_off_stops_running_replay(core, tmp_path, monkeypatch, interrupt):
     e, root = install(core, tmp_path, {"Game/screen.py": SCRIPT})
     fake_trials(core, monkeypatch, lambda *_: (False, ERROR))
     core.settings.settings.brain_enabled = core.settings.settings.brain_code_repairs = True
@@ -349,7 +350,12 @@ async def test_turning_off_stops_running_replay(core, tmp_path, monkeypatch):
     monkeypatch.setattr(code_lab, "replay", replay)
     task = asyncio.create_task(core.fix_my_game(e.id, mode="super_deep"))
     assert await asyncio.to_thread(ready.wait, 6)
-    await core.set_setting("brain_code_repairs", False)
+    if interrupt == "steam":
+        from ezgd.library.brain import external_play
+        core.brain.root.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(external_play, core.paths.data)
+    else:
+        await core.set_setting("brain_code_repairs", False)
     await asyncio.wait_for(task, 10)
     assert (root / "Game/screen.py").read_bytes() == SCRIPT
 
@@ -443,3 +449,85 @@ esac
         pytest.skip("Nested user namespaces disabled")
     assert status == "menu", output
     assert not (runner / "initialized").exists()
+
+
+@pytest.mark.skipif(not code_lab.available(), reason="Linux Bubblewrap required")
+@pytest.mark.parametrize("exit_code,menu", [(0, False), (1, True)])
+def test_replay_requires_crash_before_menu(game, tmp_path, exit_code, menu):
+    exe = Path(game.executable)
+    log = ("Main menu ready\n" if menu else "") + "Traceback (most recent call last):\n" + ERROR
+    exe.write_text("#!/bin/sh\ncat <<'EOF'\n" + log + "\nEOF\nexit " + str(exit_code) + "\n")
+    trace = source_trace.trace(game, {"text": ERROR})
+    binary = hashlib.sha256(exe.read_bytes()).hexdigest()
+    status = code_lab.replay(game, tmp_path / "lab", trace, None, None, time.monotonic() + 5, None, binary)
+    assert status != "reproduced"
+
+
+@pytest.mark.parametrize("leaf", ["/unrelated/mod.py", "/other/player's mod.py"])
+def test_foreign_python_leaf_does_not_implicate_local_caller(game, leaf):
+    evidence = ERROR.replace("ZeroDivisionError", f'File "{leaf}", line 9\nZeroDivisionError')
+    assert not source_trace.trace(game, {"text": evidence})
+
+
+def test_pathlib_shadowed_in_function_is_ineligible(game):
+    root = Path(game.install_path)
+    (root / "Images").mkdir()
+    (root / "Images/a.png").write_bytes(b"x")
+    (root / "screen.py").write_text(
+        'from pathlib import Path\ndef draw():\n    from local import Path\n'
+        '    return Path(r"images\\a.png").read_bytes()\n')
+    msg = r"FileNotFoundError: [Errno 2] No such file or directory: 'images\\a.png'"
+    trace = source_trace.trace(game, {"text": 'File "screen.py", line 4\n' + msg})
+    assert not trace or not code_repair.portable(game, trace)
+
+
+@pytest.mark.parametrize("failure", ["history", "followup", "watch", "stop", "cancel", "missing", "stale", "backup"])
+async def test_tracking_required_before_keeping_script(core, tmp_path, monkeypatch, failure):
+    from ezgd.library import repair_state
+    e, root = install(core, tmp_path, {"Game/screen.py": SCRIPT})
+    file = root / "Game/screen.py"
+    fake_trials(core, monkeypatch, lambda *_: (False, ERROR))
+    core.settings.settings.brain_enabled = core.settings.settings.brain_code_repairs = True
+    monkeypatch.setattr(code_lab, "available", lambda: True)
+    monkeypatch.setattr(code_lab, "replay", lambda *args: "reproduced" if args[3] is None else "menu")
+    async def propose(*args):
+        return GUARD
+    monkeypatch.setattr(core.brain, "write_expression", propose)
+    original = core._save_attempt
+    def save(*args):
+        if failure == "history":
+            raise OSError("disk full")
+        if failure == "missing":
+            return
+        if failure == "stale":
+            file.write_bytes(b"newer = 1\n")
+        if failure == "stop":
+            core.settings.settings.brain_enabled = False
+        if failure == "cancel":
+            raise asyncio.CancelledError
+        original(*args)
+    monkeypatch.setattr(core, "_save_attempt", save)
+    if failure == "backup":
+        def fail_keep(tx):
+            assert file.read_bytes() != SCRIPT
+            raise OSError("could not complete backup")
+        monkeypatch.setattr(script_repair.Transaction, "keep", fail_keep)
+    write = repair_state.write
+    def save_state(path, data):
+        if failure == "watch" and path == core._state_file(e.id, "watch"):
+            raise OSError("disk full")
+        write(path, data)
+    monkeypatch.setattr(repair_state, "write", save_state)
+    if failure == "followup":
+        monkeypatch.setattr(core, "_expect_followup", lambda *args: None)
+    if failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await core.fix_my_game(e.id, mode="super_deep")
+    else:
+        result = await core.fix_my_game(e.id, mode="super_deep")
+        assert result["status"] not in ("fixed", "trying") and not result.get("kept")
+        assert not result.get("analysis", {}).get("code_repair")
+    assert file.read_bytes() == (b"newer = 1\n" if failure == "stale" else SCRIPT)
+    assert not script_repair.backups(core.paths.data, e.id)
+    assert str(e.id) not in core._followups()
+    assert not core._state_file(e.id, "watch").exists()

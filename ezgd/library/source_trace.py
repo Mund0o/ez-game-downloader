@@ -9,6 +9,8 @@ import re
 from ezgd.library import repair_state, script_repair as sr
 
 ERROR = re.compile(r"(?m)^(ZeroDivisionError|IndexError|AttributeError|FileNotFoundError): [^\n]{1,300}$")
+PYTHON_FRAME = re.compile(r"""(?m)^[ \t]*(File[ \t]+(["'])([^\r\n]+?)\2,[ \t]*line[ \t]+\d+\b[^\n]*)""")
+PATHLIB = re.compile(r"/usr/lib/python3\.\d+/pathlib(?:/[_a-z]+)?\.py")
 PROTECTED = re.compile(r"(?i)save|profile|password|credential|account|token|login|network|socket|"
                        r"drm|launcher|billing|\beac\b|auth|crypto|steam|payment|license|purchase|cheat|battleye|security|anti.?tamper|"
                        r"updat|install|bootstrap|sitecustomize|usercustomize|unlock|permission|entitlement")
@@ -142,13 +144,21 @@ def trace(entry, evidence):
             if len(errors) != 1:
                 return
             err = errors[0]
-            frames = list(sr._frames(entry, block[:err.start()]))
-            if not frames or len(frames) > 8 or not frames[-1][0].startswith("File"):
+            frames = list(PYTHON_FRAME.finditer(block[:err.start()]))
+            if not frames:
                 continue
+            if len(frames) > 8:
+                return
             chain = []
-            for match in frames:
-                if not match[0].startswith("File"):
+            in_pathlib = False
+            for frame in frames:
+                # Never silently drop a foreign leaf and blame the last local caller.
+                if err[1] == "FileNotFoundError" and chain and PATHLIB.fullmatch(frame[3]):
+                    in_pathlib = True
                     continue
+                match = next(sr._frames(entry, frame[1]), None)
+                if in_pathlib or not match or match.start() != 0 or not match[0].startswith("File"):
+                    return
                 chain.append(read_frame(entry, match[1], int(match[2]), chain[-1] if chain else None))
             result = Trace(tuple(chain), err[1], err[0])
             traces[result.key] = result

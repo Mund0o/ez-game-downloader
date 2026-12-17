@@ -372,8 +372,8 @@ class Session:
 
     async def commit_patches(self):
         await self.verify_source()
-        if any(p.rule in ("generated-guard", "linux-asset") for p in self.patches) and not script_lab.active(self):
-            raise ValueError("Script testing stopped.")
+        if any(p.rule in ("generated-guard", "linux-asset") for p in self.patches):
+            raise ValueError("Generated edits require tracked publication.")
         tx = script_repair.Transaction(self.core.paths.data, self.entry, self.core._attempt)
         try:
             for change in self.patches:

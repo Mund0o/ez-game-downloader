@@ -1,5 +1,6 @@
 """Bounded source repair trials. Only the original Super Deep transaction can publish changes."""
 import asyncio
+from dataclasses import dataclass
 import threading
 import time
 
@@ -39,12 +40,21 @@ async def replay(session, trace, patch):
     cancelled = session.core._trial_cancel
 
     class Stop:
-        @staticmethod
-        def is_set():
+        # Steam can start a game through a separate process. Check its marker
+        # without scanning the running directory on every file in a large copy.
+        next_check = 0.
+
+        @classmethod
+        def is_set(cls):
+            now = time.monotonic()
+            if now >= cls.next_check:
+                cls.next_check = now + .1
+                if not session.core.brain.idle():
+                    stopped.set()
             settings = session.core.settings.settings
             return (stopped.is_set() or cancelled.is_set() or not settings.brain_enabled
                     or not settings.brain_code_repairs or not script_repair.SUPER_DEEP_READY
-                    or session.core.brain.generation != generation or time.monotonic() >= session.deadline)
+                    or session.core.brain.generation != generation or now >= session.deadline)
 
     try:
         runner = await asyncio.to_thread(session.check_tool, {}, Stop)
@@ -59,9 +69,56 @@ async def replay(session, trace, patch):
     return status
 
 
+@dataclass(frozen=True)
+class PendingEdit:
+    """Hold the proposal in memory until the owning attempt has durable rollback tracking."""
+    session: object
+    trace: source_trace.Trace
+    patch: script_repair.Patch
+    transaction: script_repair.Transaction
+    generation: int
+
+    async def publish(self):
+        session, patch, tx = self.session, self.patch, self.transaction
+        core, eid = session.core, session.eid
+        await session.verify_source()
+        for frame in self.trace.frames:
+            raw, _ = await asyncio.to_thread(source_trace.read_module, session.entry, frame.name)
+            if script_repair._hash(raw) != frame.source_hash:
+                raise ValueError("A script changed after the last test.")
+        if patch.rule == "linux-asset" and await asyncio.to_thread(
+                code_repair.portable, session.entry, self.trace) != patch:
+            raise ValueError("The asset path changed after the last test.")
+        session.guard()
+        attempt = tx.record["attempt"]
+        follow = core._followups().get(str(eid), {})
+        recent = core.repair_history(eid)["recent"]
+        if (not active(session) or core.brain.generation != self.generation or not attempt
+                or not recent or recent[-1].get("id") != attempt or recent[-1].get("code_repair") != patch.rule
+                or recent[-1].get("status") not in ("fixed", "trying")
+                or core._attempt != attempt or follow.get("attempt") != attempt
+                or "script_patch" not in follow.get("keys", [])
+                or repair_state.read(core._state_file(eid, "watch")).get("attempt") != attempt):
+            raise ValueError("Testing stopped or tracking is unavailable.")
+        # No awaits between the last checks, backup and atomic replacement.
+        try:
+            tx.add(patch)
+            tx.keep()
+        except (ValueError, OSError):
+            tx.rollback()
+            raise
+        if patch.rule == "generated-guard":
+            try:
+                repair_state.write(core._state_file(eid, "verified-code"), dict(
+                    binary=session.binary, trace=self.trace.key, expression=patch.new, attempt=attempt))
+            except OSError:
+                session.report["notes"].append("Could not save the script recipe.")
+
+
 async def investigate(session, trace):
     if not trace or not active(session):
         return
+    generation = session.core.brain.generation
     notes = session.report["notes"]
     if not code_lab.available():
         notes.append("Code tests need Linux with Bubblewrap and prlimit. No generated changes applied.")
@@ -113,29 +170,15 @@ async def investigate(session, trace):
                     problem = status
                     break
             else:
-                # Confirm every source dependency is still the one from the original failure.
-                await session.verify_source()
-                for frame in trace.frames:
-                    raw, _ = await asyncio.to_thread(source_trace.read_module, session.entry, frame.name)
-                    if script_repair._hash(raw) != frame.source_hash:
-                        return
                 session.guard()
-                if not active(session):
+                if not active(session) or session.core.brain.generation != generation:
                     return
-                session.patches = [patch]
-                try:
-                    backup = await session.commit_patches()
-                finally:
-                    session.patches = []
+                core = session.core
+                tx = script_repair.Transaction(core.paths.data, session.entry, core._attempt)
+                core._pending_code = PendingEdit(session, trace, patch, tx, generation)
                 session.report["code_repair"] = patch.rule
                 notes.insert(0, "Verified offline · " + patch.preview)
-                if site:
-                    try:
-                        repair_state.write(session.core._state_file(session.eid, "verified-code"), dict(
-                            binary=session.binary, trace=trace.key, expression=patch.new, attempt=session.core._attempt))
-                    except OSError:
-                        notes.append("Could not save the script recipe.")
-                return backup
+                return tx.path.name
     except (OSError, ValueError, SyntaxError, RecursionError, OverflowError):
         session.core._check_stop()
         notes.append("The offline script check could not finish. No generated repair was kept.")

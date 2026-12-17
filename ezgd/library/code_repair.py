@@ -175,11 +175,19 @@ def portable(entry, trace):
     if required.get(constructor) not in frame.imports:
         return
     alias = required[constructor][0]
-    if (sum(name == alias for name, _, _ in frame.imports) != 1
+    # Include imports in function scopes and later definitions. A local module
+    # named pathlib can also shadow the standard library at launch.
+    root = Path(entry.executable).parent
+    if (any((root / name).exists() for name in ("pathlib.py", "pathlib.pyc", "pathlib"))
+            or sum(isinstance(n, ast.alias) and (n.asname or n.name.split(".")[0]) == alias
+                   for n in ast.walk(tree)) != 1
             or any(isinstance(n, ast.Name) and n.id == alias and not isinstance(n.ctx, ast.Load)
                    or isinstance(n, ast.arg) and n.arg == alias
                    or isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == alias
-                   or isinstance(n, ast.alias) and n.name == "*" for n in ast.walk(tree))):
+                   or isinstance(n, ast.alias) and n.name == "*"
+                   or isinstance(n, ast.ExceptHandler) and n.name == alias
+                   or isinstance(n, ast.Attribute) and n.attr in ("Path", "read_bytes")
+                   and not isinstance(n.ctx, ast.Load) for n in ast.walk(tree))):
         return
     literal = ctor.args[0]
     if not isinstance(literal, ast.Constant) or not isinstance(literal.value, str):

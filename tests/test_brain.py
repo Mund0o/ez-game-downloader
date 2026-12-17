@@ -375,3 +375,54 @@ async def test_bad_worker_output_and_timeout_keep_existing_order(core, monkeypat
             await core.brain.rank(session, candidates)
     assert core.brain.task is None and not (core.brain.root / "busy").exists()
     assert candidates[0]["label"] == "Renderer"
+
+
+@pytest.mark.parametrize("phase", ["setup", "startup"])
+async def test_brain_files_must_remain_verified_as_a_set(core, monkeypatch, phase):
+    downloads(core, monkeypatch)
+    worker = core.brain
+    first, _, last = worker.assets
+    confirmed = worker.package / first.name
+    def change_earlier_file():
+        confirmed.write_bytes(b"?" * first.size)
+    if phase == "setup":
+        fetch = worker._fetch
+        async def changing_fetch(asset, completed):
+            await fetch(asset, completed)
+            if asset == last:
+                change_earlier_file()
+        monkeypatch.setattr(worker, "_fetch", changing_fetch)
+        with pytest.raises(SourceError):
+            await core.brain_control("install")
+    else:
+        await core.brain_control("install")
+        worker.verified = None
+        digest = worker._digest
+        async def changing_digest(path, sha):
+            result = await digest(path, sha)
+            if path.name == last.name:
+                change_earlier_file()
+            return result
+        async def forbidden(*args, **kwargs):
+            pytest.fail("The worker must not start with changed files")
+        monkeypatch.setattr(worker, "_digest", changing_digest)
+        monkeypatch.setattr(brain_runtime, "request", forbidden)
+        with pytest.raises(SourceError):
+            await worker._ask(last, "/completion", {})
+    assert not worker.installed()
+
+
+async def test_text_false_turns_brain_off(core, monkeypatch):
+    downloads(core, monkeypatch)
+    await core.brain_control("install")
+    assert not await core.set_setting("brain_enabled", "false")
+    assert not core.settings.settings.brain_enabled
+
+
+async def test_brain_rejects_linked_manifest(core, monkeypatch):
+    downloads(core, monkeypatch)
+    await core.brain_control("install")
+    ready = core.brain.package / "ready.json"
+    target = ready.rename(ready.with_name("copy.json"))
+    ready.symlink_to(target)
+    assert not core.brain.installed()

@@ -13,7 +13,7 @@ from ezgd.library import anticheat, script_repair as sr, source_trace, trial_lab
 
 MENU = re.compile(r"(?im)^[ \t]*(?:\[info\][ \t]*)?main[ _]menu (?:ready|loaded|shown)[ \t]*\r?\n")
 FAULT = re.compile(r"(?i)traceback \(most recent call last\)|fatal error|unhandled exception|segmentation fault"
-                   r"|(?:ZeroDivision|Index|Attribute|FileNotFound)Error:")
+                   r"|\b(?:\w*(?:Error|Exception)|SystemExit|KeyboardInterrupt):")
 TOOLS = ("/usr/bin/bwrap", "/usr/bin/prlimit")
 
 # The Steam relay can wait for a desktop or swallow the child's output. Initialize
@@ -74,6 +74,7 @@ def execute(trial, runner, deadline, cancel):
     argv = command(trial, runner)
     output = bytearray()
     menu = None
+    failed_exit = False
     deadline = min(time.monotonic() + 45, deadline)
     trial_lab.check_cancel(cancel)
     if time.monotonic() >= deadline:
@@ -88,6 +89,11 @@ def execute(trial, runner, deadline, cancel):
                     if selector.select(.1):
                         chunk = os.read(proc.stdout.fileno(), 16384)
                         if not chunk:
+                            # EOF alone could just mean the game closed its log stream.
+                            try:
+                                failed_exit = proc.wait(timeout=.25) != 0
+                            except subprocess.TimeoutExpired:
+                                pass
                             break
                         output.extend(chunk)
                         if len(output) > 256000:
@@ -108,6 +114,8 @@ def execute(trial, runner, deadline, cancel):
     text = output.decode(errors="replace")
     if anticheat.mentioned(text):
         return "protected", ""
+    if not failed_exit or menu is not None:
+        return "inconclusive", text
     return "no verified menu", text
 
 
@@ -127,8 +135,11 @@ def replay(entry, scratch, trace, patch, runner, deadline, cancel, binary):
         status, text = execute(trial, runner, deadline, cancel)
         if status != "no verified menu":
             return status
+        if text.count("Traceback (most recent call last):") != 1:
+            return "ambiguous failure"
         directory = (Path("/game") / Path(trial.executable).parent.relative_to(trial.install_path)).as_posix()
-        text = text.replace('File "' + directory + '/', 'File "')
+        for prefix in (directory + "/", "Z:" + directory + "/", ("Z:" + directory + "/").replace("/", "\\")):
+            text = text.replace('File "' + prefix, 'File "')
         seen = source_trace.trace(trial, {"text": text})
         if seen and not patch and seen.key == trace.key:
             return "reproduced"

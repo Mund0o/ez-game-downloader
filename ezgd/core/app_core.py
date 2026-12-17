@@ -393,7 +393,8 @@ class AppCore:
 
     async def set_setting(self, key: str, value: Any) -> Any:
         if key == "brain_enabled":
-            result = await self.brain.action("on" if value else "off")
+            enabled = self.settings.settings.coerce(key, value)
+            result = await self.brain.action("on" if enabled else "off")
             return result["enabled"]
         result = self.settings.set(key, value)
         if key in ("brain_code_repairs", "brain_research") and not result and not self.brain.installing:
@@ -1535,13 +1536,43 @@ class AppCore:
         self._deep_observations = {}
         self._refresh_trials = True
         self._attempt = None
+        self._pending_code = None
         try:
             if self.brain.task:
                 await self.brain.cancel()
             yield
         finally:
-            self._testing_task = None
-            self._attempt = None
+            try:
+                if self._pending_code is not None:
+                    self._discard_code_tracking(entry_id, self._attempt)
+            finally:
+                self._pending_code = None
+                self._testing_task = None
+                self._attempt = None
+
+    def _discard_code_tracking(self, entry_id, attempt):
+        """An interrupted proposal must never be credited or watched as an applied fix."""
+        pending = self._followups()
+        if pending.get(str(entry_id), {}).get("attempt") == attempt:
+            pending.pop(str(entry_id))
+            self._write_followups(pending)
+        for kind in ("watch", "super-deep"):
+            path = self._state_file(entry_id, kind)
+            if repair_state.read(path).get("attempt") == attempt:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    log.warning("Cannot clear incomplete repair metadata")
+        rows = repair_reports.load(self._attempts_path())
+        for row in reversed(rows):
+            if row.get("id") == attempt:
+                row.update(status="error", code_repair=None, change="", keys=[], menu_verified=False,
+                           report="The script repair could not be completed.")
+                try:
+                    _save_json(self._attempts_path(), rows)
+                except OSError:
+                    log.warning("Cannot mark the incomplete script repair")
+                break
 
     def _check_stop(self):
         owner = getattr(self, "_testing_task", None)
@@ -2460,6 +2491,23 @@ class AppCore:
                 except OSError:
                     result.pop("attempt", None)
                     result["failures"].append("Could not save repair history. Check free space.")
+                if self._pending_code is not None:
+                    try:
+                        if (not result.get("attempt") or result["status"] not in ("fixed", "trying")
+                                or not (result.get("analysis") or {}).get("code_repair")):
+                            raise ValueError("Incomplete repair tracking")
+                        await self._pending_code.publish()
+                        self._pending_code = None
+                    except (OSError, ValueError, SourceError, LibraryError, RepairStopped) as exc:
+                        log.warning("Script publication halted (%s)", type(exc).__name__)
+                        if result["status"] in ("fixed", "trying"):
+                            result.update(status="error", reason="Could not finish the script repair. Check repair history.")
+                        result.update(kept=None, checked=None, verify_play=False)
+                        (result.get("analysis") or {}).pop("code_repair", None)
+                        (result.get("before") or {}).pop("script_backup", None)
+                        result["applied"] = [item for item in result["applied"] if item != "Repaired a Python script"]
+                        result["confidence"] = repair_planner.confidence(result, self._trial_log)
+                        result["share"] = repair_reports.share_text(self._first_diagnosis, result, self._trial_log)
                 return result
 
     WATCH_MAX = 480                      # the longest a test watches a game that quits at random
