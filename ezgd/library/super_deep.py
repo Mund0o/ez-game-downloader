@@ -104,6 +104,7 @@ class Session:
                 raise SourceError(str(exc)) from exc
         self.limits = limits
         self.default_tool = core.settings.settings.proton_version
+        self.alternative = None
         self.scratch = core.paths.data / "diagnosis" / "lab"
         self.build = repair_state.build(entry)
         self.patches, self.events = [], []
@@ -167,6 +168,111 @@ class Session:
             raise ValueError("Super Deep needs an installed Steam Proton build or a pinned custom build.")
         return tool
 
+    def alternatives(self):
+        """None means the selected setup can be tested. An empty list means offline evidence only."""
+        if self.entry.launch_method not in ("auto", "proton", "steam") or not self.entry.executable.lower().endswith(".exe"):
+            return None
+        cancel = self.core._trial_cancel
+        selected = self.entry.proton_version or self.default_tool
+        current = self.library._proton_named(self.entry, selected)
+        if not selected and not current:
+            return None  # automatic Wine / native fallback
+        if (current and (not selected or selected == current.name)
+                and proton_checks.allowed(self.library, current, self.pins, cancel)):
+            return None
+        candidates = []
+        for tool in self.library.protons(refresh=True):
+            lab.check_cancel(cancel)
+            if proton_checks.allowed(self.library, tool, self.pins, cancel):
+                candidates.append(tool)
+        return candidates
+
+    async def recover_runner(self, tools, diagnosis, verdict, inventory, history):
+        """The original runner cannot be used. Keep its identity separate from every verified test."""
+        report = self.report
+        prefix = self.library.prefix_dir(self.eid)
+        selected = self.entry.proton_version or self.default_tool or getattr(
+            self.library._proton_for(self.entry), "name", "selected Proton")
+        note = f"Could not verify {selected}. Checking the original logs and verified alternatives."
+        report["notes"].append(note)
+        self.step("Investigating", "running", note)
+        last = await asyncio.to_thread(diagnose.last_run, self.core.paths.logs / f"game-{self.eid}.log")
+        original = last.text[-200000:] + "\n" + "\n".join(
+            str(line)[:500] for row in diagnosis["findings"][:10] for line in row.get("evidence", [])[:3])
+        loads = await asyncio.to_thread(proton_checks.load_report, self.entry, prefix, tools, original,
+                                        self.core._trial_cancel)
+        report["load_failures"] = loads
+        reason = proton_checks.load_reason(loads)
+        if reason:
+            self.step("Investigating", "done", reason)
+            report["notes"].append(reason)
+        report.update(await asyncio.to_thread(proton_checks.scan, self.entry, prefix, None, original))
+        if not tools:
+            cause = reason or diagnosis["summary"]
+            return dict(verdict, reason=f"{cause} No verified test runner is available. Install Proton Experimental "
+                        "in Steam or install GE-Proton through Settings, then retry Super Deep.")
+        tools.sort(key=lambda tool: -sum(tool.name in row["runners"] for row in loads))
+        self.tools.update(t.name for t in tools)
+        self.runners = {t.name: t for t in tools}
+        self.original_runner = None
+        base = winner = None
+        for tool in tools:
+            if self.budget - self.used < self.confirmations:
+                break
+            ov = {"proton_version": tool.name}
+            label = "Try verified " + tool.name
+            self.tried.add(repair_state.digest(ov))
+            trial = await self.test(label, ov)
+            # Keep evidence from a failed confirmation as a new lead for the settings search.
+            for repeat in range(2, self.confirmations + 1):
+                if not lab.menu(trial):
+                    break
+                trial = await self.test(f"{label} · confirm {repeat}", ov)
+            if trial.get("outcome") == "error":
+                report["notes"].append(f"{tool.name} · {trial.get('detail', 'test unavailable')}")
+                continue
+            if lab.menu(trial):
+                winner = dict(label=tool.name, overrides=ov)
+                break
+            if (trial["outcome"] in ("crashed", "exited", "symptom") or trial.get("stuck")) and base is None:
+                base = (tool, trial, self.last_ev, self.evidence)
+        if not base and not winner:
+            return dict(verdict, reason=(reason or diagnosis["summary"]) +
+                        " No verified alternative completed repeated menu checks.")
+        if not winner:
+            self.alternative, trial, self.base_ev, self.evidence = base
+            self.last_ev = self.base_ev
+            self.original_error = self.evidence
+            self.baseline = {k: trial[k] for k in ("outcome", "picture", "progress", "exit_code") if k in trial}
+            self.set_profile(inventory, history)
+            self.initial, fresh = await self.follow(self.base_ev)
+            report.update(await asyncio.to_thread(proton_checks.scan, self.entry, prefix, self.alternative,
+                                                  self.original_error))
+            for key in ("findings", "generated", "generated_deep"):
+                fresh[key] = fresh.get(key, []) + diagnosis.get(key, [])
+            winner, report["regressions"] = await self.settings(fresh, trial)
+            if not winner:
+                rows = await asyncio.to_thread(proton_checks.load_report, self.entry, prefix, tools,
+                                               self.original_error, self.core._trial_cancel)
+                report["load_failures"] = rows or loads
+                cause = proton_checks.load_reason(rows) or reason or fresh["summary"]
+                return dict(verdict, reason=f"{cause} Tested {self.used} isolated launches. No repair passed verification.")
+        ov = self.with_runner(winner["overrides"])
+        await self.verify_source()
+        if not self.supported(ov):
+            return dict(verdict, reason="The verified setup changed. Run Super Deep again.")
+        await asyncio.to_thread(self.check_tool, ov, self.core._trial_cancel)
+        self.core._trial_setup = repair_state.digest(ov)
+        message = await self.core.apply_trial(self.eid, ov)
+        verdict["applied"].append(message)
+        return dict(verdict, status="trying", kept=winner["label"], checked="repeated menu checks",
+                    reason=f"Repeated menu checks passed with {ov['proton_version']}. Verify the original issue in play.")
+
+    def with_runner(self, ov):
+        if self.alternative and not (ov or {}).get("proton_version"):
+            return dict(ov or {}, proton_version=self.alternative.name)
+        return ov
+
     def launch(self, eid, cand, n, cancel, **kw):
         if time.monotonic() >= self.deadline:
             raise SourceError("Super Deep reached its time limit. No further tests were started.")
@@ -210,6 +316,13 @@ class Session:
                     runner=name or "default", trial=n, outcome=run.get("outcome"), picture=run.get("picture"),
                     comparable=run.get("comparable", True), faults=ev.get("faults", []),
                     threads=run.get("thread_state"), settings=repair_state.digest(cand["overrides"])))
+            from ezgd.library import errorbox
+            dialogs = "\n".join(errorbox.messages(self.evidence))
+            failures = proton_checks.missing_libraries(dialogs)
+            if failures:
+                self.report.setdefault("loader_errors", []).append(dict(trial=n, dlls=failures))
+                if lab.menu(run):
+                    run.update(outcome="symptom", detail=f"The game still cannot load {failures[0]}.")
             stubs = proton_checks.stubs(self.evidence)
             if stubs or self.blockers:
                 tool = self.library._proton_for(self.entry)
@@ -292,6 +405,7 @@ class Session:
 
     async def test(self, label, overrides=None):
         self.guard()
+        overrides = self.with_runner(overrides)
         if self.defer_retry(overrides):
             return dict(outcome="skipped", comparable=False, detail="The Brain suggested skipping this repeat.")
         if overrides:
@@ -666,7 +780,7 @@ class Session:
             self.previous = ""
 
     async def settings(self, diagnosis, baseline):
-        current = self.library._proton_for(self.entry)
+        current = self.alternative or self.library._proton_for(self.entry)
         versions = [(current.name, baseline)] if current else []
         choices = await self.candidates(diagnosis, current)
         for action in reversed(self.initial):
@@ -674,6 +788,9 @@ class Session:
                 key = repair_state.digest(action["overrides"])
                 choices = {key: action, **choices}
         candidates = list(choices.values())
+        if self.alternative:
+            # Rank, record and verify the actual setup, including the replacement runner.
+            candidates = [dict(c, overrides=self.with_runner(c["overrides"])) for c in candidates]
         if self.report["unimplemented"] or self.report["api_gaps"]:
             matrix = self.report.get("providers", {})
             candidates.sort(key=lambda c: (-proton_checks.api_score(c, matrix),
@@ -962,6 +1079,9 @@ class Session:
                         any("crash" in row.get("observed_issues", []) for row in recent[-3:]))
         if intermittent:
             self.confirmations = max(4, self.confirmations)
+        alternatives = await asyncio.to_thread(self.alternatives)
+        if alternatives is not None:
+            return await self.recover_runner(alternatives, diagnosis, verdict, inventory, history)
         base = await self.test("Reproduce in an isolated installation")
         if intermittent or report.get("changes") or report.get("profile", "").startswith("changed"):
             for _ in range(2 if intermittent else 1):
@@ -1175,6 +1295,13 @@ class Session:
         if not winner:
             if verdict["applied"]:
                 return dict(verdict, status="changed", reason="Repairs were applied but startup is still unconfirmed.")
+            if self.report.get("loader_errors"):
+                loads = await asyncio.to_thread(proton_checks.load_report, self.entry, prefix,
+                                                self.runners.values(), self.original_error, self.core._trial_cancel)
+                if loads:
+                    self.report["load_failures"] = loads
+                    return dict(verdict, reason=proton_checks.load_reason(loads) +
+                                f" No verified repair after {self.used} isolated launches.")
             if self.blockers:
                 calls = ", ".join(sorted(self.blockers)[:4])
                 repeated = {t["build"] for t in self.api_trials if self.blockers.intersection(t["calls"])}

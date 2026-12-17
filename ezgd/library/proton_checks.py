@@ -63,7 +63,7 @@ def fingerprint(tool, cancel=None, *, base=None):
 def allowed(library, tool, pins, cancel):
     try:
         root = library.steam_root()
-        if (root and re.fullmatch(r"Proton (?:\d+\.\d+(?:-\d+)?|Experimental|Hotfix)", tool.name)
+        if (root and re.fullmatch(r"Proton (?:\d+\.\d+(?:-\d+)?|(?:- )?(?:Experimental|Hotfix))", tool.name)
                 and not tool.path.is_symlink() and not tool.script.is_symlink() and tool.script.is_file()
                 and any(tool.path.resolve() == (lib / "steamapps/common").resolve() / tool.name
                         for lib in steam.library_folders(root))):
@@ -91,6 +91,88 @@ def _images(root):
             if p.suffix.lower() == ".dll" and p.is_file()}
 
 
+def missing_libraries(evidence):
+    """Runtime loads (including dialog text) can be absent from every import table."""
+    names = re.findall(r"(?im)\b([\w.-]+\.dll)\b[^\n]{0,200}(?:not found|missing|bad exe format)", evidence)
+    names += re.findall(
+        r"""(?i)\b(?:failed to load|missing|cannot (?:open|load)|could not load|unable to load)\s+(?:library\s+)?['"]?([\w.-]+\.dll)\b""",
+        evidence)
+    return sorted({name.lower() for name in names if re.fullmatch(r"[\w.-]{1,150}\.dll", name, re.I)})[:64]
+
+
+def load_report(entry, prefix, tools, evidence, cancel=None):
+    """Use only directory inventories. Untrusted log strings never become paths or commands."""
+    names = missing_libraries(evidence)
+    if not names:
+        return []
+    exe = Path(entry.executable)
+    main = pe.read_pe(exe)
+    if not main:
+        return []
+    bits = main.bits
+    windows = (prefix / "pfx" if (prefix / "pfx").is_dir() else prefix) / "drive_c/windows"
+    local = _images(exe.parent)
+    system = _images(windows / ("syswow64" if bits == 32 else "system32"))
+    inventory = {t.name: diagnose.proton_dlls(t.path, bits) for t in tools}
+    # A runtime-loaded library may live in a plugin directory, or be present but
+    # unable to load one of its own imports. Inspect headers without loading code.
+    elsewhere = {}
+    try:
+        root = trial_lab.root_of(entry)
+    except ValueError:
+        root = None
+    if root and any(name not in local for name in names):
+        remaining = trial_lab.MAX_FILES
+        for folder, dirs, files in os.walk(root, followlinks=False):
+            trial_lab.check_cancel(cancel)
+            remaining -= len(files) + len(dirs)
+            if remaining < 0:
+                break
+            for filename in files:
+                key = filename.lower()
+                if key in names and key not in local and key not in elsewhere:
+                    path = Path(folder) / filename
+                    if path.is_file() and not path.is_symlink():
+                        elsewhere[key] = path
+    result = []
+    for name in names:
+        trial_lab.check_cancel(cancel)
+        matches = [key for key, dlls in inventory.items() if name in dlls]
+        candidate = local.get(name) or elsewhere.get(name) or system.get(name)
+        info = pe.read_pe(candidate) if candidate else None
+        unresolved = []
+        if info and info.bits == bits:
+            neighbours = _images(candidate.parent)
+            for dep in info.imports[:128]:
+                if (re.fullmatch(r"[\w.-]{1,150}\.dll", dep) and not dep.startswith(("api-ms-", "ext-ms-"))
+                        and dep not in neighbours and dep not in local and dep not in system
+                        and not any(dep in dlls for dlls in inventory.values())):
+                    unresolved.append(dep)
+        result.append(dict(dll=name, bits=bits, game=name in local, prefix=name in system,
+                           elsewhere=name in elsewhere, found_bits=info.bits if info else None,
+                           dependencies=unresolved[:8], runners=matches, runtime=bool(diagnose._runtime_for(name))))
+    return result
+
+
+def load_reason(rows):
+    if not rows:
+        return ""
+    row = rows[0]
+    text = f"The game reported a load failure for {row['dll']} ({row['bits']}-bit game). "
+    if row["found_bits"] and row["found_bits"] != row["bits"]:
+        return text + f"The copy found is {row['found_bits']}-bit. Check the matching runtime and executable."
+    if row["dependencies"]:
+        return text + "The file exists, but these required imports were not located: " + ", ".join(row["dependencies"]) + "."
+    if row["elsewhere"]:
+        return text + "A copy exists elsewhere in the installation. Check the launch target and its DLL search path."
+    if row["game"] or row["prefix"]:
+        return text + "The file is present. Check its architecture and dependent libraries."
+    if row["runners"]:
+        return text + "A matching filename was found in " + ", ".join(row["runners"][:3]) + "."
+    return text + ("No copy was found beside the executable, in its Windows system folder or in the checked "
+                   "Proton builds. Verify the game's files and required runtime with its official installer.")
+
+
 def scan(entry, prefix, tool, evidence):
     """Compare reachable named imports to same-architecture providers. Delay imports are optional."""
     executable = Path(entry.executable)
@@ -98,11 +180,7 @@ def scan(entry, prefix, tool, evidence):
     providers, cache, missing, gaps = {}, {}, {}, []
     dependencies, seen = [], set()
     queue = [(executable, [executable.name], None)]
-    logged_missing = {name.lower() for name in re.findall(
-        r"(?im)\b([\w.-]+\.dll)\b[^\n]{0,200}(?:not found|missing|bad exe format)", evidence)}
-    logged_missing.update(name.lower() for name in re.findall(
-        r"""(?i)\b(?:failed to load|missing|cannot (?:open|load)|could not load)\s+(?:library\s+)?['"]?([\w.-]+\.dll)\b""",
-        evidence))
+    logged_missing = set(missing_libraries(evidence))
     while queue and len(seen) < 32:
         path, route, required = queue.pop(0)
         if path in seen or path.is_symlink():
@@ -157,6 +235,9 @@ def scan(entry, prefix, tool, evidence):
     main = pe.read_pe(executable) if logged_missing else None
     if main:
         for dll in sorted(logged_missing)[:64]:
+            if not any(row["chain"][-1] == dll for row in dependencies):
+                dependencies.insert(0, dict(chain=[executable.name, dll], issue="runtime load failure",
+                                            required=main.bits))
             runtime = diagnose._runtime_for(dll)
             if runtime and runtime[0] and runtime[0] != "dotnet48":
                 missing.setdefault((runtime[0], main.bits, dll), runtime[1])
