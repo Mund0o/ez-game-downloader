@@ -75,7 +75,7 @@ def plugins(entry):
 
 
 @contextmanager
-def installation(entry, scratch, cancel=None, *, disabled=(), patches=()):
+def installation(entry, scratch, cancel=None, *, disabled=(), patches=(), reject_name=None):
     root = root_of(entry)
     if scratch.resolve().is_relative_to(root.resolve()):
         raise ValueError("The trial directory must be outside the game.")
@@ -94,6 +94,8 @@ def installation(entry, scratch, cancel=None, *, disabled=(), patches=()):
                 count += 1
                 if count > MAX_FILES or len(p.relative_to(root).parts) > 80:
                     raise ValueError("Installation exceeds the test copy limit.")
+                if reject_name and reject_name(p.name):
+                    raise ValueError("This installation is ineligible for generated edits.")
                 if p.relative_to(root).as_posix() in disabled:
                     continue
                 mode = p.lstat().st_mode

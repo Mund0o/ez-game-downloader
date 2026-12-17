@@ -1,4 +1,4 @@
-"""Optional offline ranking for Super Deep. Never generates commands or writes game files."""
+"""Local Super Deep analysis. Proposals have no direct access to game files or the network."""
 from __future__ import annotations
 
 import asyncio
@@ -373,3 +373,38 @@ class Brain:
         except Exception as exc:
             log.warning("The Brain skipped a retry review (%s)", type(exc).__name__)
         return {}
+
+    async def reference(self, topic):
+        """Confirm a local fact with a separate, short-lived, read-only client."""
+        from ezgd.library import repair_research
+        settings = self.core.settings.settings
+        if (not script_repair.SUPER_DEEP_READY or not settings.brain_enabled or not settings.brain_research
+                or topic not in repair_research.REFERENCES or self.task or not self.idle()):
+            return
+        try:
+            result = await self._run("Checking official documentation…", lambda: repair_research.lookup(topic))
+            if settings.brain_enabled and settings.brain_research:
+                return result
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception as exc:
+            log.debug("Skipped documentation check (%s)", type(exc).__name__)
+
+    async def write_expression(self, site, previous="", problem="", facts=()):
+        """Return a proposal only. The caller independently parses and replays the edit."""
+        if (not script_repair.SUPER_DEEP_READY or not self.core.settings.settings.brain_enabled
+                or not self.core.settings.settings.brain_code_repairs or self.task or not self.idle()):
+            return
+        try:
+            body = site.request(previous, problem, facts)
+            reply = await self._ask(QWEN, "/completion", body)
+            value = reply["content"].strip()
+            if (self.idle() and self.core.settings.settings.brain_enabled
+                    and self.core.settings.settings.brain_code_repairs and value and value != "SKIP"):
+                return value
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception as exc:
+            log.warning("Skipped code proposal (%s)", type(exc).__name__)

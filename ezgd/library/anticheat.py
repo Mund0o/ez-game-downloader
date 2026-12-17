@@ -6,10 +6,15 @@ _NEGATIVE = re.compile(r"(?i)\b(?:fail(?:ed|ure|s)?|error(?:\s+code)?|missing|no
                        r"unsupported|denied|blocked|refused|incompatible|requires? windows|timed? out|kicked|unable to|could not)\b")
 _OK = re.compile(r"(?i)\b(?:success(?:ful(?:ly)?)?|initialized successfully|initialization complete|"
                  r"service started|authentication complete|no errors?|error(?: code)?[ :=]+(?:0|0x0+)\b)")
-_OS = re.compile(r"(?i)\b(?:linux|proton|wine|unsupported (?:os|operating system)|requires? windows|windows.only)\b")
+_OS = re.compile(r"(?i)\b(?:linux|proton|wine|unsupported (?:os|operating system|platform)|platform (?:is )?not supported|requires? windows|windows.only)\b")
 _AUTH = re.compile(r"(?i)\b(?:login|authentication|session|credentials|ticket|token|sign.in|connection|network|server|timed? out)\b")
 _MISSING = re.compile(r"(?i)\b(?:runtime|service|client|install(?:ed|ation)?|not found|missing|initializ\w*)\b")
 _OFFLINE = re.compile(r"(?i)\b(?:official|supported|select|choose|offers?)\b.{0,60}\boffline mode\b")
+
+
+def mentioned(text):
+    """Stricter eligibility check for generated edits, separate from diagnosing failures."""
+    return bool(_NAME.search(text) or re.search(r"(?i)easyanticheat|battleye|beservice|start_protected_game", text))
 
 
 def classify(text):

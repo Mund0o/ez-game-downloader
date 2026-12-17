@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ezgd.library import advanced, crowd, engine_repairs, proton_checks, repair_state, repairs, script_repair, trial_lab as lab
 from ezgd.library import deep_history, diagnose, environment_repair as recovery, game_profiles, probes, repair_planner
+from ezgd.library import script_lab, source_trace, anticheat, repair_research
 from ezgd.platform.ez_profiles import OPTIONS as EZ_OPTIONS
 from ezgd.platform.proton import COMPAT_OPTIONS
 from ezgd.sources.base import SourceError
@@ -119,7 +120,7 @@ class Session:
         self.late = None
         self.symptom = ""
         self.steam_pad = False
-        self.first_trace = None
+        self.first_trace = self.last_source = None
         self.used_detail = self.need_detail = False
         self.deferred = []
         self.tried = set()
@@ -164,6 +165,7 @@ class Session:
             raise ValueError("Selected Proton build is unavailable.")
         if tool and not proton_checks.allowed(self.library, tool, self.pins, cancel):
             raise ValueError("Super Deep needs an installed Steam Proton build or a pinned custom build.")
+        return tool
 
     def launch(self, eid, cand, n, cancel, **kw):
         if time.monotonic() >= self.deadline:
@@ -221,6 +223,10 @@ class Session:
             self.events.append(ev.get("timeline") or lab.timeline(ev))
             self.repeated = script_repair.recurs(trial, self.patches, ev)
             self.plans = script_repair.trial_plans(trial, ev)
+            self.last_source = None
+            if (self.core.settings.settings.brain_code_repairs and self.core.settings.settings.brain_enabled
+                    and not cand["overrides"] and not self.patches and not self.plans and not lab.menu(run)):
+                self.last_source = source_trace.trace(trial, ev)
             return run
 
     async def review_retries(self, candidates):
@@ -366,6 +372,8 @@ class Session:
 
     async def commit_patches(self):
         await self.verify_source()
+        if any(p.rule in ("generated-guard", "linux-asset") for p in self.patches) and not script_lab.active(self):
+            raise ValueError("Script testing stopped.")
         tx = script_repair.Transaction(self.core.paths.data, self.entry, self.core._attempt)
         try:
             for change in self.patches:
@@ -970,6 +978,7 @@ class Session:
         report["api_trials"] = self.api_trials
         report["api_blockers"] = sorted(self.blockers)[:20]
         self.base_ev = self.last_ev
+        base_source = self.last_source
         self.set_profile(inventory, history)
         if "save-write" in report["gameplay"]:
             notes.append("Save writes failed during play. Check free space and save folder permissions.")
@@ -1030,6 +1039,17 @@ class Session:
                          generated_deep=fresh.get("generated_deep", []) + diagnosis.get("generated_deep", []))
         report.update(await asyncio.to_thread(proton_checks.scan, self.entry, self.library.prefix_dir(self.eid),
                                               self.library._proton_for(self.entry), self.original_error))
+        if not anticheat.classify(self.original_error):
+            reviews = proton_checks.proposals(report, self.blockers)
+            if reviews:
+                report["proton_review"] = reviews
+                for review in reviews:
+                    if review["symbol"] == repair_research.AUDIO:
+                        ref = await self.core.brain.reference(review["symbol"])
+                        if ref:
+                            report.setdefault("references", []).append(ref.url + "#" + ref.anchor)
+                            review["test"] += " " + ref.fact
+                notes.append("EZ-Proton developer review · " + reviews[0]["symbol"] + " · " + reviews[0]["change"])
         prefix = self.library.prefix_dir(self.eid)
         from ezgd.platform.proton import prefix_ready
         self.first_launch = bool(self.library._proton_for(self.entry) and not prefix_ready(prefix)
@@ -1084,6 +1104,14 @@ class Session:
                 verdict["applied"].append("Repaired game scripts")
                 self.core._expect_followup(self.eid, "a script repair", ["script_patch"])
                 return dict(verdict, status="fixed", kept="Verified script repair", checked="repeated menu checks")
+        if (base_source and not lab.menu(base) and not anticheat.mentioned(self.original_error)
+                and symptom in ("", "no_start", "black_screen", "freeze", "loading")):
+            backup = await script_lab.investigate(self, base_source)
+            if backup:
+                before["script_backup"] = backup
+                verdict["applied"].append("Repaired a Python script")
+                self.core._expect_followup(self.eid, "a verified script change", ["script_patch"])
+                return dict(verdict, status="fixed", kept="Verified Python repair", checked="repeated menu checks")
         configs = list(engine_repairs.preferences(self.entry, changes, self.original_error))
         if len(configs) == 1 and symptom in ("", "no_start", "black_screen", "freeze", "loading"):
             backup = await self.config_test(configs[0])

@@ -261,3 +261,37 @@ def fallbacks(entry, text):
         env("Test without DXVK shader caching", "DXVK_SHADER_CACHE", "0")
         env("Test without the vkd3d shader cache", "VKD3D_SHADER_CACHE_PATH", "0")
     return choices
+
+
+def proposals(report, blockers):
+    """Review notes only. A missing import may reflect local DLL shadowing, not a Wine defect."""
+    from ezgd.library.repair_research import AUDIO
+    modules = {"xinput1_4", "xinput1_3", "mf", "mfplat", "mfreadwrite", "quartz", "d3d9", "d3d11",
+               "dxgi", "d3d12", "kernel32", "kernelbase", "user32", "ntdll", "xaudio2_7", "xaudio2_9"}
+    symbols = {s: "runtime stub" for s in sorted(blockers)}
+    for gap in report.get("api_gaps", []):
+        if gap.get("optional") is False and gap.get("bits") in (32, 64):
+            symbols.setdefault(gap["dll"].lower() + "!" + gap["function"], f'{gap["bits"]}-bit export missing')
+    proposals = []
+    for symbol, evidence in symbols.items():
+        match = re.fullmatch(r"([a-z0-9_]+)\.dll!([A-Za-z_][A-Za-z0-9_]{1,78})", symbol)
+        if not match or match[1] not in modules:
+            continue
+        module, api = match.groups()
+        spec = f"dlls/{module}/{module}.spec"
+        change = f"Check the loaded provider, then verify the {api} export and forwarding target in {spec}."
+        test = "Reproduce with the same architecture on GE and EZ-Proton before changing Wine."
+        if symbol == AUDIO:
+            change = ("Compare the loaded DLL against the EZ-Proton audio patch. Check ordinal 10 in "
+                      "dlls/xinput1_4/xinput1_4.spec and the implementation in dlls/xinput1_3/main.c.")
+            test = "Cover disconnected slots, invalid counts and empty endpoints on both architectures."
+        elif module in ("d3d9", "d3d11", "d3d12", "dxgi"):
+            provider = "vkd3d-proton" if module == "d3d12" else "DXVK"
+            change += f" Compare the {provider} export table to the Wine provider."
+            test += " Compare device creation and presentation with the same driver."
+        elif module in ("mf", "mfplat", "mfreadwrite", "quartz"):
+            test += " Compare startup, sample delivery and end-of-stream with an unprotected local clip."
+        proposals.append(dict(symbol=symbol, evidence=evidence, change=change, test=test, review_only=True))
+        if len(proposals) == 3:
+            break
+    return proposals

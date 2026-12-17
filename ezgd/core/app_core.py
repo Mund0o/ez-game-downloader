@@ -395,7 +395,10 @@ class AppCore:
         if key == "brain_enabled":
             result = await self.brain.action("on" if value else "off")
             return result["enabled"]
-        return self.settings.set(key, value)
+        result = self.settings.set(key, value)
+        if key in ("brain_code_repairs", "brain_research") and not result and not self.brain.installing:
+            await self.brain.cancel()
+        return result
 
     async def import_config(self, path: str) -> list[str]:
         return self.settings.import_toml(Path(path))
@@ -2166,6 +2169,7 @@ class AppCore:
             handoff.update(trial_context=self._trial_context,
                            deep_trials=deep_history.trial_results(self._trial_log, symptom, self._deep_observations))
         elif self._mode == "super_deep":
+            handoff["code_repair"] = (result.get("analysis") or {}).get("code_repair")
             handoff["skipped_deep"] = (result.get("analysis") or {}).get("skipped_deep", 0)
         rows.append({**handoff, "protected": bool(result.get("protected")),
                      "setup": repair_state.digest(repairs.launch_settings(entry)), "build": repair_state.build(entry),
@@ -2246,7 +2250,10 @@ class AppCore:
             rec.update(attempt=attempt, symptom=recent[-1].get("symptom", ""))
             if not follow:
                 follow = recent[-1]
-        pending.pop(str(entry_id), None)
+        if (attempt and not worked and recent[-1].get("code_repair") and self.library.is_running(entry_id)):
+            pending[str(entry_id)] = {"undo_code": attempt, "attempt": attempt, "at": time.time()}
+        else:
+            pending.pop(str(entry_id), None)
         keys = follow.get("keys")
         if keys:
             rec["keys"] = keys
@@ -2272,6 +2279,8 @@ class AppCore:
         if not worked and attempt:
             from ezgd.library import tracer
             tracer.forget(self._memory_path(), e.title, float(recent[-1].get("started", recent[-1]["at"])))
+            if recent[-1].get("code_repair"):
+                await self._rollback_failed_start(entry_id, attempt)
         log.info("fix outcome for %s: %s", e.title, "worked" if worked else "did not work")
         return self.fix_stats()
 
@@ -3751,6 +3760,7 @@ class AppCore:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise SourceError(f"Cannot restore scripts. {exc}") from exc
         if attempt:
+            self._update_attempt(attempt, "rolled_back", True)
             pending = self._followups()
             if pending.get(str(entry_id), {}).get("attempt") == attempt:
                 pending.pop(str(entry_id))
@@ -3991,6 +4001,9 @@ class AppCore:
             self._soon(self._finish_play_check(entry_id, watch, ended=True, crashed=code not in NORMAL_EXITS))
         d = self._followups()
         trial = d.get(str(entry_id))
+        if trial and trial.get("undo_code"):
+            self._soon(self._rollback_failed_start(entry_id, trial["undo_code"]))
+            return
         if trial and trial.get("crash_after") is not None:
             self._soon(self._after_play(entry_id, code, played, probation=trial))
             return
@@ -4021,11 +4034,17 @@ class AppCore:
                 return
             row = self.repair_history(entry_id)["recent"][-1]
             scripts = script_repair.backups(self.paths.data, entry_id)
+            automatic_failure = row.get("automatic") is False and "player" not in row
+            player_failure = row.get("player") is False and row.get("confirmed_setup") is True
             if (scripts and attempt and repair_state.read(scripts[0]).get("attempt") == attempt
-                    and row.get("automatic") is False and "player" not in row and row.get("status") == "fixed"):
+                    and not row.get("rolled_back") and (
+                        automatic_failure and row.get("status") == "fixed"
+                        or row.get("code_repair") and row.get("status") in ("fixed", "trying")
+                        and (automatic_failure or player_failure))):
                 message = await self.undo_script_repair(entry_id)
-                self._update_attempt(attempt, "rolled_back", True)
                 self.emit("notify", ("Failed launch · repair undone", message))
+                return
+            if row.get("code_repair"):
                 return
             backup = repair_state.read(self._state_file(entry_id, "undo")).get("before") or {}
             if (row.get("automatic") is not False or "player" in row or row.get("status") != "fixed"
@@ -4072,7 +4091,14 @@ class AppCore:
             if "player" in row or (code == 0 and not frozen and row.get("observed_issues")):
                 return
             self._update_attempt(p["attempt"], "automatic", code == 0 and not frozen)
-            if code not in NORMAL_EXITS and played < 60:
+            rollback = code not in NORMAL_EXITS and played < 60
+            if row.get("code_repair"):
+                elapsed = played
+                watch = self._play_checks.get(entry_id)
+                if watch and watch.attempt == p["attempt"]:
+                    elapsed = watch.seconds
+                rollback = (frozen or code not in NORMAL_EXITS) and elapsed < gameplay.WINDOW and not row.get("play_verified")
+            if rollback:
                 self._soon(self._rollback_failed_start(entry_id, p["attempt"]))
         if code == 0 and not frozen:
             self._record_outcome(e.title, True, p.get("what") or [], keys, e)

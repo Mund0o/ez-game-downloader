@@ -455,6 +455,12 @@ class SettingsPage(QWidget):
             from ezgd.ui.widgets.super_deep import BrainPanel
             f.addRow("Super Deep", BrainPanel(self.bridge))
         if script_repair.SUPER_DEEP_READY:
+            self._check(f, "brain_code_repairs", "Let The Brain test and apply small Python repairs",
+                        "Experimental on Linux. Reproduce the error in an offline copy, test a numeric guard or "
+                        "asset path change, then back up the original before applying a verified edit.")
+            self._check(f, "brain_research", "Check official documentation in the background",
+                        "Super Deep can read matching Python or Microsoft reference pages. The site sees your "
+                        "IP address and the page requested. No game names, scripts or logs are sent.")
             self._check(f, "share_super_deep_outcomes", "Include confirmed Super Deep results",
                         "When sharing is on, send a success or failure and a hash of the game build, "
                         "GPU vendor, symptom and tested setup. The server counts one vote per network.")

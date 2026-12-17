@@ -716,8 +716,26 @@ download and turns on The Brain. Select **Pause installation** to stop and use t
 again to resume. Other modes need no downloads.
 
 The Brain uses symptoms and error excerpts to prioritize existing tests on this computer.
-It cannot supply code or commands. Starting a game through the app or its Steam shortcut interrupts
-setup and analysis. **Turn off The Brain** keeps the installation and lets Super Deep continue in its usual order.
+Starting a game through the app or its Steam shortcut interrupts setup and analysis.
+**Turn off The Brain** keeps the installation and lets Super Deep continue in its usual order.
+
+Two additional options in desktop Settings are off by default and require The Brain to be on.
+
+- **Let The Brain test and apply small Python repairs** requires Linux, Bubblewrap and prlimit.
+  For a matching local traceback it can propose a guard around a division, modulo or sequence
+  lookup, or correct a Windows-style asset path for a read-only Python loader. The app checks
+  the parsed change independently. It must reproduce the failure and then detect a stable menu
+  log on at least two runs in fresh, network-isolated copies. This requires a game that runs
+  without a display and reports its menu. The app backs up the original file before applying
+  the edit. A crash during the initial gameplay check or a negative player report can restore
+  that backup if the game and file still match. Review gameplay before confirming a fix.
+- **Check official documentation in the background** reads fixed Python or Microsoft pages for
+  supported errors. The site sees your IP address and which page was requested. Game names,
+  files and logs stay on the computer. A lookup can confirm only a built-in fact matching a
+  reviewed passage. A changed page, redirect or failed check leaves local analysis available.
+
+Super Deep records suspected Windows API gaps and source review suggestions in its local report.
+Changes to EZ-Proton itself require developer review.
 
 Deep records local setup fingerprints, test outcomes, error codes and startup progress.
 During a matching Super Deep investigation, The Brain can recommend a retry, suggest
