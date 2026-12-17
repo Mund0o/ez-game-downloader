@@ -954,6 +954,9 @@ def test_super_deep_controller_preview(ui, qtbot):
     mode.focus = index
     couch._overlay_command("a")
     assert couch.overlay.tag == "super-deep" and couch.overlay.text == "Work in progress"
+    assert [title for title, _ in couch.overlay.lines] == ["Read the logs", "Test repairs", "Check gameplay", "The Brain"]
+    assert "20 minutes" in couch.overlay.lines[2][1]
+    assert [button[0] for button in couch.overlay.buttons] == ["Back"]
     couch.grab()
     assert not couch._paint_failed
     couch._overlay_command("b")

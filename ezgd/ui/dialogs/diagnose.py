@@ -15,7 +15,7 @@ from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_folder
 from ezgd.ui.icons import icon
 from ezgd.ui.widgets.common import button, card, chip, clear_layout, label
-from ezgd.ui.widgets.super_deep import BrainPanel, SuperDeepPreview
+from ezgd.ui.widgets.super_deep import CONFIRM as SUPER_DEEP_CONFIRM, BrainPanel, SuperDeepPage
 
 log = logging.getLogger(__name__)
 
@@ -77,13 +77,13 @@ class DiagnoseDialog(QDialog):
         outer.addWidget(self.tabs)
         diagnose = QWidget()
         self.tabs.addTab(diagnose, "Diagnose")
-        self.brain_panel = None
-        if script_repair.SUPER_DEEP_READY:
-            self.brain_panel = BrainPanel(self.bridge, self._run_super)
-            self.tabs.addTab(self.brain_panel, "Super Deep")
+        self.brain_panel = BrainPanel(self.bridge, self._run_super) if script_repair.SUPER_DEEP_READY else None
+        self.super_page = SuperDeepPage(lambda: self.tabs.setCurrentIndex(0),
+                                        actions.settings.get("reduce_motion", False), self.brain_panel, self._stop_trials)
+        if self.brain_panel:
+            self.tabs.addTab(self.super_page, "Super Deep")
         else:
-            preview = SuperDeepPreview(lambda: self.tabs.setCurrentIndex(0), actions.settings.get("reduce_motion", False))
-            self.tabs.addTab(preview, icon("lock", theme.CURRENT.muted), "Super Deep")
+            self.tabs.addTab(self.super_page, icon("lock", theme.CURRENT.muted), "Super Deep")
             self.tabs.setTabToolTip(1, "Locked · Work in progress")
         lay = QVBoxLayout(diagnose)
         lay.setContentsMargins(0, 10, 0, 0)
@@ -301,11 +301,15 @@ class DiagnoseDialog(QDialog):
 
     def _run_super(self):
         if self.fix_btn.isEnabled():
-            self.tabs.setCurrentIndex(0)
             self._fix_my_game(super_deep=True)
 
     def _fix_my_game(self, confirm: bool = True, *, menu_choice="", super_deep=False) -> None:
-        if confirm and QMessageBox.question(
+        advanced = super_deep or bool(menu_choice)
+        if confirm and advanced:
+            if QMessageBox.question(self, f"Run Super Deep for {self.entry.title}?",
+                                    SUPER_DEEP_CONFIRM + "\n\nStart testing?") != QMessageBox.Yes:
+                return
+        elif confirm and QMessageBox.question(
                 self, "Fix my game",
                 f"The assistant will check {self.entry.title}, repair what the evidence clearly points to (damaged "
                 "files, Steam setup, fix archives, missing runtimes) and then start the "
@@ -335,23 +339,29 @@ class DiagnoseDialog(QDialog):
         self.body.addStretch(1)
         for b in (self.mode, self.symptom, self.fix_btn, self.try_btn, self.deep_btn, self.diag_btn, self.more_btn, self.inv_btn):
             b.setEnabled(False)
-        self._show_stop()
+        self._show_stop(advanced)
         self.summary.setText("Working on it — this takes a few minutes.")
         if self.brain_panel:
-            self.brain_panel.set_testing(True)
-            self.tabs.setTabEnabled(1, super_deep or bool(menu_choice))
-        mode = "super_deep" if super_deep else self.mode.currentData()
+            self.brain_panel.set_testing(advanced)
+            self.super_page.set_testing(advanced)
+        mode = "super_deep" if advanced else self.mode.currentData()
         options = {} if mode == "standard" else {"mode": mode}
         if menu_choice:
-            options.update(mode="super_deep", menu_choice=menu_choice)
+            options["menu_choice"] = menu_choice
         self.bridge.call(self.core.fix_my_game(self.entry.id, self._symptom, **options), self._fix_done,
-                         lambda e: (self._trials_finished(), self.fix_btn.setEnabled(True),
-                                    self.summary.setText(f"Could not finish: {e}")), owner=self)
+                         self._fix_failed, owner=self)
+
+    def _fix_failed(self, error):
+        self._trials_finished()
+        self.tabs.setCurrentIndex(0)
+        self.summary.setText(f"Could not finish: {error}")
 
     def _fm_event(self, p: dict) -> None:
         bar = getattr(self, "_fm_bar", None)
         if bar is not None and p.get("progress") is not None:
             bar.setValue(max(bar.value(), int(round(float(p["progress"]) * 100))))
+        if self.brain_panel and self.brain_panel.testing and self.stop_btn.isEnabled():
+            self.super_page.update_test(p, bar.value())
         row = self._fm_rows.get(p["step"])
         if row is None:
             row = label("", wrap=True)
@@ -366,8 +376,11 @@ class DiagnoseDialog(QDialog):
                 self._fm_bar.setValue(100)
         except RuntimeError:                          # (the view was rebuilt meanwhile)
             pass
+        was_super = self.brain_panel and self.brain_panel.testing
         self._trials_finished()
-        self.fix_btn.setEnabled(True)
+        if was_super:
+            self.super_page.show_result(v)
+            self.tabs.setCurrentIndex(0)  # Keep feedback, review and undo actions in view.
         self._fm_head.setText("What the assistant did")
         if not self._trial_rows:
             self._trial_card.hide()
@@ -497,10 +510,17 @@ class DiagnoseDialog(QDialog):
 
     def _symptom_changed(self, _i: int) -> None:
         self._symptom = self.symptom.currentData() or ""
+        if self.brain_panel:
+            self.super_page.symptom = self.symptom.currentText() if self._symptom else "Automatic diagnosis"
+            self.super_page.set_testing(False)
         self.refresh()
 
     def _show(self, d: dict) -> None:
         self.busy.hide()
+        if self.brain_panel:
+            if self.brain_panel.testing:
+                return
+            self.super_page.set_testing(False)
         self._diagnosis = d
         self._verdict = None
         self._runs = []
@@ -898,6 +918,9 @@ class DiagnoseDialog(QDialog):
     def _stop_trials(self) -> None:
         self.bridge.call(self.core.cancel_trials())
         self.stop_btn.setEnabled(False)
+        if self.brain_panel and self.brain_panel.testing:
+            self.super_page.stop.setEnabled(False)
+            self.super_page.detail.setText("Stopping the current test…")
 
     def _trial_event(self, p: dict) -> None:
         from shiboken6 import isValid
@@ -958,14 +981,15 @@ class DiagnoseDialog(QDialog):
             w.setLayout(row)
             self._trial_box.addWidget(w)
 
-    def _show_stop(self) -> None:
-        self.tabs.setTabEnabled(1, False)  # Keep the Stop control visible during tests.
+    def _show_stop(self, advanced=False) -> None:
+        self.tabs.setTabEnabled(1, advanced)  # Only Super Deep has a second Stop control.
         self.stop_btn.setEnabled(True)
         self.stop_btn.show()
 
     def _trials_finished(self) -> None:
         if self.brain_panel:
             self.brain_panel.set_testing(False)
+            self.super_page.set_testing(False)
         self.tabs.setTabEnabled(1, True)
         self.mode.setEnabled(True)
         self.symptom.setEnabled(True)

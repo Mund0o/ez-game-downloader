@@ -165,6 +165,22 @@ def _draw(name: str, p: QPainter, c: str) -> None:
     elif name == "tv":
         p.drawRoundedRect(QRectF(3.5, 5, 17, 11.5), 2, 2)
         p.drawLine(QPointF(9, 19.5), QPointF(15, 19.5)); p.drawLine(QPointF(12, 16.5), QPointF(12, 19.5))
+    elif name == "brain":
+        for side in (1, -1):
+            p.save()
+            p.translate(12, 0)
+            p.scale(side, 1)
+            path = QPainterPath(QPointF(0, 5))
+            path.cubicTo(0, 1, 6, 2, 6, 6)
+            path.cubicTo(9, 6, 10, 10, 8, 12)
+            path.cubicTo(11, 14, 9, 18, 6, 18)
+            path.cubicTo(6, 22, 0, 22, 0, 19)
+            path.closeSubpath()
+            p.drawPath(path)
+            p.drawLine(QPointF(6, 6), QPointF(4.5, 8))
+            p.drawLine(QPointF(0, 12), QPointF(3, 10))
+            p.drawLine(QPointF(6, 18), QPointF(4, 15))
+            p.restore()
     elif name == "clock":
         p.drawEllipse(QPointF(12, 12), 8, 8)
         p.drawLine(QPointF(12, 7.5), QPointF(12, 12)); p.drawLine(QPointF(12, 12), QPointF(15, 14))

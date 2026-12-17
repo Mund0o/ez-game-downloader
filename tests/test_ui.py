@@ -1744,7 +1744,11 @@ def test_super_deep_preview(ui, qtbot, tmp_path, reduced, monkeypatch):
     assert not anim.timer.isActive()
     dlg.tabs.setCurrentIndex(1)
     assert dlg.tabs.tabText(1) == "Super Deep" and not dlg.tabs.tabIcon(1).isNull()
-    assert "Work in progress" in [l.text() for l in preview.findChildren(QLabel)]
+    text = [l.text() for l in preview.findChildren(QLabel)]
+    assert {"Read the logs", "Test repairs", "Check gameplay", "Work in progress", "The Brain"} <= set(text)
+    assert any("20 minutes" in line for line in text)
+    assert any("MiniLM" in line and "Qwen3 1.7B" in line for line in text)
+    assert not core.brain.root.exists()
     assert anim.timer.isActive() == (not reduced)
     frame = anim.grab().toImage()
     qtbot.wait(100)

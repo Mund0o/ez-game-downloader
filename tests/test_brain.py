@@ -206,7 +206,13 @@ def test_desktop_install_and_switch(ui, qtbot, tmp_path, monkeypatch):
     panel = dlg.brain_panel
     qtbot.waitUntil(lambda: panel.control.isEnabled())
     assert panel.control.text() == "Install what is needed for The Brain"
+    assert panel.status.text() == "Setup required" and not panel.run.isVisible()
     assert not panel.run.isEnabled() and not calls
+    state = win.bridge.run_sync(core.brain_control())
+    panel.show_status(dict(state, installing=True, activity="Installing MiniLM", done=state["total"] // 2))
+    assert panel.progress.isVisible() and 45 <= panel.progress.value() <= 50
+    assert panel.control.text() == "Pause installation" and "%" in panel.status.text()
+    panel.show_status(state)
     panel.control.click()
     qtbot.waitUntil(lambda: panel.control.text() == "Turn off The Brain")
     assert panel.run.isEnabled() and len(calls) == 3
@@ -216,12 +222,58 @@ def test_desktop_install_and_switch(ui, qtbot, tmp_path, monkeypatch):
     assert len(calls) == 3
 
 
+def test_live_super_deep_page(ui, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from ezgd.ui.dialogs.diagnose import DiagnoseDialog
+
+    win, core, _ = ui
+    downloads(core, monkeypatch)
+    win.bridge.run_sync(core.brain_control("install"))
+    e, _ = install(core, tmp_path, {})
+    dlg = DiagnoseDialog(win.actions, e, win)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.tabs.setCurrentIndex(1)
+    page, panel = dlg.super_page, dlg.brain_panel
+    qtbot.waitUntil(lambda: panel.run.isVisible() and bool(dlg.verdict_text))
+
+    async def check(entry_id, symptom, mode):
+        assert mode == "super_deep"
+        core.emit("fixmygame", dict(id=entry_id, step="Testing", status="running", detail="Audio", progress=.55))
+        await asyncio.wait_for(stop.wait(), 5)
+        return dict(status="cancelled", applied=[], analysis={"tests": 2, "brain": [{"models": ["MiniLM"]}]})
+
+    stop = asyncio.Event()
+
+    async def cancel():
+        stop.set()
+
+    monkeypatch.setattr(core, "fix_my_game", check)
+    monkeypatch.setattr(core, "cancel_trials", cancel)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    dlg.symptom.setCurrentIndex(dlg.symptom.findData("no_sound"))
+    qtbot.waitUntil(lambda: not dlg.busy.isVisibleTo(dlg.tabs.widget(0)))
+    assert page.hint.text() == "No sound"
+    panel.run.click()
+    qtbot.waitUntil(lambda: page.progress.value() == 55)
+    assert page.isVisible() and page.stop.isVisible() and not panel.run.isEnabled()
+    assert page.badge.text() == "Testing" and page.detail.text() == "Audio"
+    panel.control.click()
+    qtbot.waitUntil(lambda: panel.status.text() == "Off")
+    assert not stop.is_set()
+    page.stop.click()
+    qtbot.waitUntil(lambda: dlg.tabs.currentIndex() == 0)
+    assert panel.run.isEnabled() and page.badge.text() == "Stopped"
+    assert "2 tests" in page.hint.text() and "MiniLM" in page.hint.text()
+    assert page.stop.isHidden() and page.progress.isHidden()
+
+
 def test_controller_setup(ui, qtbot, monkeypatch):
     from test_couch_ui import _open_couch
     win, core, _ = ui
     calls, _ = downloads(core, monkeypatch)
     couch = _open_couch(win, qtbot)
-    couch._repair_mode(None, "no_start")
+    couch._repair_mode(SimpleNamespace(id=101, title="Example"), "no_start")
     couch.overlay.focus = 3
     couch._overlay_command("a")
     qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Install what is needed for The Brain")
@@ -229,9 +281,15 @@ def test_controller_setup(ui, qtbot, monkeypatch):
     couch._overlay_command("a")
     qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Run Super Deep")
     assert len(calls) == 3
+    couch._overlay_command("a")
+    assert "backs up scripts" in couch.overlay.text
+    couch._overlay_command("b")
+    qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Run Super Deep")
     couch._overlay_command("down")
     couch._overlay_command("a")
-    qtbot.waitUntil(lambda: not core.settings.settings.brain_enabled)
+    qtbot.waitUntil(lambda: not core.settings.settings.brain_enabled and couch.overlay.title == "Super Deep")
+    couch._overlay_command("b")
+    assert couch.overlay.title == "Diagnosis depth" and couch.overlay.buttons[couch.overlay.focus][0] == "Super Deep"
     couch.force_close()
     qtbot.waitUntil(win.isVisible)
 

@@ -2995,7 +2995,9 @@ class _Couch(OwnAppId):
             def back():
                 self._repair_mode(e, symptom)
                 self.overlay.focus = len(modes)
+            from ezgd.ui.widgets.super_deep import STEPS, package_label
             self.show_overlay("Super Deep", "Work in progress", [("Back", back, "primary")],
+                              lines=[(title, text) for _, _, title, text in STEPS] + [("The Brain", package_label())],
                               cancel=back, tag="super-deep")
 
         from ezgd.library import script_repair
@@ -3007,10 +3009,11 @@ class _Couch(OwnAppId):
         self.menu("Diagnosis depth", rows, focus=1)
 
     def _brain_menu(self, e, symptom, action="status"):
-        from ezgd.ui.widgets.super_deep import brain_controls
+        from ezgd.ui.widgets.super_deep import LOCAL, MODELS, brain_controls
 
         def back():
             self._repair_mode(e, symptom)
+            self.overlay.focus = 3
 
         def control(key):
             self._brain_menu(e, symptom, key)
@@ -3020,12 +3023,14 @@ class _Couch(OwnAppId):
                 return
             info, title, key = brain_controls(state)
             rows = []
-            if state["installed"]:
-                rows.append(("Run Super Deep", lambda: self._confirm_repair(e, symptom, "super_deep"), "primary"))
+            if state["installed"] and not state["installing"]:
+                rows.append(("Run Super Deep", lambda: self._confirm_repair(e, symptom, "super_deep"), "primary",
+                             "Test repairs on a copy, then check gameplay on your next launch."))
             if key:
                 rows.append((title, lambda: control(key), "ghost" if rows else "primary"))
             rows.append(("Back", back, "ghost"))
-            self.menu("Super Deep", rows, " ".join([info, state["note"]]))
+            lines = [] if state["installing"] else [("The Brain", MODELS), ("Gameplay", LOCAL)]
+            self.menu("Super Deep", rows, " ".join([info, state["note"]]).strip(), lines=lines)
             self.overlay.cancel = back
             if state["installing"]:
                 self.overlay.tag = "brain"
@@ -3048,8 +3053,8 @@ class _Couch(OwnAppId):
         if o is None:
             return
         if o.tag == "brain" and state["installing"]:
-            percent = 100 * state["done"] / max(1, state["total"])
-            o.text = f"{state['activity']} · {percent:.0f}%"
+            from ezgd.ui.widgets.super_deep import transfer_text
+            o.text = f"{state['activity']}  ·  {transfer_text(state)}"
         elif o.tag == "brain" and o.refresh_brain:
             o.refresh_brain()
         elif o.tag.startswith("fixing:") and not state["enabled"] and len(o.buttons) > 1:
@@ -3135,6 +3140,13 @@ class _Couch(OwnAppId):
             self.update()
             self.bridge.call(self.bridge.core.fix_my_game(e.id, symptom, True, mode=mode), lambda v: self._fixed(e, v),
                              lambda err: self.message("Could not check the game", str(err)), owner=self)
+        if mode == "super_deep":
+            from ezgd.ui.widgets.super_deep import CONFIRM
+            def back():
+                self._brain_menu(e, symptom)
+            self.show_overlay(f"Run Super Deep for {e.title}?", CONFIRM,
+                              [("Start testing", go, "primary"), ("Cancel", back, "ghost")], cancel=back)
+            return
         self.show_overlay(f"Fix {e.title}?", "The app checks the game and repairs what it is sure about. It may start "
                           "the game for a test. Tests stop at a detected menu. Diagnose checks 20 minutes of gameplay on your "
                           "next launch. Use ‘I’m in gameplay’ in the quick menu if needed. An immediate crash can undo "
@@ -4771,6 +4783,51 @@ class _Couch(OwnAppId):
         p.setBrush(Qt.NoBrush)
         self._schedule_frame(16)
 
+    def _paint_super_preview(self, p, o):
+        from ezgd.ui.icons import icon
+        from ezgd.ui.widgets.super_deep import INTRO, MODELS, STEPS, paint_banner
+
+        # Draw the whole preview at one scale so even large UI settings leave Back visible.
+        s = min(self._s() * 1.16, self.width() / 1170, self.height() / 870)
+        left, top = (self.width() - 1080 * s) / 2, (self.height() - 780 * s) / 2
+        p.save()
+        p.translate(left, top)
+        p.scale(s, s)
+        p.setPen(QPen(QColor(theme.CURRENT.border), 2))
+        p.setBrush(QColor(theme.CURRENT.bg1))
+        p.drawRoundedRect(QRectF(0, 0, 1080, 780), 28, 28)
+        paint_banner(p, QRectF(18, 18, 1044, 226), True, 0 if self.reduce_motion else self.frame_now)
+        if not self.reduce_motion:
+            self._schedule_frame(33)
+
+        def text(x, y, width, height, value, px, weight=500, color="#c4cee2"):
+            p.setFont(self._font(px, weight))
+            p.setPen(QColor(color))
+            p.drawText(QRectF(x, y, width, height), Qt.AlignVCenter | Qt.TextWordWrap, value)
+
+        text(56, 43, 540, 34, o.text, 22, 700, "#ccb5ff")
+        text(56, 76, 540, 72, o.title, 54, 900, "white")
+        text(56, 146, 540, 68, INTRO, 24)
+        for i, (symbol, color, _, _) in enumerate(STEPS):
+            title, body = o.lines[i]
+            y = 258 + i * 96
+            icon(symbol, color, 38).paint(p, QRect(50, y + 29, 38, 38))
+            text(106, y, 206, 96, title, 25, 700, color)
+            text(325, y, 710, 96, body, 23)
+            p.setPen(QPen(QColor(theme.CURRENT.border), 1))
+            p.drawLine(52, y + 96, 1028, y + 96)
+        name, size = o.lines[-1]
+        icon("brain", "#ccb5ff", 38).paint(p, QRect(50, 579, 38, 38))
+        text(106, 568, 206, 60, name, 25, 700, "#ccb5ff")
+        text(325, 555, 710, 86, MODELS, 23)
+        text(52, 655, 690, 35, size + "  ·  Both models required for setup.", 22, 600)
+        text(52, 691, 690, 38, "Runs locally between tests. Turn it off at any time.", 22)
+        p.restore()
+        back = QRectF(left + 814 * s, top + 660 * s, 210 * s, 70 * s)
+        self._pill(p, back, o.buttons[0][0], "primary", True)
+        self._hit.append((back, "overlay", 0))
+        self._hit.append((self._x_rect(), "x", X_INDEX))
+
     def _paint_overlay(self, p: QPainter) -> None:
         o = self.overlay
         if o.tag == "starting":
@@ -4778,13 +4835,15 @@ class _Couch(OwnAppId):
             return
         s, W, H = self._s(), self.width(), self.height()
         p.fillRect(self.rect(), QColor(0, 0, 0, 170))
+        if o.tag == "super-deep":
+            self._paint_super_preview(p, o)
+            return
         cw = min(W - 80 * s, (1080 if o.menu else 980) * s)
         f_title = self._font(36 * s, 900)
         f_text = self._font(21 * s, 500)
         f_line = self._font(19 * s, 500)
         inner = cw - 96 * s
-        preview = o.tag == "super-deep"
-        h = (56 + (260 if preview else 0)) * s
+        h = 56 * s
         p.setFont(f_title)
         th = p.boundingRect(QRectF(0, 0, inner, 1000), Qt.TextWordWrap, o.title).height()
         h += th + 16 * s
@@ -4817,13 +4876,6 @@ class _Couch(OwnAppId):
         p.drawPath(path)
         x, y = r.left() + 48 * s, r.top() + 44 * s
         align = Qt.TextWordWrap
-        if preview:
-            from ezgd.ui.widgets.super_deep import paint_lock
-            paint_lock(p, QPointF(r.center().x(), y + 122 * s), 1.15 * s, 0 if self.reduce_motion else self.frame_now)
-            if not self.reduce_motion:
-                self._schedule_frame(33)
-            y += 260 * s
-            align |= Qt.AlignHCenter.value
         p.setFont(f_title)
         p.setPen(QColor("white"))
         p.drawText(QRectF(x, y, inner, th), align, o.title)

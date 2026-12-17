@@ -5,11 +5,47 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QProgressBar, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from ezgd.ui import theme
-from ezgd.ui.widgets.common import button, label
+from ezgd.ui.icons import icon
+from ezgd.ui.widgets.common import button, card, chip, label, set_chip
+
+
+STEPS = (
+    ("search", "#68dafa", "Read the logs",
+     "Check crash logs for missing files, mod conflicts and functions Proton can’t run."),
+    ("wrench", "#b99cff", "Test repairs",
+     "Try settings, Proton versions and script fixes on a temporary copy of the game."),
+    ("gamepad", "#59dfb5", "Check gameplay",
+     "Tests stop at the main menu. Diagnose checks 20 minutes of play on your next launch."),
+)
+INTRO = "For games that still crash or won’t start after a Deep check."
+MODELS = "MiniLM matches symptoms to tests. Qwen3 1.7B compares harder cases."
+LOCAL = "Both run on this PC between tests and stop before the game starts."
+CONFIRM = ("Super Deep may open and close game windows as it tests a temporary copy. "
+           "It can apply settings, recover files and edit game scripts. It backs up scripts before editing. "
+           "Recovered files and runtime installs can remain after undo.\n\n"
+           "Tests stop at a detected menu. Diagnose checks 20 minutes of gameplay on your next launch. "
+           "An immediate crash can undo the latest settings repair.")
+
+
+def brain_size(total):
+    return f"{total / 1e9:.2f} GB"
+
+
+def package_label():
+    from ezgd.library.brain import assets
+    package = assets()
+    if not package:
+        return "Requires x64 Linux or Windows"
+    return brain_size(sum(a.size for a in package)) + " download"
+
+
+def transfer_text(state):
+    total, done = state["total"], state["done"]
+    return f"{done / 1e9:.2f} of {brain_size(total)}  ·  {int(100 * done / max(1, total))}%"
 
 
 def brain_controls(state):
@@ -24,38 +60,62 @@ def brain_controls(state):
     if not state["supported"]:
         return "The Brain requires 64-bit x86 Linux or Windows.", "", ""
     if not state["installed"]:
-        size = state["total"] / 1e9
-        info = (f"Super Deep needs both models and the local runtime. Installing downloads {size:.2f} GB "
-                "and turns on The Brain. MiniLM matches symptoms. Qwen3 1.7B compares harder cases.")
+        info = f"Super Deep needs both models. The {brain_size(state['total'])} download installs both and turns on The Brain."
         return info, "Install what is needed for The Brain", "install"
     if state["enabled"]:
-        return ("The Brain runs locally between tests and stops before launch. "
-                "Turning it off keeps your files and lets testing continue."), "Turn off The Brain", "off"
-    return "Both models are installed. Super Deep will use its usual test order.", "Turn on The Brain", "on"
+        return "You can turn it off during a check. Your downloads stay on this PC.", "Turn off The Brain", "off"
+    return "Super Deep will use its usual test order. Both models are installed.", "Turn on The Brain", "on"
 
 
-class BrainPanel(QWidget):
+def brain_heading(layout):
+    row = QHBoxLayout()
+    row.setSpacing(9)
+    mark = label()
+    mark.setPixmap(icon("brain", "#bdaaff").pixmap(22, 22))
+    row.addWidget(mark)
+    row.addWidget(label("The Brain", "h2"))
+    row.addStretch()
+    status = chip("", theme.CURRENT.muted)
+    row.addWidget(status)
+    layout.addLayout(row)
+    return status
+
+
+class BrainPanel(QFrame):
+    """Live package and ranking controls, also used standalone in Settings."""
     def __init__(self, bridge, run=None):
         super().__init__()
         self.bridge = bridge
+        self.setObjectName("card")
         layout = QVBoxLayout(self)
-        layout.addWidget(label("The Brain", "h2"))
-        self.info = label("", "muted", wrap=True)
-        self.note = label("", "small", wrap=True)
+        layout.setContentsMargins(18, 15, 18, 15)
+        layout.setSpacing(8)
+        self.status = brain_heading(layout)
+        self.info = label("", wrap=True)
+        self.note = label("", wrap=True)
+        self.note.setTextFormat(Qt.PlainText)
         self.progress = QProgressBar()
-        self.progress.hide()
-        self.control = button("Checking installation…", on_click=lambda: self.request(self.action))
-        self.action = ""
-        self.control.setEnabled(False)
-        for widget in (self.info, self.progress, self.note, self.control):
+        self.progress.setAccessibleName("The Brain installation")
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(8)
+        layout.addWidget(label(MODELS, wrap=True))
+        layout.addWidget(label(LOCAL, "muted", wrap=True))
+        for widget in (self.info, self.progress, self.note):
+            widget.hide()
             layout.addWidget(widget)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        self.action = ""
+        self.control = button("Checking installation…", on_click=lambda: self.request(self.action))
+        self.control.setEnabled(False)
+        buttons.addWidget(self.control)
         self.run = None
         self.installed = self.testing = False
         if run:
             self.run = button("Run Super Deep", "wrench", "primary", on_click=run)
-            self.run.setEnabled(False)
-            layout.addWidget(self.run)
-            layout.addStretch()
+            self.run.hide()
+            buttons.addWidget(self.run)
+        layout.addLayout(buttons)
         bridge.event.connect(self.event_received)
         self.request("status")
 
@@ -63,6 +123,7 @@ class BrainPanel(QWidget):
         self.testing = value
         if self.run:
             self.run.setEnabled(self.installed and not value)
+            self.run.setVisible(self.installed and not value)
 
     def request(self, action):
         self.control.setEnabled(False)
@@ -70,6 +131,8 @@ class BrainPanel(QWidget):
 
     def failed(self, error):
         self.note.setText(str(error))
+        self.note.setStyleSheet(f"color: {theme.CURRENT.warning}")
+        self.note.show()
         self.control.setEnabled(bool(self.action))
 
     def event_received(self, name, payload):
@@ -78,19 +141,39 @@ class BrainPanel(QWidget):
 
     def show_status(self, state):
         info, title, self.action = brain_controls(state)
+        installing = state["installing"]
+        self.installed = state["installed"] and not installing
+        if installing:
+            badge, color = transfer_text(state), "#74dafa"
+        elif not state["supported"]:
+            badge, color = "Unavailable", theme.CURRENT.warning
+        elif not self.installed:
+            badge, color = "Setup required", "#c0a8ff"
+        elif state["enabled"]:
+            badge, color = "On", "#59dfb5"
+        else:
+            badge, color = "Off", theme.CURRENT.muted
+        set_chip(self.status, badge, color)
         self.info.setText(info)
+        self.info.setVisible(bool(info))
+        self.note.setStyleSheet("")
         self.note.setText(state["note"])
+        self.note.setVisible(bool(state["note"]) and not self.installed)
+        variant = "primary" if self.action == "install" else "secondary"
+        if self.control.property("variant") != variant:
+            self.control.setProperty("variant", variant)
+            self.control.style().unpolish(self.control)
+            self.control.style().polish(self.control)
         self.control.setText(title)
         self.control.setEnabled(bool(self.action))
         self.control.setVisible(bool(self.action))
-        self.progress.setVisible(state["installing"])
+        self.progress.setVisible(installing)
         self.progress.setValue(int(100 * state["done"] / max(1, state["total"])))
-        self.installed = state["installed"] and not state["installing"]
         self.set_testing(self.testing)
 
 
-def paint_lock(p: QPainter, center: QPointF, scale: float, seconds: float) -> None:
-    """Two orbiting lights, a breathing glow and a gently floating lock."""
+def paint_dial(p: QPainter, center: QPointF, scale: float, seconds: float, locked=True) -> None:
+    """Orbiting lights and a floating lock or pulse symbol."""
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     p.translate(center)
@@ -147,6 +230,12 @@ def paint_lock(p: QPainter, center: QPointF, scale: float, seconds: float) -> No
 
     p.setOpacity(1)
     p.translate(0, -3 * pulse)
+    if not locked:
+        p.setPen(QPen(ice, 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(x, y) for x, y in (
+            (-35, 0), (-20, 0), (-10, -25), (4, 24), (16, -8), (22, 0), (35, 0))])
+        p.restore()
+        return
     p.setPen(QPen(QColor("#eff5ff"), 6))
     p.drawArc(QRectF(-16, -34, 32, 32), 0, 180 * 16)
     for x in (-16, 16):
@@ -164,11 +253,13 @@ def paint_lock(p: QPainter, center: QPointF, scale: float, seconds: float) -> No
     p.restore()
 
 
-class LockAnimation(QWidget):
-    def __init__(self, reduce_motion):
+class DiagnosticBanner(QWidget):
+    def __init__(self, reduce_motion, locked):
         super().__init__()
-        self.setFixedSize(380, 224)
-        self.setAccessibleName("Super Deep locked")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumHeight(154)
+        self.locked = locked
+        self.setAccessibleName("Super Deep locked" if locked else "Super Deep")
         self.reduce_motion = reduce_motion
         self.timer = QTimer(self, interval=33)
         self.timer.timeout.connect(self.update)
@@ -184,29 +275,171 @@ class LockAnimation(QWidget):
 
     def paintEvent(self, event):
         with QPainter(self) as painter:
-            paint_lock(painter, QPointF(self.rect().center()), 1, time.monotonic() if self.timer.isActive() else 0)
+            paint_banner(painter, QRectF(self.rect()), self.locked, time.monotonic() if self.timer.isActive() else 0)
 
 
-class SuperDeepPreview(QWidget):
-    def __init__(self, back, reduce_motion):
+_DOTS = [QPointF(x * 18, y * 18) for x in range(-15, 16) for y in range(-6, 7) if x*x + y*y > 28]
+
+
+def paint_banner(p, rect, locked, seconds):
+    """Shared circuit backdrop and instrument dial. Keep the left side clear for text."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    r = rect.adjusted(1, 1, -1, -1)
+    path = QPainterPath()
+    path.addRoundedRect(r, 16, 16)
+    p.setClipPath(path)
+    bg = QLinearGradient(r.topLeft(), r.bottomRight())
+    bg.setColorAt(0, QColor("#262043"))
+    bg.setColorAt(.55, QColor("#191c36"))
+    bg.setColorAt(1, QColor("#10253a"))
+    p.fillPath(path, bg)
+    center = QPointF(r.left() + r.width() * .79, r.center().y())
+    scale = min(r.width() / 860, r.height() / 216)
+    p.save()
+    p.translate(center)
+    p.scale(scale, scale)
+    p.setPen(QPen(QColor(178, 202, 255, 42), 2, Qt.SolidLine, Qt.RoundCap))
+    p.drawPoints(_DOTS)
+    p.restore()
+    paint_dial(p, center, scale, seconds, locked)
+    p.setClipping(False)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(180, 161, 255, 58), 1.2))
+    p.drawPath(path)
+    p.restore()
+
+
+def step_card(symbol, color, title, text):
+    frame, column = card(margins=(16, 15, 16, 16), spacing=9)
+    frame.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    mark = label()
+    mark.setFixedSize(35, 35)
+    mark.setAlignment(Qt.AlignCenter)
+    mark.setPixmap(icon(symbol, color).pixmap(23, 23))
+    mark.setStyleSheet(theme.chip_style(color) + "border-radius: 10px;")
+    column.addWidget(mark)
+    heading = label(title, wrap=True)
+    heading.setStyleSheet("font-weight: 700; font-size: 12pt;")
+    column.addWidget(heading)
+    body = label(text, wrap=True)
+    body.setStyleSheet("color: #b5bfd4;")
+    column.addWidget(body)
+    column.addStretch()
+    return frame
+
+
+class SuperDeepPage(QWidget):
+    """The locked preview and the working tab use the same layout and explanation."""
+    def __init__(self, back, reduce_motion, panel=None, stop=None):
         super().__init__()
-        self.setAccessibleName("Super Deep · Work in progress")
-        layout = QVBoxLayout(self)
-        layout.setSpacing(12)
-        layout.addStretch()
-        self.animation = LockAnimation(reduce_motion)
-        layout.addWidget(self.animation, 0, Qt.AlignHCenter)
-        status = label("Work in progress")
-        status.setStyleSheet(f"background: {theme.CURRENT.bg2}; color: {theme.CURRENT.text};"
-                             f"border: 1px solid {theme.CURRENT.border}; border-radius: 14px;"
-                             "padding: 5px 14px; font-weight: 600;")
-        layout.addWidget(status, 0, Qt.AlignHCenter)
+        locked = panel is None
+        self.setAccessibleName("Super Deep · Work in progress" if locked else "Super Deep")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 14, 0, 0)
+        outer.setSpacing(12)
+        self.scroll = scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QWidget()
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        self.animation = DiagnosticBanner(reduce_motion, locked)
+        layout.addWidget(self.animation, 1)
+        banner = QHBoxLayout(self.animation)
+        banner.setContentsMargins(26, 19, 20, 19)
+        copy = QVBoxLayout()
+        copy.setSpacing(6)
+        copy.addStretch()
+        self.badge = chip("Work in progress" if locked else "Advanced diagnosis", "#ccb5ff")
+        copy.addWidget(self.badge)
         title = label("Super Deep")
-        title.setStyleSheet("font-size: 23pt; font-weight: 800;")
-        layout.addWidget(title, 0, Qt.AlignHCenter)
-        detail = label("Advanced Proton checks and script repairs are still in development.", "muted", wrap=True)
-        detail.setAlignment(Qt.AlignCenter)
-        layout.addWidget(detail)
-        layout.addSpacing(12)
-        layout.addWidget(button("Back to Diagnose", variant="ghost", on_click=back), 0, Qt.AlignHCenter)
-        layout.addStretch()
+        title.setStyleSheet("font-size: 25pt; font-weight: 800; color: white;")
+        copy.addWidget(title)
+        self.detail = label(INTRO, wrap=True)
+        self.detail.setTextFormat(Qt.PlainText)
+        self.detail.setStyleSheet("color: #d2d6ed; font-size: 11pt;")
+        copy.addWidget(self.detail)
+        self.progress = QProgressBar()
+        self.progress.setAccessibleName("Super Deep test progress")
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(8)
+        self.progress.hide()
+        copy.addWidget(self.progress)
+        copy.addStretch()
+        banner.addLayout(copy, 56)
+        banner.addStretch(44)
+        self.animation.setMaximumHeight(228)
+        layout.addWidget(label("How it works", "h2"))
+        steps = QHBoxLayout()
+        steps.setSpacing(12)
+        for step in STEPS:
+            steps.addWidget(step_card(*step), 1)
+        layout.addLayout(steps)
+        if locked:
+            frame, column = card(margins=(18, 15, 18, 15), spacing=8)
+            status = brain_heading(column)
+            set_chip(status, package_label(), "#bfaaff")
+            column.addWidget(label(MODELS, wrap=True))
+            column.addWidget(label("Both models are required for setup. You can turn The Brain off at any time.",
+                                   wrap=True))
+            column.addWidget(label(LOCAL, "muted", wrap=True))
+            layout.addWidget(frame)
+        else:
+            layout.addWidget(panel)
+        footer = QHBoxLayout()
+        self.symptom = "Automatic diagnosis"
+        self.hint = label("Quick, Standard and Deep are available now." if locked else self.symptom,
+                          "muted", wrap=True)
+        footer.addWidget(self.hint, 1)
+        if not locked:
+            self.stop = button("Stop testing", "close", "danger", on_click=stop)
+            self.stop.hide()
+            footer.addWidget(self.stop)
+        self.back = button("Back to Diagnose", variant="primary" if locked else "ghost", on_click=back)
+        footer.addWidget(self.back)
+        outer.addLayout(footer)
+
+    def set_testing(self, active):
+        set_chip(self.badge, "Testing" if active else "Advanced diagnosis", "#68dafa" if active else "#ccb5ff")
+        self.detail.setText("Preparing tests…" if active else INTRO)
+        self.back.setText("View details" if active else "Back to Diagnose")
+        self.stop.setVisible(active)
+        self.stop.setEnabled(active)
+        self.progress.setValue(0)
+        self.progress.setVisible(active)
+        self.hint.setText(self.symptom)
+        if active:
+            self.scroll.verticalScrollBar().setValue(0)
+
+    def update_test(self, event, progress):
+        set_chip(self.badge, event["step"], "#68dafa")
+        text = " ".join((event.get("detail") or "Working…").split())
+        self.detail.setText(text if len(text) <= 84 else text[:83] + "…")
+        self.progress.setValue(progress)
+
+    def show_result(self, verdict):
+        status = verdict["status"]
+        badge, text = {
+            "trying": ("Awaiting gameplay", "Launch the game to check the repair during play."),
+            "fixed": ("Test passed", "Play the game and let Diagnose know if the repair worked."),
+            "changed": ("Changes applied", "Start the game to see if the problem is resolved."),
+            "seen": ("Check complete", "Review the findings and next steps in Diagnose."),
+            "cancelled": ("Stopped", "Review any changes completed before the test stopped."),
+        }.get(status, ("No confirmed fix", "Review the test results and other options in Diagnose."))
+        set_chip(self.badge, badge, "#59dfb5" if status == "fixed" else "#ccb5ff")
+        self.detail.setText(text)
+        self.back.setText("View results")
+        analysis = verdict.get("analysis") or {}
+        facts = []
+        if "tests" in analysis:
+            count = analysis["tests"]
+            facts.append(f"{count} test" + ("" if count == 1 else "s"))
+        models = dict.fromkeys(model for ranking in analysis.get("brain", []) for model in ranking["models"])
+        if models:
+            facts.append("Test ranking by " + " and ".join(models))
+        self.hint.setText("  ·  ".join(facts) or "See Diagnose for details.")
+        self.scroll.verticalScrollBar().setValue(0)
