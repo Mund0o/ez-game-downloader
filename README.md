@@ -719,6 +719,22 @@ The Brain uses symptoms and error excerpts to prioritize existing tests on this 
 It cannot supply code or commands. Starting a game through the app or its Steam shortcut interrupts
 setup and analysis. **Turn off The Brain** keeps the installation and lets Super Deep continue in its usual order.
 
+Deep records local setup fingerprints, test outcomes, error codes and startup progress.
+During a matching Super Deep investigation, The Brain can recommend a retry, suggest
+skipping a repeat or express no preference. It sees summaries of the current failure,
+earlier results, changes to the setup and available feedback. Each recommendation applies
+only to an existing test. The app can skip a repeat only when a comparable failure is
+less than seven days old, the setup and error codes still match, and another option remains.
+Changed setups and new combinations remain eligible. A timeout or an invalid response leaves
+the regular checks available. Starting a game stops analysis.
+
+The Super Deep history view measures follow-ups to failed Deep checks separately. Each game,
+build, symptom and hardware combination counts once. The percentage uses player-confirmed
+recoveries divided by all matching follow-ups, including unresolved and unconfirmed cases.
+Stopped, incomplete and protection-blocked runs are excluded. Startup alone cannot confirm
+a recovery. A rollback or a detected gameplay failure removes credit for a repair.
+Older history without a matching build and hardware fingerprint cannot establish this rate.
+
 Super Deep shares the launch-target checks, error tracing, crash memory, and late-crash
 follow-up used by other Diagnose modes. Failed tests can lead to additional fixes in the
 same trial setup. New archive recovery compares files against a matching installed build.
@@ -751,7 +767,7 @@ startup milestone can extend the budget by four launches at a time, up to 40. Th
 cleanup may take longer. Custom Proton builds require a local name-to-fingerprint
 mapping in `diagnosis/trusted-protons.json`. Use `proton_checks.fingerprint` on a separately verified
 installation. A changed distribution needs a new fingerprint. Neither file unlocks the feature.
-The offline tests include `tests/test_super_deep.py`, `tests/test_advanced.py` and
+The offline tests include `tests/test_deep_history.py`, `tests/test_super_deep.py`, `tests/test_advanced.py` and
 `tests/test_super_deep_cases.py`. The encrypted vote and publication test
 runs with `node --test server/knowledge/outcomes.test.mjs` on Node with built-in SQLite.
 

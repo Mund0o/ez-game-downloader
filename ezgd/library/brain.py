@@ -340,7 +340,7 @@ class Brain:
                 pick = brain_runtime.choice(reply, len(shortlist))
                 if pick is None:
                     selected = None
-                elif not clear or scores[best] - scores[shortlist[pick]] <= .18:
+                elif scores[best] - scores[shortlist[pick]] <= .18:
                     # Resolve close calls without displacing a much stronger symptom match.
                     selected = shortlist[pick]
             if not self.core.settings.settings.brain_enabled or not self.idle():
@@ -354,3 +354,22 @@ class Brain:
         except Exception as exc:
             log.warning("The Brain skipped a ranking (%s)", type(exc).__name__)
             session.report["notes"].append("The Brain was unavailable. Continuing with the built-in repair order.")
+
+    async def review_retries(self, session, cases):
+        """Compare prior trials with current evidence. Missing or invalid advice stays neutral."""
+        if (not cases or not script_repair.SUPER_DEEP_READY or not self.core.settings.settings.brain_enabled
+                or self.task or not self.idle()):
+            return {}
+        try:
+            session.step("Investigating", "running", "The Brain · reviewing earlier Deep tests")
+            reply = await self._ask(QWEN, "/completion", brain_runtime.retry_prompt(session, list(cases.values())))
+            text = reply["content"].strip()
+            if (self.core.settings.settings.brain_enabled and self.idle()
+                    and len(text) == len(cases) and set(text) <= set("RSX")):
+                return dict(zip(cases, text))
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception as exc:
+            log.warning("The Brain skipped a retry review (%s)", type(exc).__name__)
+        return {}

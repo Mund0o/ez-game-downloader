@@ -3483,7 +3483,7 @@ class LibraryManager:
             return
         base = self.perf_baseline.get(entry_id)
         if base is None:
-            result.update(outcome="symptom", detail="No baseline frame times to compare with.")
+            result.update(outcome="symptom", missing_baseline=True, detail="No baseline frame times to compare with.")
             return
         better, how = probes.smoother(perf, base)
         if better:

@@ -37,7 +37,7 @@ from ezgd.installation.archives import detect_format, find_archives
 from ezgd.installation.volumes import set_status as vol_set_status, volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
-from ezgd.library import gameplay, repair_planner, repair_reports, repair_state, repairs, script_repair
+from ezgd.library import deep_history, gameplay, repair_planner, repair_reports, repair_state, repairs, script_repair
 from ezgd.library.manager import LibraryError, LibraryManager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from ezgd.net import adblock, filterlists
@@ -1529,6 +1529,8 @@ class AppCore:
         self.library.perf_baseline.pop(entry_id, None)
         self._slow_setups = set()
         self._trial_log = []
+        self._deep_observations = {}
+        self._refresh_trials = True
         self._attempt = None
         try:
             if self.brain.task:
@@ -1556,6 +1558,11 @@ class AppCore:
         if key in self._slow_setups:
             kw["seconds"] = self.PATIENT_SECONDS
         lab = kw.get("lab")
+        if (getattr(self, "_attempt", None) and self._mode == "deep" and cand["overrides"]
+                and getattr(self, "_refresh_trials", True)):
+            self._refresh_trials = False
+            self._trial_context = await asyncio.to_thread(
+                deep_history.trial_context, self.library, self.library.get(entry_id))
         runner = lab.launch if lab else self.library.run_trial
         result = await asyncio.to_thread(runner, entry_id, cand, n, cancel,
                                          **{k: v for k, v in kw.items() if k != "lab"})
@@ -1586,6 +1593,8 @@ class AppCore:
             result["why"] = cand["why"]
         if hasattr(self, "_trial_log"):
             self._trial_log.append(result)
+            if getattr(self, "_attempt", None) and self._mode == "deep" and cand["overrides"]:
+                self._deep_observations[id(result)] = (self._trial_context, deep_history.error_codes(evidence))
         if (getattr(self, "_attempt", None) and cand["overrides"] and result.get("comparable", True)
                 and result.get("outcome") in ("crashed", "exited", "symptom")):
             self._resume_failed.add(repair_state.digest(cand["overrides"]))
@@ -2152,7 +2161,14 @@ class AppCore:
                   if run.get("overrides") and run.get("comparable", True)
                   and (run.get("rejected") or run.get("outcome") in ("crashed", "exited", "symptom"))]
         entry = self.library.get(entry_id)
-        rows.append({"setup": repair_state.digest(repairs.launch_settings(entry)), "build": repair_state.build(entry),
+        handoff = dict(self._case_info)
+        if self._mode == "deep":
+            handoff.update(trial_context=self._trial_context,
+                           deep_trials=deep_history.trial_results(self._trial_log, symptom, self._deep_observations))
+        elif self._mode == "super_deep":
+            handoff["skipped_deep"] = (result.get("analysis") or {}).get("skipped_deep", 0)
+        rows.append({**handoff, "protected": bool(result.get("protected")),
+                     "setup": repair_state.digest(repairs.launch_settings(entry)), "build": repair_state.build(entry),
                      "pattern": self._pattern, "generator": self._winning_generator,
                      "trial_setup": getattr(self, "_trial_setup", ""),
                      "mode": result.get("mode", "standard"),
@@ -2293,6 +2309,9 @@ class AppCore:
         except OSError:
             self._repair_failures.append("Could not persist a settings backup.")
         self._repair_context = repair_state.context(entry, self._attempt_symptom)
+        if self._mode == "deep":
+            # Distinguish trials before and after a real change within one investigation.
+            self._refresh_trials = True
         self._resume_failed.clear()
         self._checkpoint(entry_id)
 
@@ -2330,10 +2349,15 @@ class AppCore:
                 self._repair_context = await asyncio.to_thread(
                     repair_state.context, self.library.get(entry_id), symptom)
                 self._initial_context = self._repair_context
-                self._past_failures = {key for row in self.repair_history(entry_id)["recent"]
+                self._trial_context = None
+                self._case_info = {"tested": test}
+                self._case_info.update(case_build=repair_state.build(self.library.get(entry_id)),
+                                       case_hardware=await asyncio.to_thread(deep_history.case_hardware))
+                recent = self.repair_history(entry_id)["recent"]
+                self._past_failures = {key for row in recent
                                        if row.get("context") == self._repair_context
                                        and time.time() - row["at"] < 7 * 86400 for key in row.get("failed", [])}
-                self._past_failures.update(row["trial_setup"] for row in self.repair_history(entry_id)["recent"]
+                self._past_failures.update(row["trial_setup"] for row in recent
                                            if row.get("trial_setup") and row.get("context") == self._repair_context
                                            and time.time() - row["at"] < 7 * 86400
                                            and row.get("player", row.get("automatic")) is False)
@@ -3381,6 +3405,10 @@ class AppCore:
         if lab is None:
             await self._test_setup(entry_id, {"label": "Current setup", "overrides": {}},
                                    1, self._trial_cancel)
+        if lab:
+            options = [dict(label=sx.title, overrides=sx.changes(e), suspect=sx) for sx in suspects]
+            await lab.review_retries(options)
+            suspects = [option["suspect"] for option in options]
         ok: list = []
         n = 1
         for sx in suspects:
@@ -3388,6 +3416,8 @@ class AppCore:
                 break
             ov = sx.changes(e)
             if not ov or any(v.startswith("dotnet") for v in ov.get("winetricks") or []):
+                continue
+            if lab and lab.defer_retry(ov):
                 continue
             n += 1
             say("Checking", f"{sx.title} — {sx.why} (does it still start?)")

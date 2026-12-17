@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ezgd.library import advanced, crowd, engine_repairs, proton_checks, repair_state, repairs, script_repair, trial_lab as lab
-from ezgd.library import diagnose, environment_repair as recovery, game_profiles, probes, repair_planner
+from ezgd.library import deep_history, diagnose, environment_repair as recovery, game_profiles, probes, repair_planner
 from ezgd.platform.ez_profiles import OPTIONS as EZ_OPTIONS
 from ezgd.platform.proton import COMPAT_OPTIONS
 from ezgd.sources.base import SourceError
@@ -123,6 +123,11 @@ class Session:
         self.used_detail = self.need_detail = False
         self.deferred = []
         self.tried = set()
+        self.deep_failures = {}
+        self.skipped_deep = set()
+        self.retry_advice = {}
+        self.reviewed_layers = ()
+        self.review_seconds = 45.0
         self.layers = []
         self.rejected = {}
         self.milestones = set()
@@ -218,8 +223,73 @@ class Session:
             self.plans = script_repair.trial_plans(trial, ev)
             return run
 
+    async def review_retries(self, candidates):
+        """Ask for preferences on the available experiments, never turn history into a veto."""
+        self.reviewed_layers = tuple(self.layers)
+        self.retry_advice = {}
+        if not self.deep_failures or not self.core.settings.settings.brain_enabled:
+            return
+        cases = {}
+        for candidate in candidates:
+            ov = candidate["overrides"]
+            if not self.supported(ov):
+                continue
+            key = repair_state.digest(ov)
+            cases[key] = (candidate["label"], self.deep_failures.get(key),
+                          self.profile_scores.get(key, 0), self.report.get("community", {}).get(key))
+        if not cases.keys() & self.deep_failures.keys():
+            return
+        started = time.monotonic()
+        remaining = min(self.review_seconds, self.deadline - started - 30)
+        if remaining <= 0:
+            return
+        # Group prior tests with alternatives. A timeout leaves unreviewed choices available.
+        keys = list(cases)
+        try:
+            async with asyncio.timeout(remaining):
+                for i in range(0, len(keys), 8):
+                    self.core._check_stop()
+                    batch = {k: cases[k] for k in keys[i:i + 8]}
+                    if batch.keys() & self.deep_failures.keys():
+                        self.retry_advice.update(await self.core.brain.review_retries(self, batch))
+        except TimeoutError:
+            self.report["notes"].append("The Brain ran out of review time. Other tests remain available.")
+        finally:
+            self.review_seconds -= time.monotonic() - started
+        self.core._check_stop()
+        if not self.core.settings.settings.brain_enabled or not self.core.brain.idle():
+            self.retry_advice.clear()
+            return
+        self.retry_advice = deep_history.check_advice(
+            cases, self.retry_advice, changed=bool(self.layers or self.report.get("changes") or self.confirmations >= 4),
+            current_errors=deep_history.error_codes(self.base_ev))
+        if self.retry_advice:
+            self.report.setdefault("retry_reviews", []).append(dict(
+                reviewed=len(self.retry_advice), prioritized=list(self.retry_advice.values()).count("R"),
+                neutral=list(self.retry_advice.values()).count("X")))
+            def priority(candidate):
+                key = repair_state.digest(candidate["overrides"])
+                if self.profile_scores.get(key) == 100 or key == self.previous:
+                    return -2
+                return {"R": -1, "S": 1}.get(self.retry_advice.get(key), 0)
+            candidates.sort(key=priority)
+
+    def defer_retry(self, ov):
+        if (not ov or not self.retry_advice or tuple(self.layers) != self.reviewed_layers
+                or not self.core.settings.settings.brain_enabled):
+            return False
+        key = repair_state.digest(ov)
+        if key not in self.deep_failures or self.retry_advice.get(key) != "S":
+            return False
+        self.skipped_deep.add(key)
+        return True
+
     async def test(self, label, overrides=None):
         self.guard()
+        if self.defer_retry(overrides):
+            return dict(outcome="skipped", comparable=False, detail="The Brain suggested skipping this repeat.")
+        if overrides:
+            self.skipped_deep.discard(repair_state.digest(overrides))
         self.step("Testing", "running", label)
         n = len(self.core._trial_log) + 1
         cand = dict(label=label, overrides=overrides or {})
@@ -578,13 +648,12 @@ class Session:
             self.tried.clear()
         return await self.settings(diagnosis, base)
 
-    def set_profile(self, inventory):
-        from ezgd.library import repair_reports
+    def set_profile(self, inventory, history):
         current = game_profiles.profile(self.entry, inventory, self.binary, self.environment,
                                         self.symptom, self.base_ev)
         self.report["game_profile"] = current
         self.recipe = current["identity"]
-        self.profile_scores = game_profiles.preferences(current, repair_reports.load(self.core._attempts_path()))
+        self.profile_scores = game_profiles.preferences(current, history)
         if self.previous and self.profile_scores.get(self.previous) != 100:
             self.previous = ""
 
@@ -634,11 +703,22 @@ class Session:
             candidates.sort(key=lambda c: -votes.get(repair_state.digest(c["overrides"]), 0))
             if candidates and votes.get(repair_state.digest(candidates[0]["overrides"]), 0) > 0:
                 self.report["notes"].append("Retesting a repair confirmed for a matching failure.")
-        prior_failures = getattr(self.core, "_past_failures", set())
+        prior_failures = getattr(self.core, "_past_failures", set()) - self.deep_failures.keys()
         candidates.sort(key=lambda c: repair_state.digest(c["overrides"]) in prior_failures)
-        if self.previous in choices and self.previous not in prior_failures:
+        if self.previous not in prior_failures and choices.get(self.previous) in candidates:
             candidates.insert(0, candidates.pop(candidates.index(choices[self.previous])))
-        failed = []
+        await self.review_retries(candidates)
+        # Only use options validated for this run, even when combining prior failures.
+        failed, ready = [], []
+        for candidate in candidates:
+            ov = candidate["overrides"]
+            if self.defer_retry(ov):
+                prior = self.deep_failures[repair_state.digest(ov)]
+                if prior["outcome"] in deep_history.FAILURES:
+                    failed.append(dict(candidate, outcome=prior["outcome"], progress=prior.get("progress", [])))
+            else:
+                ready.append(candidate)
+        candidates = ready
         winner = None
         queue = candidates[:10]
         combinations = False
@@ -652,7 +732,7 @@ class Session:
             candidate = queue.pop(0)
             ov = candidate["overrides"]
             key = repair_state.digest(ov)
-            if key in self.tried or not self.supported(ov):
+            if key in self.tried or not self.supported(ov) or self.defer_retry(ov):
                 continue
             self.tried.add(key)
             run = await self.test(candidate["label"], ov)
@@ -694,6 +774,8 @@ class Session:
                 if not self.supported(addition):
                     continue
                 if progress or changed:
+                    # Fresh evidence supersedes the initial advice for this specific option.
+                    self.retry_advice.pop(repair_state.digest(addition), None)
                     combined = advanced.combine(ov, addition, self.entry)
                     if combined and self.supported(combined):
                         next_steps.append(dict(label="Follow the new error · " + action["label"],
@@ -734,7 +816,11 @@ class Session:
                         verdict.update(status="trying", verify_play=True)
                     verdict["reason"] = (verdict.get("reason", "") +
                         " Isolated tests use the shortcut’s underlying launch plan. Verify through Steam for Steam Input, overlay and sign-in.").strip()
-                self.report.update(tests=self.used, budget=self.budget, api_blockers=sorted(self.blockers)[:20])
+                self.report.update(tests=self.used, budget=self.budget, api_blockers=sorted(self.blockers)[:20],
+                                   skipped_deep=len(self.skipped_deep))
+                if self.skipped_deep:
+                    self.report["notes"].append(
+                        f"Skipped {len(self.skipped_deep)} setups that failed in Deep on this configuration.")
                 verdict.setdefault("hardware", self.hardware)
                 verdict.setdefault("binary", self.binary)
                 return verdict
@@ -776,13 +862,15 @@ class Session:
         wanted = getattr(self.core, "_menu_choice", "")
         family = ("clean:",) if self.symptom == "settings" else ("disable:", "mods:", "toggle:no-game-dlls")
         offers = []
-        for choice in choices.values():
+        options = [c for c in choices.values() if (c.get("gen_id") or "").startswith(family)
+                   and not set(c["overrides"]) - {"edits", "compat", "launch_args"}]
+        if not wanted:
+            await self.review_retries(options)
+        for choice in options:
             if self.budget - self.used < self.confirmations:
                 break
             gen = choice.get("gen_id") or ""
             ov = choice["overrides"]
-            if not gen.startswith(family) or set(ov) - {"edits", "compat", "launch_args"}:
-                continue
             def identity():
                 files = [lab.digest(Path(edit["path"]), self.core._trial_cancel) for edit in ov.get("edits", [])]
                 return repair_state.digest([self.binary, self.build, self.environment, self.symptom, gen, ov, files,
@@ -839,7 +927,9 @@ class Session:
         self.scope = scope
         self.previous = ""
         inventory = await asyncio.to_thread(game_profiles.inventory, self.entry, mods)
-        recent = self.core.repair_history(self.eid)["recent"]
+        from ezgd.library import repair_reports
+        history = await asyncio.to_thread(repair_reports.load, self.core._attempts_path())
+        recent = [row for row in history if row.get("entry") == self.eid][-20:]
         for row in reversed(recent):
             if row.get("environment") and row.get("symptom") == symptom:
                 report["changes"] = advanced.drift(row["environment"], self.environment)
@@ -871,12 +961,16 @@ class Session:
                     break
                 base = await self.test("Repeat the current setup to check reliability")
         self.original_error = self.evidence
+        # Match the symptom after baseline detection. Keep advice local to this investigation.
+        context = await asyncio.to_thread(deep_history.trial_context, self.library, self.entry)
+        self.deep_failures = deep_history.failures(history, self.eid, self.core._attempt_symptom, context, self.build)
+        self.baseline = {k: base[k] for k in ("outcome", "picture", "progress", "exit_code") if k in base}
         if not lab.menu(base):
             self.blockers.update(proton_checks.stubs(self.original_error))
         report["api_trials"] = self.api_trials
         report["api_blockers"] = sorted(self.blockers)[:20]
         self.base_ev = self.last_ev
-        self.set_profile(inventory)
+        self.set_profile(inventory, history)
         if "save-write" in report["gameplay"]:
             notes.append("Save writes failed during play. Check free space and save folder permissions.")
         if "level-load" in report["gameplay"]:
@@ -925,10 +1019,8 @@ class Session:
         self.initial, fresh = await self.follow(self.base_ev)
         self.core._pattern = repair_planner.pattern(self.entry, symptom, fresh["findings"])
         if self.core._pattern:
-            from ezgd.library import repair_reports
-            rows = repair_reports.load(self.core._attempts_path())
             for key in ("generated", "generated_deep"):
-                fresh[key] = repair_planner.rank_generated(fresh.get(key, []), rows, self.core._pattern)
+                fresh[key] = repair_planner.rank_generated(fresh.get(key, []), history, self.core._pattern)
         profile = await asyncio.to_thread(advanced.hardware_profile)
         self.initial[:0] = pad_choices + advanced.hardware_options(self.entry, symptom, self.original_error, profile)
         if self.symptom == "load_save":
@@ -1019,6 +1111,8 @@ class Session:
             previous = len(verdict["applied"])
             await self.core._auto_repair(self.eid, structural, verdict["applied"], self.step, "Repairing")
             if len(verdict["applied"]) > previous:
+                for prior in self.deep_failures.values():
+                    prior["setup"] = "changed after structural repair"
                 self.entry = self.library.get(self.eid)
                 self.build = repair_state.build(self.entry)
                 self.binary = await asyncio.to_thread(lab.digest, Path(self.entry.executable), self.core._trial_cancel)
@@ -1026,9 +1120,10 @@ class Session:
                 if lab.menu(base) and await self.confirm("Structural repairs"):
                     return dict(verdict, status="fixed", kept="Structural repairs", checked="repeated menu checks")
                 self.base_ev, self.original_error = self.last_ev, self.evidence
+                self.baseline = {k: base[k] for k in ("outcome", "picture", "progress", "exit_code") if k in base}
                 self.environment = await asyncio.to_thread(advanced.environment, self.library, self.entry)
                 mods = await asyncio.to_thread(lab.plugins, self.entry)
-                self.set_profile(await asyncio.to_thread(game_profiles.inventory, self.entry, mods))
+                self.set_profile(await asyncio.to_thread(game_profiles.inventory, self.entry, mods), history)
                 self.tried.clear()
                 self.initial, diagnosis = await self.follow(self.last_ev)
                 report.update(await asyncio.to_thread(proton_checks.scan, self.entry, prefix,

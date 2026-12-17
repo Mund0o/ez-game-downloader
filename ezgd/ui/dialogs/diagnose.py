@@ -233,6 +233,13 @@ class DiagnoseDialog(QDialog):
             layout = QVBoxLayout(content)
             layout.addWidget(label(repair_reports.history_text(recent), wrap=True, selectable=True))
             stats = data.get("benchmark") or {}
+            recovery = stats.get("after_deep") or {}
+            if recovery.get("cases"):
+                layout.addWidget(label(
+                    f"After Deep failed, players confirmed that Super Deep fixed {recovery['confirmed']} of "
+                    f"{recovery['cases']} cases on this PC ({recovery['rate']:g}%). "
+                    f"{recovery['failed']} unresolved · {recovery['pending']} unconfirmed.",
+                    wrap=True))
             if stats.get("api_cases"):
                 layout.addWidget(label(f"Windows API failures across the library · {stats['api_confirmed']} of "
                                        f"{stats['api_cases']} repairs confirmed by players.", wrap=True))

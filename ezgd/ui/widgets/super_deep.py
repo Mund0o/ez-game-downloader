@@ -441,7 +441,9 @@ class SuperDeepPage(QWidget):
         if "tests" in analysis:
             count = analysis["tests"]
             facts.append(f"{count} test" + ("" if count == 1 else "s"))
-        if analysis.get("brain"):
+        if analysis.get("skipped_deep"):
+            facts.append(f"Skipped repeats from Deep · {analysis['skipped_deep']}")
+        if analysis.get("brain") or analysis.get("retry_reviews"):
             facts.append("Test ranking by The Brain")
         self.hint.setText("  ·  ".join(facts) or "See Diagnose for details.")
         self.scroll.verticalScrollBar().setValue(0)

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from ezgd import __version__
-from ezgd.library import repairs
+from ezgd.library import deep_history, repairs
 from ezgd.library.fixgen import SYMPTOMS
 
 STATES = {"fixed": "Appears fixed", "trying": "Testing in gameplay", "not_fixed": "Unresolved",
@@ -92,6 +92,8 @@ def history_text(rows: list[dict]) -> str:
             status = "Clean session, unconfirmed"
         topic = SYMPTOMS.get(row.get("symptom"), "Automatic diagnosis")
         lines.append(f"{when} · {topic} · {status}\n{row.get('change') or 'No setup kept'}")
+        if row.get("skipped_deep"):
+            lines.append(f"Skipped {row['skipped_deep']} setups after The Brain reviewed failed Deep tests.")
         if row.get("play_note"):
             lines.append(row["play_note"])
     return "\n\n".join(lines)
@@ -214,4 +216,5 @@ def benchmark(rows):
             summary[k] += count
             total[k] += count
     return dict(total, by_symptom=by_symptom, api_cases=api_cases, api_confirmed=api_confirmed,
+                after_deep=deep_history.recovery_stats(rows),
                 rate=round(100 * total["confirmed"] / total["cases"], 1) if cases else None)
