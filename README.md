@@ -711,14 +711,13 @@ A menu check establishes startup only. Gameplay observations and player feedback
 The release gate also disables sending Super Deep outcomes. This separate sharing option defaults to off.
 
 **The Brain** is also behind the Super Deep lock. Once unlocked, choose **Install what is needed for The Brain**
-in Super Deep or Settings. This downloads both models and a CPU runtime (about 1.32 GB on x64 Linux
-or Windows) and turns on The Brain. Setup checks each file against a pinned SHA-256 digest.
-Select **Pause installation** to stop and use the install button again to resume. Other modes need no downloads.
+in Super Deep or Settings. Setup downloads about 1.32 GB on x64 Linux or Windows, verifies the
+download and turns on The Brain. Select **Pause installation** to stop and use the install button
+again to resume. Other modes need no downloads.
 
-MiniLM matches symptoms and error excerpts to available tests on this computer. For ambiguous or complex
-cases, Qwen3 1.7B can pick one of the shortlisted tests. Neither model can supply code or commands.
-The worker exits after each request. Starting a game through the app or its Steam shortcut interrupts setup
-and analysis. **Turn off The Brain** keeps the installed files and lets Super Deep continue in its usual order.
+The Brain uses symptoms and error excerpts to prioritize existing tests on this computer.
+It cannot supply code or commands. Starting a game through the app or its Steam shortcut interrupts
+setup and analysis. **Turn off The Brain** keeps the installation and lets Super Deep continue in its usual order.
 
 Super Deep shares the launch-target checks, error tracing, crash memory, and late-crash
 follow-up used by other Diagnose modes. Failed tests can lead to additional fixes in the

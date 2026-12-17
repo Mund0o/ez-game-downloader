@@ -23,24 +23,23 @@ log = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Asset:
     name: str
-    label: str
     url: str
     size: int
     sha: str
 
 
-MINI = Asset("minilm.gguf", "MiniLM",
+MINI = Asset("minilm.gguf",
              "https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF/resolve/"
              "544f204f2eaa2d71361ffc74d6df7170285b286a/all-MiniLM-L6-v2-Q8_0.gguf", 25008064,
              "263215c3cadd6e16740741a7624ab4cbb6c8e777688bd5331ecfbf5681c2f8ed")
-QWEN = Asset("qwen3.gguf", "Qwen3 1.7B",
+QWEN = Asset("qwen3.gguf",
              "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/"
              "daeb8e2d528a760970442092f6bf1e55c3b659eb/Qwen3-1.7B-Q4_K_M.gguf", 1282439264,
              "d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5")
 RELEASE = "https://github.com/ggml-org/llama.cpp/releases/download/b9000/llama-b9000-bin-"
-LINUX = Asset("runtime.tar.gz", "CPU runtime", RELEASE + "ubuntu-x64.tar.gz", 13932900,
+LINUX = Asset("runtime.tar.gz", RELEASE + "ubuntu-x64.tar.gz", 13932900,
               "4cd8ffbb0425c49c50b56ff6b3d0a9add9ad1ae469611b9edd038e20d6cdab36")
-WINDOWS = Asset("runtime.zip", "CPU runtime", RELEASE + "win-cpu-x64.zip", 15918662,
+WINDOWS = Asset("runtime.zip", RELEASE + "win-cpu-x64.zip", 15918662,
                 "8294e287933d3212aa93a32e1ceb800722bede14d9692d405679d4ba77cf05db")
 
 
@@ -201,7 +200,6 @@ class Brain:
         return h.hexdigest() == sha
 
     async def _fetch(self, asset, completed):
-        self.activity = "Installing " + asset.label
         self.done = completed
         self.notify()
         dest = self.package / asset.name
@@ -220,7 +218,7 @@ class Brain:
             part.unlink()
             offset = 0
         if shutil.disk_usage(self.package).free < asset.size - offset + 96 * 2**20:
-            raise SourceError("Free up space for both models and the CPU runtime.")
+            raise SourceError("Free up space to install The Brain.")
         headers = {"Accept-Encoding": "identity"}
         if offset:
             headers["Range"] = f"bytes={offset}-"
@@ -244,11 +242,10 @@ class Brain:
                     await asyncio.sleep(0)
         if offset != asset.size:
             raise SourceError("The download was incomplete. Retry to resume.")
-        self.activity = "Verifying " + asset.label
         self.notify()
         if not await self._digest(part, asset.sha):
             part.unlink()
-            raise SourceError(f"{asset.label} failed verification. Retry the installation.")
+            raise SourceError("The Brain download failed verification. Retry the installation.")
         os.replace(part, dest)
 
     async def _install(self):
@@ -276,7 +273,7 @@ class Brain:
                 if self.core._testing_task:
                     raise SourceError("Finish the current game check before installing The Brain.")
                 try:
-                    await self._run("Installing", self._install, installing=True)
+                    await self._run("Installing The Brain…", self._install, installing=True)
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
                         raise
@@ -308,7 +305,7 @@ class Brain:
             async with asyncio.timeout(50):
                 return await brain_runtime.request(self.package, self.assets[0], model, endpoint, body,
                                                    self.start, self.stop)
-        return await self._run(model.label, work)
+        return await self._run("The Brain is comparing tests…", work)
 
     async def rank(self, session, candidates):
         """Only reorder existing validated tests. Keep the normal order on uncertainty or interruption."""
@@ -321,7 +318,7 @@ class Brain:
                 return
             subset = candidates[:8]
             labels = [" ".join(str(c["label"]).split())[:110] for c in subset]
-            session.step("Investigating", "running", "The Brain · matching symptoms with MiniLM")
+            session.step("Investigating", "running", "The Brain · matching symptoms to tests")
             data = await self._ask(MINI, "/v1/embeddings", {"input": [query] + labels})
             scores = brain_runtime.similarity(data, len(labels))
             order = sorted(range(len(labels)), key=lambda i: -scores[i])
@@ -329,9 +326,8 @@ class Brain:
             clear = scores[best] >= .36 and scores[best] - scores[second] >= .06
             heavy = not clear or session.blockers or session.report.get("api_gaps") or session.layers
             selected = best if clear else None
-            used = ["MiniLM"]
             if heavy and self.core.settings.settings.brain_enabled and self.idle():
-                session.step("Investigating", "running", "The Brain · comparing complex repairs with Qwen3 1.7B")
+                session.step("Investigating", "running", "The Brain · comparing repair options")
                 shortlist = order[:5]
                 missing = sorted(session.blockers)[:4]
                 for gap in session.report.get("api_gaps", [])[:4]:
@@ -345,14 +341,13 @@ class Brain:
                 if pick is None:
                     selected = None
                 elif not clear or scores[best] - scores[shortlist[pick]] <= .18:
-                    # Let Qwen resolve close calls without displacing a much stronger symptom match.
+                    # Resolve close calls without displacing a much stronger symptom match.
                     selected = shortlist[pick]
-                used.append("Qwen3 1.7B")
             if not self.core.settings.settings.brain_enabled or not self.idle():
                 return
             if selected is not None:
                 candidates.insert(0, candidates.pop(selected))
-            session.report.setdefault("brain", []).append(dict(models=used, selected=selected is not None))
+            session.report.setdefault("brain", []).append(dict(selected=selected is not None))
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
                 raise

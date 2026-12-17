@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import hashlib
+import re
 import sys
 from types import SimpleNamespace
 
@@ -35,6 +36,13 @@ def downloads(core, monkeypatch):
     return calls, files
 
 
+def assert_no_component_names(value):
+    text = str(value).lower()
+    assert not re.search(r"\bai\b|artificial intelligence", text)
+    for part in ("minilm", "qwen", "model", "runtime", ".gguf", "llama.cpp"):
+        assert part not in text
+
+
 async def test_locked_default_and_missing_models(core, monkeypatch):
     assert not (await core.brain_control())["enabled"]
     with pytest.raises(SourceError, match="work in progress"):
@@ -46,7 +54,11 @@ async def test_locked_default_and_missing_models(core, monkeypatch):
     with pytest.raises(SourceError):
         await core.set_setting("brain_enabled", True)
     assert not calls
+    updates = []
+    core.set_emitter(lambda name, value: updates.append(value) if name == "brain" else None)
     state = await core.brain_control("install")
+    assert_no_component_names(updates)
+    assert {s["activity"] for s in updates if s["installing"]} == {"Installing The Brain…"}
     assert state["enabled"] and state["installed"] and state["done"] == state["total"]
     assert len(calls) == 3
     await core.brain_control("off")
@@ -68,8 +80,9 @@ async def test_resume_and_reject_bad_package(core, monkeypatch):
     folder.mkdir(parents=True)
     (folder / "minilm.gguf.part").write_bytes(files[brain.MINI.url][:3])
     files[brain.QWEN.url] = b"!" * len(files[brain.QWEN.url])
-    with pytest.raises(SourceError, match="failed verification"):
+    with pytest.raises(SourceError, match="failed verification") as error:
         await core.brain_control("install")
+    assert_no_component_names(error.value)
     assert calls[1] == (brain.MINI.url, 3)
     assert not core.brain.installed() and not core.settings.settings.brain_enabled
     assert not (folder / "qwen3.gguf.part").exists()
@@ -151,8 +164,11 @@ async def test_models_only_reorder_known_tests(core, monkeypatch, hard, ambiguou
 
     monkeypatch.setattr(brain_runtime, "request", request)
     session, candidates = case(hard)
+    messages = []
+    session.step = lambda *args: messages.append(args)
     original = list(candidates)
     await core.brain.rank(session, candidates)
+    assert_no_component_names([messages, session.report])
     assert models == ([brain.MINI, brain.QWEN] if hard or ambiguous else [brain.MINI])
     assert candidates[0]["label"] == first and all(c in original for c in candidates)
     assert not session.report["notes"]
@@ -206,12 +222,15 @@ def test_desktop_install_and_switch(ui, qtbot, tmp_path, monkeypatch):
     panel = dlg.brain_panel
     qtbot.waitUntil(lambda: panel.control.isEnabled())
     assert panel.control.text() == "Install what is needed for The Brain"
+    from PySide6.QtWidgets import QLabel
+    assert_no_component_names([line.text() for line in dlg.super_page.findChildren(QLabel)])
     assert panel.status.text() == "Setup required" and not panel.run.isVisible()
     assert not panel.run.isEnabled() and not calls
     state = win.bridge.run_sync(core.brain_control())
     panel.show_status(dict(state, installing=True, activity="Installing MiniLM", done=state["total"] // 2))
     assert panel.progress.isVisible() and 45 <= panel.progress.value() <= 50
     assert panel.control.text() == "Pause installation" and "%" in panel.status.text()
+    assert panel.info.text() == "Installing The Brain…"
     panel.show_status(state)
     panel.control.click()
     qtbot.waitUntil(lambda: panel.control.text() == "Turn off The Brain")
@@ -264,7 +283,8 @@ def test_live_super_deep_page(ui, qtbot, tmp_path, monkeypatch):
     page.stop.click()
     qtbot.waitUntil(lambda: dlg.tabs.currentIndex() == 0)
     assert panel.run.isEnabled() and page.badge.text() == "Stopped"
-    assert "2 tests" in page.hint.text() and "MiniLM" in page.hint.text()
+    assert "2 tests" in page.hint.text() and "The Brain" in page.hint.text()
+    assert_no_component_names(page.hint.text())
     assert page.stop.isHidden() and page.progress.isHidden()
 
 
@@ -278,6 +298,12 @@ def test_controller_setup(ui, qtbot, monkeypatch):
     couch._overlay_command("a")
     qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Install what is needed for The Brain")
     assert not calls
+    assert_no_component_names([couch.overlay.text, couch.overlay.lines])
+    # Older status payloads may contain a component name. Never render it.
+    couch.overlay.tag = "brain"
+    couch.brain_progress(dict(installing=True, activity="Installing runtime", done=1, total=2))
+    assert "50%" in couch.overlay.text
+    assert_no_component_names(couch.overlay.text)
     couch._overlay_command("a")
     qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Run Super Deep")
     assert len(calls) == 3
@@ -312,7 +338,7 @@ async def test_super_deep_runs_ranked_test_and_stops_worker_first(core, tmp_path
         for name, arg in [("Renderer", "-bad"), ("Audio driver", "-good")]])
 
     async def request(package, archive, model, endpoint, body, start, finish):
-        seen.append(model.label)
+        seen.append(model)
         if model == brain.QWEN:
             return {"content": "A"}
         return {"data": [dict(index=i, embedding=([1, 0] if i == 0 or text == "Audio driver"
@@ -321,8 +347,9 @@ async def test_super_deep_runs_ranked_test_and_stops_worker_first(core, tmp_path
 
     monkeypatch.setattr(brain_runtime, "request", request)
     outcome = await core.fix_my_game(e.id, symptom="no_sound", mode="super_deep")
-    assert seen and seen[0] == "MiniLM"
+    assert seen and seen[0] == brain.MINI
     assert outcome["analysis"]["brain"][0]["selected"]
+    assert_no_component_names([outcome["steps"], outcome["analysis"]["brain"], outcome["share"]])
     assert calls[1]["launch_args"] == "-good"
 
 

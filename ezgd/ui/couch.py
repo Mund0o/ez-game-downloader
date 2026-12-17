@@ -3009,7 +3009,7 @@ class _Couch(OwnAppId):
         self.menu("Diagnosis depth", rows, focus=1)
 
     def _brain_menu(self, e, symptom, action="status"):
-        from ezgd.ui.widgets.super_deep import LOCAL, MODELS, brain_controls
+        from ezgd.ui.widgets.super_deep import BRAIN_INFO, LOCAL, brain_controls
 
         def back():
             self._repair_mode(e, symptom)
@@ -3029,7 +3029,7 @@ class _Couch(OwnAppId):
             if key:
                 rows.append((title, lambda: control(key), "ghost" if rows else "primary"))
             rows.append(("Back", back, "ghost"))
-            lines = [] if state["installing"] else [("The Brain", MODELS), ("Gameplay", LOCAL)]
+            lines = [] if state["installing"] else [("The Brain", BRAIN_INFO), ("Gameplay", LOCAL)]
             self.menu("Super Deep", rows, " ".join([info, state["note"]]).strip(), lines=lines)
             self.overlay.cancel = back
             if state["installing"]:
@@ -3053,8 +3053,8 @@ class _Couch(OwnAppId):
         if o is None:
             return
         if o.tag == "brain" and state["installing"]:
-            from ezgd.ui.widgets.super_deep import transfer_text
-            o.text = f"{state['activity']}  ·  {transfer_text(state)}"
+            from ezgd.ui.widgets.super_deep import INSTALLING, transfer_text
+            o.text = f"{INSTALLING}  {transfer_text(state)}"
         elif o.tag == "brain" and o.refresh_brain:
             o.refresh_brain()
         elif o.tag.startswith("fixing:") and not state["enabled"] and len(o.buttons) > 1:
@@ -4785,7 +4785,7 @@ class _Couch(OwnAppId):
 
     def _paint_super_preview(self, p, o):
         from ezgd.ui.icons import icon
-        from ezgd.ui.widgets.super_deep import INTRO, MODELS, STEPS, paint_banner
+        from ezgd.ui.widgets.super_deep import BRAIN_INFO, INTRO, STEPS, paint_banner
 
         # Draw the whole preview at one scale so even large UI settings leave Back visible.
         s = min(self._s() * 1.16, self.width() / 1170, self.height() / 870)
@@ -4819,8 +4819,8 @@ class _Couch(OwnAppId):
         name, size = o.lines[-1]
         icon("brain", "#ccb5ff", 38).paint(p, QRect(50, 579, 38, 38))
         text(106, 568, 206, 60, name, 25, 700, "#ccb5ff")
-        text(325, 555, 710, 86, MODELS, 23)
-        text(52, 655, 690, 35, size + "  ·  Both models required for setup.", 22, 600)
+        text(325, 555, 710, 86, BRAIN_INFO, 23)
+        text(52, 655, 690, 35, size + "  ·  One-time setup for Super Deep.", 22, 600)
         text(52, 691, 690, 38, "Runs locally between tests. Turn it off at any time.", 22)
         p.restore()
         back = QRectF(left + 814 * s, top + 660 * s, 210 * s, 70 * s)

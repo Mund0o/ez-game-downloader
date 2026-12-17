@@ -22,8 +22,9 @@ STEPS = (
      "Tests stop at the main menu. Diagnose checks 20 minutes of play on your next launch."),
 )
 INTRO = "For games that still crash or won’t start after a Deep check."
-MODELS = "MiniLM matches symptoms to tests. Qwen3 1.7B compares harder cases."
-LOCAL = "Both run on this PC between tests and stop before the game starts."
+BRAIN_INFO = "The Brain uses symptoms and crash logs to decide which repairs to test first."
+LOCAL = "It runs on this PC between tests and stops before the game starts."
+INSTALLING = "Installing The Brain…"
 CONFIRM = ("Super Deep may open and close game windows as it tests a temporary copy. "
            "It can apply settings, recover files and edit game scripts. It backs up scripts before editing. "
            "Recovered files and runtime installs can remain after undo.\n\n"
@@ -56,15 +57,15 @@ def brain_controls(state):
             return "Super Deep is locked.", "Turn off The Brain", "off"
         return "Super Deep is locked.", "", ""
     if state["installing"]:
-        return state["activity"], "Pause installation", "off"
+        return INSTALLING, "Pause installation", "off"
     if not state["supported"]:
         return "The Brain requires 64-bit x86 Linux or Windows.", "", ""
     if not state["installed"]:
-        info = f"Super Deep needs both models. The {brain_size(state['total'])} download installs both and turns on The Brain."
+        info = f"Setup downloads {brain_size(state['total'])} and turns on The Brain."
         return info, "Install what is needed for The Brain", "install"
     if state["enabled"]:
-        return "You can turn it off during a check. Your downloads stay on this PC.", "Turn off The Brain", "off"
-    return "Super Deep will use its usual test order. Both models are installed.", "Turn on The Brain", "on"
+        return "You can turn it off during a check and turn it back on without downloading again.", "Turn off The Brain", "off"
+    return "The Brain is installed. While it’s off, Super Deep uses its usual test order.", "Turn on The Brain", "on"
 
 
 def brain_heading(layout):
@@ -98,7 +99,7 @@ class BrainPanel(QFrame):
         self.progress.setAccessibleName("The Brain installation")
         self.progress.setTextVisible(False)
         self.progress.setFixedHeight(8)
-        layout.addWidget(label(MODELS, wrap=True))
+        layout.addWidget(label(BRAIN_INFO, wrap=True))
         layout.addWidget(label(LOCAL, "muted", wrap=True))
         for widget in (self.info, self.progress, self.note):
             widget.hide()
@@ -383,8 +384,8 @@ class SuperDeepPage(QWidget):
             frame, column = card(margins=(18, 15, 18, 15), spacing=8)
             status = brain_heading(column)
             set_chip(status, package_label(), "#bfaaff")
-            column.addWidget(label(MODELS, wrap=True))
-            column.addWidget(label("Both models are required for setup. You can turn The Brain off at any time.",
+            column.addWidget(label(BRAIN_INFO, wrap=True))
+            column.addWidget(label("Super Deep requires a one-time setup. You can turn The Brain off at any time.",
                                    wrap=True))
             column.addWidget(label(LOCAL, "muted", wrap=True))
             layout.addWidget(frame)
@@ -438,8 +439,7 @@ class SuperDeepPage(QWidget):
         if "tests" in analysis:
             count = analysis["tests"]
             facts.append(f"{count} test" + ("" if count == 1 else "s"))
-        models = dict.fromkeys(model for ranking in analysis.get("brain", []) for model in ranking["models"])
-        if models:
-            facts.append("Test ranking by " + " and ".join(models))
+        if analysis.get("brain"):
+            facts.append("Test ranking by The Brain")
         self.hint.setText("  ·  ".join(facts) or "See Diagnose for details.")
         self.scroll.verticalScrollBar().setValue(0)
