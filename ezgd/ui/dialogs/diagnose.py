@@ -479,6 +479,19 @@ class DiagnoseDialog(QDialog):
                                  lambda err: self.actions.fail("Could not undo these changes", err), owner=self)
             cl.addWidget(button("Undo settings changes", on_click=undo))
         analysis = v.get("analysis") or {}
+        primary = analysis.get("primary_failure")
+        if primary and primary[0] == "loader":
+            code = " · error " + primary[2] if primary[2] else ""
+            cl.addWidget(label("Initial load failure · " + primary[1] + code, "small", wrap=True))
+        for idea in analysis.get("hypotheses", [])[:3]:
+            cl.addWidget(label(idea, "small", wrap=True))
+        if analysis.get("branches"):
+            count = len(analysis["branches"])
+            cl.addWidget(label(f"New leads explored · {count}", "small", wrap=True))
+        if analysis.get("reviews"):
+            review = analysis["reviews"][-1]
+            cl.addWidget(label(f"Review before finishing · {review['pending']} remaining options considered",
+                               "small", wrap=True))
         for trial in analysis.get("comparisons", [])[-8:]:
             parts = [f"Test {trial['trial']} · {trial['runner']}", trial.get("outcome") or "unknown"]
             if trial.get("threads"):

@@ -57,7 +57,7 @@ async def replay(session, trace, patch):
                     or session.core.brain.generation != generation or now >= session.deadline)
 
     try:
-        runner = await asyncio.to_thread(session.check_tool, {}, Stop)
+        runner = await asyncio.to_thread(session.check_tool, session.with_runner({}), Stop)
         status = await asyncio.to_thread(code_lab.replay, session.entry, session.scratch, trace, patch,
                                          runner, session.deadline, Stop, session.binary)
         if Stop.is_set():

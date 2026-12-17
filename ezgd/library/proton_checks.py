@@ -85,10 +85,10 @@ def allowed(library, tool, pins, cancel):
 
 
 def _images(root):
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         return {}
     return {p.name.lower(): p for p in islice(root.iterdir(), 10000)
-            if p.suffix.lower() == ".dll" and p.is_file()}
+            if p.suffix.lower() == ".dll" and not p.is_symlink() and p.is_file()}
 
 
 def missing_libraries(evidence):
@@ -219,6 +219,8 @@ def load_reason(rows):
         return text + "The file is present. Check its architecture and dependent libraries."
     if row["runners"]:
         return text + "A matching filename was found in " + ", ".join(row["runners"][:3]) + "."
+    if row["dll"] in row.get("steam_matches", ()):
+        return text + "Steam has a matching filename in its own environment. Its compatibility remains unverified."
     return text + ("No copy was found beside the executable, in its Windows system folder or in the checked "
                    "Proton builds. Verify the game's files and required runtime with its official installer.")
 

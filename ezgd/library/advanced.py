@@ -161,13 +161,26 @@ def environment(library, entry):
                 runner_files.append((st.st_size, st.st_mtime_ns))
             except OSError:
                 runner_files.append(None)
+    from ezgd import __version__
+    from ezgd.library import investigation
+    versions = []
+    for tool in library.protons():
+        try:
+            stamp = tool.script.stat().st_mtime_ns
+            versions.append((tool.name, stamp))
+        except OSError:
+            continue
+    runtimes = investigation.runtime_delta(library.prefix_dir(entry.id), None)["missing"]
     return dict(game=repair_state.build(entry), gpu=repair_state.digest(profile.get("gpus")),
+                runtimes=repair_state.digest(runtimes), repairs=__version__,
+                runners=repair_state.digest(sorted(versions)),
                 system=repair_state.digest([profile.get("cpu"), profile.get("kernel"), profile.get("session")]),
                 proton=repair_state.digest([runner.name if runner else "", runner_files]))
 
 
 def drift(old, now):
-    return [key for key in ("game", "gpu", "system", "proton") if old.get(key) and old[key] != now.get(key)]
+    return [key for key in ("game", "gpu", "system", "proton", "runners", "runtimes", "repairs")
+            if old.get(key) and old[key] != now.get(key)]
 
 
 def hardware_profile():

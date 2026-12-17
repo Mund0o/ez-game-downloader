@@ -48,6 +48,11 @@ def relevance(action, cause, report):
         if Path(ov["executable"]).name.lower() in report.get("implicated", []):
             return -3
     if kind == "loader":
+        if report.get("lookup_history"):
+            lookups = report["lookup_history"][-1]
+            if "executable" in ov and any(x.get("dll") == subject and x.get("status") == "c000007b"
+                                          for x in lookups):
+                return -4
         for row in report.get("load_failures", ()):
             if row["dll"] == subject:
                 if ov.get("proton_version") in row.get("runners", ()) and len(ov) == 1:
@@ -60,6 +65,13 @@ def relevance(action, cause, report):
             return -1
         if "winetricks" in ov:
             return 1
+    if kind == "fault":
+        clues = (report.get("crash_clues") or [{}])[-1]
+        modules = " ".join(clues.get("stack", ()))
+        if re.search(r"dxgi|d3d\d|vulkan|dxvk", modules):
+            kind = "graphics"
+        elif re.search(r"xaudio|openal|dsound", modules) and "audio" in action["label"].lower():
+            return -2
     if kind == "graphics" and re.search("dxvk|d3d|vulkan|renderer|graphics", action["label"], re.I):
         return -2
     return 0
@@ -71,14 +83,23 @@ def advanced(old, new, old_ev, new_ev):
     return new[0] != "unknown" and not same(old, new)
 
 
-def experiments(focus, rows, environment):
+def experiments(focus, rows, environment, lookups=()):
     """Derive testable predictions. A filename can select only a built-in runtime mapping."""
     from ezgd.library import advanced, diagnose
     ideas, actions = [], []
     kind, subject, _ = focus
     if kind == "loader":
+        statuses = {x["status"] for x in lookups if x.get("dll") == subject and x.get("status")}
+        if "c000007b" in statuses:
+            ideas.append("The loader rejected the image format. Compare architectures and the launch target.")
+        if "c0000135" in statuses:
+            ideas.append("The loader could not resolve a module. Compare dependencies in the test environment.")
+        if any(x.get("event") == "loaded" and x.get("dll") == subject for x in lookups):
+            ideas.append("A copy loaded before the error. Compare the process and dependent libraries.")
         for row in rows or [dict(dll=subject)]:
             row["verbs"] = []
+            if row.get("steam_matches") and not row.get("prefix"):
+                ideas.append("Steam has a matching library. Compare its runtime requirements with the test copy.")
             for name in [*row.get("dependencies", []), row["dll"]]:
                 package = diagnose._runtime_for(name)
                 if not package or not advanced.runtime_verbs([package[0]]):
@@ -167,5 +188,88 @@ def runtime_delta(original, trial):
                 continue
         return found
 
-    a, b = verbs(original), verbs(trial)
+    a, b = verbs(original), verbs(trial) if trial else set()
     return dict(missing=sorted(a - b)[:12], extra=sorted(b - a)[:12])
+
+
+def milestone(primary, current, baseline, run, original, latest):
+    """A different warning, process ID or renderer milestone cannot unlock more launches."""
+    if run.get("rejected") or not run.get("comparable", True):
+        return
+    if primary[0] != "unknown" and same(primary, current):
+        return
+    before = set(baseline.get("progress") or ())
+    after = set(run.get("progress") or ())
+    stages = sorted((after - before) & {"drawing frames", "game loaded"})
+    if current[0] != "unknown" and (primary[0] == "unknown" or not same(primary, current)):
+        return current
+    if stages:
+        return "stage", stages[-1], ""
+    if primary[0] == current[0] == "unknown" and advanced(primary, current, original, latest):
+        # One discovery allowance for a changed but unclassified failure.
+        return "unknown", "", ""
+
+
+def effective_key(entry, ov):
+    """Recognize a single compatibility option expressed through a launch variable."""
+    from ezgd.library import repairs
+    from ezgd.platform.proton import COMPAT_OPTIONS
+    setup = {**repairs.launch_settings(entry), **ov}
+    args = setup["launch_args"] or ""
+    cfg = dict(setup["compat"])
+    for option in COMPAT_OPTIONS:
+        if args.strip() == f"{option.env}={option.value} %command%" and not entry.launch_args:
+            cfg["options"] = sorted(set(cfg.get("options", [])) | {option.key})
+            setup["launch_args"] = ""
+            break
+    setup["compat"] = cfg
+    return repair_state.digest(setup)
+
+
+def context_key(context, symptom, signal, inventory, prefix, binary):
+    """Any change to the tested setup, available runtimes or repair release reopens the case."""
+    from ezgd import __version__
+    if not context:
+        return
+    return repair_state.digest([__version__, context, symptom, signal, inventory, binary,
+                                runtime_delta(prefix, None)["missing"]])
+
+
+class Notebook:
+    """Bounded local checkpoints contain only fingerprints. Never replay data as actions."""
+    def __init__(self, path, context):
+        self.path, self.context = path, context
+        self.failed, self.promising = set(), set()
+        self.changed = False
+        if not context:
+            return
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+                return
+            saved = repair_state.read(path)
+        except (OSError, RecursionError):
+            return
+        if saved.get("context") != context:
+            self.changed = bool(saved.get("context"))
+            return
+        for key, dest in (("failed", self.failed), ("promising", self.promising)):
+            items = saved.get(key)
+            if isinstance(items, list):
+                dest.update(i for i in items[-160:] if isinstance(i, str) and re.fullmatch("[0-9a-f]{64}", i))
+
+    def save(self, failed, promising):
+        if not self.context:
+            return
+        try:
+            repair_state.write(self.path, dict(context=self.context,
+                failed=list(dict.fromkeys(sorted(self.failed) + failed))[-160:],
+                promising=list(dict.fromkeys(sorted(self.promising) + promising))[-24:]))
+            return True
+        except OSError:
+            return False
+
+    def clear(self):
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass

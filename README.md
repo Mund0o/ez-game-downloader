@@ -723,6 +723,19 @@ and a test prefix. These copies isolate file edits but do not confine a running 
 A menu check establishes startup only. Gameplay observations and player feedback are recorded separately.
 Sharing Super Deep outcomes is optional and defaults to off.
 
+If the selected Proton build cannot be verified, Super Deep tries available trusted builds.
+When a replacement reproduces the problem, the rest of the investigation can continue with it.
+Super Deep compares loading errors, dependency chains, runtime differences, launcher handoffs
+and crash evidence. A renderer change alone does not count as progress through a recurring
+load failure. A new failure can open a separate line of tests in the disposable copy.
+Automatic checks can expand to 40 tests. An explicit launch limit still applies.
+
+An unfinished investigation keeps local fingerprints of failed and promising setups.
+The next manual Super Deep run checks startup again and prioritizes remaining tests.
+Changes to the game, runtimes, Proton builds or repair software trigger a fresh assessment.
+Saved fingerprints cannot supply commands or edits. Super Deep never starts a game in the
+background just because an update arrived.
+
 For Super Deep, choose **Install what is needed for The Brain**
 in Super Deep or Settings. Setup downloads about 1.32 GB on x64 Linux or Windows, verifies the
 download and turns on The Brain. Select **Pause installation** to stop and use the install button

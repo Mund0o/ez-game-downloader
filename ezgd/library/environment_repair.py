@@ -76,7 +76,8 @@ def build_prefix(library, eid, seed, verbs, cancel, *, runner=None):
     if current.is_symlink() or seed.parent.parent != current.parent or current == seed:
         raise ValueError("Invalid prefix destination.")
     lab.check_cancel(cancel)
-    if not library.init_prefix(eid, seed, *([runner] if runner else [])):
+    options = {"proton_name": runner} if runner else {}
+    if not library.init_prefix(eid, seed, **options):
         raise ValueError("Could not initialize a clean Proton prefix.")
     installed = diagnose.installed_verbs(current)
     components = sorted({v for v in [*installed, *verbs] if advanced.runtime_verbs([v])
@@ -84,7 +85,7 @@ def build_prefix(library, eid, seed, verbs, cancel, *, runner=None):
     if components:
         lab.check_cancel(cancel)
         log = library.paths.logs / f"trial-{eid}.log"
-        if library._winetricks_into(eid, components, seed, log, *([runner] if runner else [])) != 0:
+        if library._winetricks_into(eid, components, seed, log, **options) != 0:
             raise ValueError("Runtime reconstruction failed.")
     if not prefix_ready(seed):
         raise ValueError("Replacement prefix incomplete.")

@@ -330,8 +330,11 @@ class Brain:
                 query = " ".join(focus) + " " + query
             if not query:
                 return
-            subset = candidates
-            labels = [" ".join(str(c["label"]).split())[:110] for c in subset]
+            if session.report.get("verified_facts"):
+                query += " " + " ".join(session.report["verified_facts"][:2])[:200]
+            if session.report.get("reviews"):
+                query += " Review untested alternatives. Earlier tests did not resolve the failure."
+            labels = [" ".join(str(c["label"]).split())[:110] for c in candidates]
             session.step("Investigating", "running", "The Brain · matching symptoms to tests")
             scores = []
             for i in range(0, len(labels), 8):

@@ -1962,8 +1962,11 @@ class AppCore:
                         now = await asyncio.to_thread(advanced.environment, self.library, e)
                         changed = advanced.drift(latest["environment"], now)
                         if changed:
-                            d["facts"].insert(0, "Changed since the last Super Deep check · " + ", ".join(changed)
-                                               + ". Run Super Deep again to retest the previous repair.")
+                            unfinished = self._state_file(entry_id, "investigation").is_file()
+                            action = ("Super Deep will reconsider earlier tests on the next check." if unfinished
+                                      else "Run Super Deep again to retest the previous repair.")
+                            d["facts"].insert(0, "Changed since the last Super Deep check · " +
+                                              ", ".join(changed) + ". " + action)
                 watch = self._play_checks.get(entry_id)
                 d["watching"] = watch is not None and watch.start is None
                 played = repair_state.read(self._state_file(entry_id, "played"))

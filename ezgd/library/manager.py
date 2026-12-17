@@ -2762,7 +2762,7 @@ class LibraryManager:
                         if not children:
                             break
                         run_pids.update(children)
-                        result["handoff"] = sorted(set(children.values()))
+                        result["handoff"] = sorted(set(result.get("handoff", ())) | set(children.values()))[:24]
                         code = None
                     if box.seen():                         # the game stopped on an error pop-up: read, close, done
                         break
@@ -3622,7 +3622,9 @@ class LibraryManager:
         import re as _re
         if log_path is not None:
             try:
-                tail = log_path.read_bytes()[-512 * 1024:].decode("utf-8", "replace")
+                with log_path.open("rb") as source:
+                    source.seek(max(0, log_path.stat().st_size - 512 * 1024))
+                    tail = source.read(512 * 1024).decode("utf-8", "replace")
             except OSError:
                 tail = ""
         else:

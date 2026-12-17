@@ -105,14 +105,19 @@ class Session:
         self.limits = limits
         self.default_tool = core.settings.settings.proton_version
         self.alternative = None
+        self.original_runner = None
         self.recovering = False
         self.focus = ("unknown", "", "")
         self.focus_ev = None
         self.loader_cache = {}
+        self.steam_inventory = None
         self.reviews = set()
         self.rank_seconds = 60.0
         self.researched = set()
         self.failed_installs = set()
+        self.notebook = None
+        self.failed_keys = []
+        self.leads = []
         self.scratch = core.paths.data / "diagnosis" / "lab"
         self.build = repair_state.build(entry)
         self.patches, self.events = [], []
@@ -246,7 +251,7 @@ class Session:
                 break
             if trial["outcome"] in ("crashed", "exited", "symptom") or trial.get("stuck"):
                 signal = investigation.signature(self.last_ev, trial)
-                score = (2 if signal[0] != "loader" else 0) + int("drawing frames" in trial.get("progress", ()))
+                score = 2 * int("drawing frames" in (trial.get("progress") or ())) + int(signal[0] != "unknown")
                 if score > best:
                     best = score
                     base = (tool, trial, self.last_ev, self.evidence, self.plans, self.repeated, self.last_source)
@@ -541,8 +546,9 @@ class Session:
         if not ov or set(ov) - {"launch_args", "compat", "proton_version", "winetricks",
                                 "executable", "edits", "registry"}:
             return False
-        if (self.patches and "executable" in ov) or (self.seed and ("executable" in ov or (
-                "proton_version" in ov and ov["proton_version"] != getattr(self.alternative, "name", None)))):
+        if (self.patches or self.seed) and "executable" in ov:
+            return False
+        if self.seed and "proton_version" in ov and ov["proton_version"] != getattr(self.alternative, "name", None):
             return False
         if ov.get("proton_version") and ov["proton_version"] not in self.tools:
             return False
@@ -643,7 +649,12 @@ class Session:
             if self.supported(ov):
                 result.setdefault(repair_state.digest(ov), choice)
             elif ov and repairs.changes_setup(self.entry, ov):
-                self.rejected[repair_state.digest(ov)] = choice["label"]
+                label = choice["label"]
+                if "WINEDLLOVERRIDES=" in ov.get("launch_args", ""):
+                    label += " (unverified library override)"
+                elif ov.get("proton_version") and ov["proton_version"] not in self.tools:
+                    label += " (runner unavailable or unverified)"
+                self.rejected[repair_state.digest(ov)] = label
         return result
 
     async def reduce_setup(self, ov):
@@ -651,6 +662,9 @@ class Session:
         original = self.entry.compat_config.to_dict()
         parts = []
         for key, value in ov.items():
+            # A fallback runner is mandatory in every test, including reduction.
+            if key == "proton_version" and self.alternative and value == self.alternative.name:
+                continue
             if key == "compat":
                 for k, v in value.items():
                     if k in ("fixes", "options") and set(original[k]) <= set(v):
@@ -806,6 +820,13 @@ class Session:
                     self.runners.values(), "Failed to load " + name, self.core._trial_cancel)
             rows = self.loader_cache[name]
             if rows:
+                if self.steam_inventory is None:
+                    self.steam_inventory = await asyncio.to_thread(self.library.steam_reference, self.entry) or {}
+                for row in rows:
+                    # A matching Steam installation is a reference only. Never load,
+                    # copy or register its binaries in the trial or real prefix.
+                    names = self.steam_inventory.get("dlls" + str(row["bits"]), ())
+                    row["steam_matches"] = [dll for dll in [row["dll"], *row["dependencies"]] if dll in names]
                 self.report["load_failures"] = rows
             if ev.get("lookups"):
                 self.report.setdefault("lookup_history", []).append(ev["lookups"])
@@ -822,7 +843,8 @@ class Session:
                 if ref:
                     self.report.setdefault("references", []).append(ref.url + "#" + ref.anchor)
                     self.report["notes"].append(ref.fact)
-        ideas, tests = investigation.experiments(self.focus, rows, delta)
+                    self.report.setdefault("verified_facts", []).append(ref.fact)
+        ideas, tests = investigation.experiments(self.focus, rows, delta, ev.get("lookups", ()))
         hypotheses = self.report.setdefault("hypotheses", [])
         for idea in ideas:
             if idea not in hypotheses and len(hypotheses) < 30:
@@ -846,6 +868,29 @@ class Session:
                 self.rank_seconds -= time.monotonic() - started
             self.core._check_stop()
         candidates.sort(key=lambda c: investigation.relevance(c, self.focus, self.report))
+
+    async def final_review(self, candidates, branches, tested, saved_key):
+        """Revisit unused options and branch combinations while a confirmation still fits."""
+        remaining = []
+        for action in candidates:
+            ov = self.with_runner(action["overrides"])
+            if (saved_key(ov) not in tested and repair_state.digest(ov) not in self.tried
+                    and self.supported(ov) and not self.defer_retry(ov)):
+                remaining.append(dict(action, overrides=ov))
+        for parent, options in branches.values():
+            for option in options:
+                merged = advanced.combine(parent, option["overrides"], self.entry)
+                if merged and self.supported(merged) and saved_key(merged) not in tested:
+                    remaining.insert(0, dict(label="Revisit changed failure · " + option["label"],
+                                             overrides=merged, combined=True))
+        queue = [action for action in {saved_key(c["overrides"]): c for c in remaining}.values()
+                 if not self.defer_retry(action["overrides"])]
+        self.report.setdefault("reviews", []).append(dict(
+            pending=len(queue), branches=len(branches), failures=len(tested)))
+        self.step("Investigating", "running", "Reviewing unresolved evidence and untested repairs")
+        self.reviews.discard(self.focus)
+        await self.order_tests(queue)
+        return queue
 
     async def settings(self, diagnosis, baseline):
         current = self.alternative or self.library._proton_for(self.entry)
@@ -897,6 +942,18 @@ class Session:
         if self.previous not in prior_failures and choices.get(self.previous) in candidates:
             candidates.insert(0, candidates.pop(candidates.index(choices[self.previous])))
         await self.review_retries(candidates)
+        # Memory can influence priority only. Every candidate must be regenerated locally.
+        def saved_key(ov):
+            return repair_state.digest([self.layers, investigation.effective_key(self.entry, self.with_runner(ov))])
+
+        def priority(candidate):
+            key = saved_key(candidate["overrides"])
+            if key in self.notebook.promising:
+                return -1
+            confirmed = votes.get(repair_state.digest(candidate["overrides"]), 0) > 0
+            return int(key in self.notebook.failed and not confirmed)
+
+        candidates.sort(key=priority)
         # Only use options validated for this run, even when combining prior failures.
         failed, ready = [], []
         for candidate in candidates:
@@ -910,12 +967,21 @@ class Session:
         candidates = ready
         winner = None
         queue = candidates[:10]
-        combinations = False
+        tested = set()
+        branches = {}
+        reviewed = combinations = False
         while self.budget - self.used >= self.confirmations:
             if not queue and not combinations:
                 combinations = True
                 queue = (self.library.combine_candidates(failed)[:3] + repair_planner.triples(failed)
                          + candidates[10:])
+                await self.order_tests(queue)
+                queue.sort(key=priority)
+            # Reserve a final review even when there are still generic tests in the queue.
+            if not reviewed and (not queue or self.budget - self.used <= self.confirmations + 1):
+                reviewed = True
+                queue = await self.final_review(queue + candidates, branches, tested, saved_key)
+                queue.sort(key=priority)
             if not queue:
                 break
             candidate = queue.pop(0)
@@ -923,6 +989,10 @@ class Session:
             key = repair_state.digest(ov)
             if key in self.tried or not self.supported(ov) or self.defer_retry(ov):
                 continue
+            fingerprint = saved_key(ov)
+            if fingerprint in tested:
+                continue
+            tested.add(fingerprint)
             setup = investigation.installer_key(ov, self.original_runner, bool(self.seed))
             if "winetricks" in ov and setup in self.failed_installs:
                 continue
@@ -933,6 +1003,8 @@ class Session:
                 self.report.setdefault("installer_failures", []).append(dict(
                     reason=failure, components=ov["winetricks"], trial=self.used))
                 self.report["notes"].append("Prerequisite setup failed · " + failure)
+                self.failed_keys.append(fingerprint)
+                self.notebook.save(self.failed_keys, self.leads)
                 continue
             version = ov.get("proton_version") if len(ov) == 1 else None
             if version and not lab.menu(run):
@@ -953,33 +1025,50 @@ class Session:
                 continue
             if run["outcome"] not in ("crashed", "exited", "symptom") and not run.get("stuck"):
                 continue
-            failed.append(run)
             previous = self.focus
             actions = await self.inspect_failure(self.last_ev, run)
+            same = investigation.same(previous, self.focus) and self.focus[0] != "unknown"
             self.report.setdefault("observations", []).append(dict(
-                trial=self.used, failure=self.focus, repeated=investigation.same(previous, self.focus)))
+                trial=self.used, failure=self.focus, repeated=same))
             more, fresh = await self.follow(self.last_ev)
             more[:0] = actions
             more.extend(candidate for candidate in fresh.get("generated", []) + fresh.get("generated_deep", [])
                         if candidate.get("effectiveness", 0) > 0 and candidate.get("overrides"))
-            if not investigation.same(previous, self.focus):
-                await self.order_tests(queue)
-            if not more:
-                continue
-            # A new symptom after progress can require retaining the preceding changes.
-            progress = (self.focus[0] == "unknown" and self.report["primary_failure"][0] == "unknown"
-                        and len(run.get("progress", [])) > len(baseline.get("progress", [])))
-            changed = investigation.advanced(self.report["primary_failure"], self.focus, self.base_ev, self.last_ev)
-            milestone = self.focus
-            if ((progress or changed) and milestone not in self.milestones and self.adaptive):
+            primary = self.report["primary_failure"]
+            milestone = investigation.milestone(primary, self.focus, baseline, run, self.base_ev, self.last_ev)
+            # Extra renderer events on an unchanged loader error are not evidence
+            # for multi-setting combinations.
+            if primary[0] != "loader" or not investigation.same(primary, self.focus):
+                failed.append(run)
+            discovery = milestone and milestone not in self.milestones
+            if discovery:
+                # Reconsider the whole remaining inventory on a changed diagnosis.
+                queue.extend(candidates[10:])
                 self.milestones.add(milestone)
-                self.budget = min(40, self.budget + 4)
+                if self.adaptive:
+                    self.budget = min(40, self.budget + 4)
+                self.report.setdefault("branches", []).append(dict(trial=self.used, failure=self.focus))
+                self.leads.append(fingerprint)
+            else:
+                self.failed_keys.append(fingerprint)
+            if self.notebook.save(self.failed_keys, self.leads) is False:
+                self.report["notes"].append("Could not save investigation progress.")
+                self.notebook.context = None
+            # Keep independent alternatives for a new failure even when the usual
+            # rules supplied no new actions. Branches never contain persisted input.
+            options = [a for a in more if self.supported(a["overrides"])]
+            if discovery and len(branches) < 6:
+                linked = sorted(candidates, key=lambda a: investigation.relevance(a, self.focus, self.report))
+                options.extend(a for a in linked if investigation.relevance(a, self.focus, self.report) < 0)
+                if not options:
+                    options.extend(a for a in linked if saved_key(a["overrides"]) not in tested)
+                branches[milestone] = (ov, options[:6])
             next_steps = []
-            for action in more[:5]:
+            for action in options[:5]:
                 addition = action["overrides"]
                 if not self.supported(addition):
                     continue
-                if progress or changed:
+                if discovery:
                     # Fresh evidence supersedes the initial advice for this specific option.
                     self.retry_advice.pop(repair_state.digest(addition), None)
                     combined = advanced.combine(ov, addition, self.entry)
@@ -988,7 +1077,10 @@ class Session:
                                                overrides=combined, combined=True))
                 next_steps.append(action)
             queue[:0] = next_steps
-            queue.sort(key=lambda c: investigation.relevance(c, self.focus, self.report))
+            queue = list({saved_key(c["overrides"]): c for c in queue
+                          if saved_key(c["overrides"]) not in tested}.values())
+            await self.order_tests(queue)
+            queue.sort(key=priority)
         if winner and set(winner["overrides"]) == {"proton_version"}:
             # Use the newest passing version inside the tested regression range.
             boundaries = lab.regression(versions)
@@ -1015,7 +1107,9 @@ class Session:
                 if self.alternative and verdict["status"] == "fixed":
                     # A confirmed standalone layer (folders, asset, script, prefix) used this
                     # runner too. Keep its existing follow-up keys and rollback tracking.
+                    await self.verify_source()
                     self.library.update(self.eid, proton_version=self.alternative.name)
+                    self.core._expect_followup(self.eid, self.alternative.name, ["proton_version"])
                     self.entry = self.library.get(self.eid)
                     verdict["applied"].append("Selected " + self.alternative.name)
                     verdict.update(status="trying", verify_play=True)
@@ -1030,11 +1124,15 @@ class Session:
                         verdict.update(status="trying", verify_play=True)
                     verdict["reason"] = (verdict.get("reason", "") +
                         " Isolated tests use the shortcut’s underlying launch plan. Verify through Steam for Steam Input, overlay and sign-in.").strip()
+                if self.report.get("observations"):
+                    self.report["latest_failure"] = self.focus
                 self.report.update(tests=self.used, budget=self.budget, api_blockers=sorted(self.blockers)[:20],
                                    skipped_deep=len(self.skipped_deep))
                 if self.skipped_deep:
                     self.report["notes"].append(
                         f"Skipped {len(self.skipped_deep)} setups that failed in Deep on this configuration.")
+                if self.notebook and verdict["status"] in ("fixed", "trying", "seen"):
+                    self.notebook.clear()
                 verdict.setdefault("hardware", self.hardware)
                 verdict.setdefault("binary", self.binary)
                 return verdict
@@ -1194,6 +1292,14 @@ class Session:
         self.focus = investigation.signature(self.base_ev, base)
         self.focus_ev = self.base_ev
         report["primary_failure"] = self.focus
+        stamp = await asyncio.to_thread(investigation.context_key, context, symptom, self.focus,
+                                        inventory, self.library.prefix_dir(self.eid), self.binary)
+        self.notebook = investigation.Notebook(self.core._state_file(self.eid, "investigation"), stamp)
+        if self.notebook.changed:
+            notes.append("The game, failure or available repairs changed. Reconsidering earlier tests.")
+        elif self.notebook.failed or self.notebook.promising:
+            report["resumed"] = len(self.notebook.failed) + len(self.notebook.promising)
+            notes.append("Resuming the previous investigation after checking startup again.")
         base_source = self.last_source
         self.set_profile(inventory, history)
         if "save-write" in report["gameplay"]:
@@ -1367,6 +1473,11 @@ class Session:
                 if lab.menu(base) and await self.confirm("Structural repairs"):
                     return dict(verdict, status="fixed", kept="Structural repairs", checked="repeated menu checks")
                 self.base_ev, self.original_error = self.last_ev, self.evidence
+                report["primary_failure"] = investigation.signature(self.base_ev, base)
+                self.loader_cache.clear()
+                self.failed_installs.clear()
+                # Earlier experiments no longer describe the repaired installation.
+                self.notebook = investigation.Notebook(self.notebook.path, None)
                 self.baseline = {k: base[k] for k in ("outcome", "picture", "progress", "exit_code") if k in base}
                 self.environment = await asyncio.to_thread(advanced.environment, self.library, self.entry)
                 mods = await asyncio.to_thread(lab.plugins, self.entry)
@@ -1392,14 +1503,27 @@ class Session:
             self.deferred = []
         winner, report["regressions"] = await self.layered_settings(diagnosis, base)
         if not winner:
+            observations = report.get("observations", ())
+            repeated = sum(r["repeated"] for r in observations)
+            if repeated:
+                report["notes"].insert(0, f"The same failure returned in {repeated} follow-up tests.")
+            if (self.failed_keys or self.leads) and self.notebook.save(self.failed_keys, self.leads):
+                report["notes"].insert(0, "The next check will review this evidence and prioritize unused tests.")
             if verdict["applied"]:
                 return dict(verdict, status="changed", reason="Repairs were applied but startup is still unconfirmed.")
-            if self.report.get("loader_errors"):
-                loads = self.loader_cache.get(self.focus[1]) or self.report.get("load_failures")
+            if report.get("loader_errors") or self.focus[0] == "loader":
+                # Keep a confirmed recurring load failure distinct from secondary crashes.
+                loads = (self.loader_cache.get(report["primary_failure"][1]) or
+                         self.loader_cache.get(self.focus[1]) or self.report.get("load_failures"))
                 if loads:
                     self.report["load_failures"] = loads
-                    return dict(verdict, reason=proton_checks.load_reason(loads) +
-                                f" No verified repair after {self.used} isolated launches.")
+                    secondary = (" A different failure also appeared during testing." if report.get("branches") else "")
+                    return dict(verdict, reason=proton_checks.load_reason(loads) + secondary +
+                                f" No verified repair after {self.used} isolated tests.")
+            if report.get("installer_failures"):
+                failure = report["installer_failures"][-1]
+                return dict(verdict, reason="A prerequisite could not be tested · " +
+                            ", ".join(failure["components"]) + " · " + failure["reason"])
             if self.blockers:
                 calls = ", ".join(sorted(self.blockers)[:4])
                 repeated = {t["build"] for t in self.api_trials if self.blockers.intersection(t["calls"])}
