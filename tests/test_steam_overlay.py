@@ -314,11 +314,6 @@ def test_quick_overlay_names_the_game_when_steam_knows_it(library, tmp_path, mon
 
 
 
-# a shortcut list Steam itself wrote on this computer, if there is one
-STEAM_WRITTEN = next(iter(sorted((Path.home() / ".local/share/Steam/userdata").glob("*/config/shortcuts.vdf"))),
-                     Path("/nonexistent"))
-
-
 def steam_file(root: Path) -> Path:
     return root / "userdata" / "1234" / "config" / "shortcuts.vdf"
 
@@ -341,10 +336,13 @@ def test_shortcuts_are_written_exactly_like_steams_own(library, tmp_path, monkey
                           "DevkitOverrideAppID", "LastPlayTime", "FlatpakAppID", "sortas", "tags"]
     assert ours["icon"] == "" and ours["tags"] == {} and ours["StartDir"].endswith("/") and '"' not in ours["StartDir"]
     assert list(steam_file(root).parent.glob("shortcuts.vdf.ezgd-backup-*"))                 # backup kept
-    if Path(STEAM_WRITTEN).exists():                     # same fields as a shortcut Steam wrote on this computer
-        real = vdf.binary_loads(Path(STEAM_WRITTEN).read_bytes())["shortcuts"]["0"]
-        assert list(real) == list(ours)
-        assert {k: type(v).__name__ for k, v in real.items()} == {k: type(v).__name__ for k, v in ours.items()}
+    # Field types from the Steam-written shortcut format. Check every run, including
+    # computers with no Steam profile or an empty list. Never open live user data.
+    integers = {"appid", "IsHidden", "AllowDesktopConfig", "AllowOverlay", "OpenVR", "Devkit",
+                "DevkitOverrideAppID", "LastPlayTime"}
+    for key, value in ours.items():
+        expected = vdf.Int32 if key in integers else dict if key == "tags" else str
+        assert type(value) is expected, key
 
 
 def test_steam_files_never_written_while_steam_runs_or_unverified(library, tmp_path, monkeypatch):
