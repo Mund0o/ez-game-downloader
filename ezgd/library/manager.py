@@ -2623,6 +2623,9 @@ class LibraryManager:
             if getattr(trial_entry, "_profile_dirs", None):
                 from ezgd.library import environment_repair
                 environment_repair.directories(prefix, trial_entry._profile_dirs)
+            if trial_entry:
+                from ezgd.library import investigation
+                delta = investigation.runtime_delta(self.prefix_dir(entry_id), prefix)
             edits = cand["overrides"].get("edits") or []
             if edits:                                  # config edits: on the trial copy, or undone right after
                 if trial_entry:
@@ -2929,12 +2932,14 @@ class LibraryManager:
             if trial_entry:
                 from ezgd.library import trial_lab
                 ev[n]["graphics"] = proton_checks.graphics_logs(graphics)
+                ev[n]["runtime_delta"] = delta
                 focus = getattr(trial_entry, "_loader_focus", "")
                 if focus:
                     ev[n]["lookups"] = proton_checks.loader_trace(text, [focus])
                 dumps = trial_lab.dumps(trial_entry, prefix, wall_start)
                 ev[n]["timeline"] = trial_lab.timeline(ev[n], dumps)
                 ev[n]["faults"] = trial_lab.faults(dumps)
+                ev[n]["crash_clues"] = investigation.crash_clues(ev[n], result.get("handoff", []))
             for old_n in sorted(ev)[:-8]:              # loader errors are early, crashes late: head + tail kept
                 del ev[old_n]
             result["frames"] = frames

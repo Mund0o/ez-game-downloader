@@ -21,7 +21,21 @@ class Reference:
 
 EXCEPTIONS = "https://docs.python.org/3/builtins/exceptions.html"
 AUDIO = "xinput1_4.dll!XInputGetAudioDeviceIds"
+WIN_ERRORS = "https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-"
+SEARCH_ORDER = "https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order"
 REFERENCES = {
+    "loader-126": Reference(WIN_ERRORS, "ERROR_MOD_NOT_FOUND",
+        "0402554ff16d91692e8cd6029a5bea8fac9fa6a1caf235f27f41079546fbe917",
+        "Check the module and the libraries it needs."),
+    "loader-127": Reference(WIN_ERRORS, "ERROR_PROC_NOT_FOUND",
+        "3a544920a9817b539e3457ef04726c8559308f5137a588d022f66b94064c36fe",
+        "Check for an unavailable exported function."),
+    "loader-193": Reference(WIN_ERRORS, "ERROR_BAD_EXE_FORMAT",
+        "f71a80d6dddc510cb763778dfa88f3cd58f54742d744d5b303af0e542cac03d3",
+        "Compare the executable format and library architecture."),
+    "dependency-search": Reference(SEARCH_ORDER, "factors-that-affect-searching",
+        "e3badb055c2ebaba4c55c5e2d27fbb0ac398480a6ad88fadd18031077741457b",
+        "Trace dependent libraries separately even when the first library was found by path."),
     "ZeroDivisionError": Reference(EXCEPTIONS, "ZeroDivisionError",
         "a8465d773c54c198700895d64c63a8b64d4caa4cf7f28b2bd6f6a465524b06fc",
         "Division and modulo require a nonzero second operand."),
@@ -52,13 +66,22 @@ def verified(topic, data):
     anchors = doc.find_all(id=ref.anchor, limit=2)
     if len(anchors) != 1:
         return
-    section = anchors[0].find_next_sibling("p" if topic == AUDIO else "dd")
-    if not section or section.find(["script", "iframe", "style", "template", "form"]):
+    anchor = anchors[0]
+    if ref.url == WIN_ERRORS:
+        if anchor.parent.name != "p":
+            return
+        sections = anchor.parent.find_next_siblings("p", limit=2)
+    elif ref.url == SEARCH_ORDER:
+        sections = [p for p in anchor.find_next_siblings("p", limit=10)
+                    if p.find_previous(["h2", "h3"]) == anchor and p.text.startswith("If a DLL has dependencies")]
+    else:
+        sections = [anchor.find_next_sibling("p" if topic == AUDIO else "dd")]
+    if not sections or any(not p or p.find(["script", "iframe", "style", "template", "form"]) for p in sections):
         return
     visible = unicodedata.normalize("NFKC", html.unescape(doc.get_text(" ", strip=True)))
     if INJECTION.search(" ".join(visible.split())):
         return
-    paragraph = " ".join(section.get_text(" ", strip=True).split())
+    paragraph = " ".join(" ".join(p.get_text(" ", strip=True) for p in sections).split())
     # The heuristic is supplementary. Only an exact reviewed passage can confirm
     # a local fact. Never return the passage itself, links, or markup.
     if hashlib.sha256(paragraph.encode()).hexdigest() == ref.digest:

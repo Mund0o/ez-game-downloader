@@ -111,6 +111,8 @@ class Session:
         self.loader_cache = {}
         self.reviews = set()
         self.rank_seconds = 60.0
+        self.researched = set()
+        self.failed_installs = set()
         self.scratch = core.paths.data / "diagnosis" / "lab"
         self.build = repair_state.build(entry)
         self.patches, self.events = [], []
@@ -789,18 +791,44 @@ class Session:
         self.focus_ev = ev
         self.focus = investigation.signature(ev, run)
         kind, name, code = self.focus
-        if kind != "loader":
-            return
-        if name not in self.loader_cache:
-            rows = await asyncio.to_thread(
-                proton_checks.load_report, self.entry, self.library.prefix_dir(self.eid),
-                self.runners.values(), "Failed to load " + name, self.core._trial_cancel)
-            self.loader_cache[name] = rows
-        rows = self.loader_cache[name]
-        if rows:
-            self.report["load_failures"] = rows
-        if ev.get("lookups"):
-            self.report.setdefault("lookup_history", []).append(ev["lookups"])
+        clues = ev.get("crash_clues") or investigation.crash_clues(ev, run.get("handoff", ()))
+        self.report["implicated"] = clues["implicated"]
+        if clues["stack"] or clues["children"]:
+            self.report.setdefault("crash_clues", []).append(clues)
+        delta = ev.get("runtime_delta", {})
+        if delta.get("missing") or delta.get("extra"):
+            self.report.setdefault("environment_differences", []).append(delta)
+        rows = []
+        if kind == "loader":
+            if name not in self.loader_cache:
+                self.loader_cache[name] = await asyncio.to_thread(
+                    proton_checks.load_report, self.entry, self.library.prefix_dir(self.eid),
+                    self.runners.values(), "Failed to load " + name, self.core._trial_cancel)
+            rows = self.loader_cache[name]
+            if rows:
+                self.report["load_failures"] = rows
+            if ev.get("lookups"):
+                self.report.setdefault("lookup_history", []).append(ev["lookups"])
+            topics = ["loader-" + code]
+            if any(r.get("game") or r.get("prefix") or r.get("dependencies") for r in rows):
+                topics.append("dependency-search")
+            for topic in topics:
+                if (topic not in repair_research.REFERENCES or topic in self.researched
+                        or anticheat.mentioned(self.evidence) or time.monotonic() + 10 >= self.deadline):
+                    continue
+                self.researched.add(topic)
+                ref = await self.core.brain.reference(topic)
+                self.core._check_stop()
+                if ref:
+                    self.report.setdefault("references", []).append(ref.url + "#" + ref.anchor)
+                    self.report["notes"].append(ref.fact)
+        ideas, tests = investigation.experiments(self.focus, rows, delta)
+        hypotheses = self.report.setdefault("hypotheses", [])
+        for idea in ideas:
+            if idea not in hypotheses and len(hypotheses) < 30:
+                hypotheses.append(idea)
+                self.step("Investigating", "running", idea)
+        return [action for action in tests if self.supported(action["overrides"])]
 
     async def order_tests(self, candidates):
         """Spend the shared ranking allowance once per distinct failure, never per retry."""
@@ -854,7 +882,10 @@ class Session:
                     choices[key] = option
                     candidates.append(option)
         candidates.sort(key=lambda c: -votes.get(repair_state.digest(c["overrides"]), 0))
-        await self.inspect_failure(self.base_ev, baseline)
+        additions = await self.inspect_failure(self.base_ev, baseline)
+        for action in additions:
+            action["overrides"] = self.with_runner(action["overrides"])
+        candidates = list({repair_state.digest(c["overrides"]): c for c in candidates + additions}.values())
         await self.order_tests(candidates)
         # Verified matches and negative feedback take precedence over a speculative ranking.
         if not self.layers:
@@ -892,8 +923,17 @@ class Session:
             key = repair_state.digest(ov)
             if key in self.tried or not self.supported(ov) or self.defer_retry(ov):
                 continue
+            setup = investigation.installer_key(ov, self.original_runner, bool(self.seed))
+            if "winetricks" in ov and setup in self.failed_installs:
+                continue
             self.tried.add(key)
             run = await self.test(candidate["label"], ov)
+            if failure := investigation.installer_failure(run):
+                self.failed_installs.add(setup)
+                self.report.setdefault("installer_failures", []).append(dict(
+                    reason=failure, components=ov["winetricks"], trial=self.used))
+                self.report["notes"].append("Prerequisite setup failed · " + failure)
+                continue
             version = ov.get("proton_version") if len(ov) == 1 else None
             if version and not lab.menu(run):
                 versions.append((version, run))
@@ -915,10 +955,11 @@ class Session:
                 continue
             failed.append(run)
             previous = self.focus
-            await self.inspect_failure(self.last_ev, run)
+            actions = await self.inspect_failure(self.last_ev, run)
             self.report.setdefault("observations", []).append(dict(
                 trial=self.used, failure=self.focus, repeated=investigation.same(previous, self.focus)))
             more, fresh = await self.follow(self.last_ev)
+            more[:0] = actions
             more.extend(candidate for candidate in fresh.get("generated", []) + fresh.get("generated_deep", [])
                         if candidate.get("effectiveness", 0) > 0 and candidate.get("overrides"))
             if not investigation.same(previous, self.focus):
