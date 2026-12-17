@@ -220,12 +220,25 @@ no external torrent client is needed.
 
 ## Install & run — Windows
 
-From a release: unzip and run `powershell -ExecutionPolicy Bypass -File install_windows.ps1`
-(Start-menu/desktop shortcuts; installs 7-Zip with winget if no RAR extractor is present).
+Run `EZGameDownloader-windows-x64.exe` directly on 64-bit Windows. The portable build keeps
+settings and game information in your Windows user profile. For Start menu and desktop shortcuts,
+extract `EZGameDownloader-windows-x64.zip` and run
+`powershell -ExecutionPolicy Bypass -File install_windows.ps1` inside the extracted app folder.
+The installer uses winget to install 7-Zip when no RAR extractor is available.
 
-> Windows support is implemented (paths, launching, file dialogs, RAR tool
-> detection) and every dependency ships cp312 `win_amd64` wheels, **but it has
-> not been run on Windows in this development environment** — see the test report.
+**Windows Diagnose** checks the selected executable, file integrity, launch options, Windows
+exit codes, required libraries and supported game logs. **Fix my game** can restore game files
+from the original archive, recover a missing launch target and reset invalid launch options.
+File recovery is permanent. Runtime installation and optional graphics changes need your input.
+Launch the game to verify a repair. Linux keeps its Proton testing, prefix backups and isolated
+Super Deep tools. The Windows build was tested under Wine. Native Windows testing is still needed.
+
+For maintainers, the Windows build runs the native diagnosis tests and writes both packages and
+`windows-build.json` in `dist/`. To include them in a Linux release, copy all three files to the
+release machine’s `dist/` and use `packaging/publish_github.sh owner/repo --windows`. This checks
+the version and both file hashes before signing. Without the flag, releases stay Linux-only.
+
+To run from source on Windows:
 
 ```powershell
 # 64-bit Python 3.12 from python.org (tick "Add to PATH"), then in the project folder:
@@ -247,7 +260,7 @@ the frames from the app icon's shapes, the sound is synthesised, ffmpeg encodes)
 packaging/build_linux.sh            # → dist/EZGameDownloader/ezgd  + dist/EZGameDownloader-linux-x86_64.tar.gz
 ```
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1   # → dist\EZGameDownloader\ezgd.exe + zip
+powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1   # → dist\EZGameDownloader-windows-x64.exe + zip
 ```
 Linux desktop entry: copy `dist/EZGameDownloader` to e.g. `~/.local/opt/`, link
 `ezgd` into `~/.local/bin`, and copy `ezgd.desktop` / `ezgd.png` to

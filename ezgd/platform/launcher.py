@@ -58,6 +58,8 @@ def is_native_linux_binary(path: Path) -> bool:
 
 
 def resolve_method(exe: Path, method: LaunchMethod, protons: list[ProtonInstall]) -> LaunchMethod:
+    if IS_WINDOWS and method in (LaunchMethod.PROTON, LaunchMethod.WINE):
+        return LaunchMethod.NATIVE  # settings imported from Linux
     if method is not LaunchMethod.AUTO:
         return method
     if IS_WINDOWS or not is_windows_binary(exe):
@@ -198,8 +200,14 @@ class LaunchOptions:
 def _tokenize(text: str, posix: bool) -> list[str]:
     lexer = shlex.shlex(text, posix=posix, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
+    if not posix:
+        lexer.commenters = ""  # a # in a Windows path is literal
     try:
-        return list(lexer)
+        tokens = list(lexer)
+        if not posix:
+            # subprocess.list2cmdline will add the quotes back when it builds the command line.
+            return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] == '"' else t for t in tokens]
+        return tokens
     except ValueError as exc:
         raise LaunchError(f"Launch options: {exc}") from exc
 
@@ -457,7 +465,7 @@ def spawn(plan: LaunchPlan, log_path: Path | None = None) -> subprocess.Popen:
     try:
         return subprocess.Popen(plan.argv, **kwargs)
     except OSError as exc:
-        raise LaunchError(f"Could not start the game: {exc.strerror or exc}") from exc
+        raise LaunchError(f"Could not start the game: {exc if IS_WINDOWS else exc.strerror or exc}") from exc
     finally:
         if log_path:
             out.close()

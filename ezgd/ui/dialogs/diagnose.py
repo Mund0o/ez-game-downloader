@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QScrollArea,
                                QTabWidget, QVBoxLayout, QWidget)
 
+from ezgd.platform import IS_WINDOWS
 from ezgd.library import repair_reports, script_repair
 from ezgd.library.repairs import passed
 from ezgd.ui import theme
@@ -77,10 +78,12 @@ class DiagnoseDialog(QDialog):
         outer.addWidget(self.tabs)
         diagnose = QWidget()
         self.tabs.addTab(diagnose, "Diagnose")
-        self.brain_panel = BrainPanel(self.bridge, self._run_super) if script_repair.SUPER_DEEP_READY else None
-        self.super_page = SuperDeepPage(lambda: self.tabs.setCurrentIndex(0),
+        self.brain_panel = BrainPanel(self.bridge, self._run_super) if script_repair.SUPER_DEEP_READY and not IS_WINDOWS else None
+        self.super_page = None if IS_WINDOWS else SuperDeepPage(lambda: self.tabs.setCurrentIndex(0),
                                         actions.settings.get("reduce_motion", False), self.brain_panel, self._stop_trials)
-        if self.brain_panel:
+        if IS_WINDOWS:
+            self.tabs.setTabText(0, "Windows Diagnose")
+        elif self.brain_panel:
             self.tabs.addTab(self.super_page, "Super Deep")
         else:
             self.tabs.addTab(self.super_page, icon("lock", theme.CURRENT.muted), "Super Deep")
@@ -157,11 +160,16 @@ class DiagnoseDialog(QDialog):
         from PySide6.QtWidgets import QMenu
         self.more_btn = button("More", "more", "ghost")
         menu = QMenu(self.more_btn)
-        menu.addAction("Investigate only — start it once and look (changes nothing)", self._investigate)
-        menu.addAction("Try everything (slower, up to 18 setups)", self._try_everything)
-        menu.addAction("Run a diagnostic launch (you play, it records)", self._diagnostic_run)
-        menu.addSeparator()
+        if not IS_WINDOWS:
+            menu.addAction("Investigate only — start it once and look (changes nothing)", self._investigate)
+            menu.addAction("Try everything (slower, up to 18 setups)", self._try_everything)
+            menu.addAction("Run a diagnostic launch (you play, it records)", self._diagnostic_run)
+            menu.addSeparator()
         menu.addAction("Open log folder", lambda: open_folder(self.core.paths.logs))
+        if IS_WINDOWS:
+            self.try_btn.hide()
+            self.mode.hide()
+            self.fix_btn.setToolTip("Repair missing files and invalid launch settings. Review runtime help below.")
         self.more_btn.setMenu(menu)
         row.addWidget(self.more_btn)
         self.report_btn = button("Share report", "external", "ghost", on_click=self._share)
@@ -295,7 +303,7 @@ class DiagnoseDialog(QDialog):
 
     # ----------------------------------------------------------------- data
     def refresh(self) -> None:
-        self.summary.setText("Reading the game's last run, its files and how Steam runs it…")
+        self.summary.setText("Checking the game files, launch settings and latest logs…")
         self.busy.show()
         self.bridge.call(self.core.diagnose_game(self.entry.id, self._symptom), self._show,
                          lambda e: (self.busy.hide(), self.summary.setText(f"Could not analyse the game: {e}")),
@@ -312,7 +320,13 @@ class DiagnoseDialog(QDialog):
 
     def _fix_my_game(self, confirm: bool = True, *, menu_choice="", super_deep=False) -> None:
         advanced = super_deep or bool(menu_choice)
-        if confirm and advanced:
+        if IS_WINDOWS and confirm:
+            if QMessageBox.question(self, "Repair on Windows?",
+                                    "Restore missing or damaged files from the original archive, recover a missing "
+                                    "launch target and reset invalid launch options? File recovery is permanent. "
+                                    "You choose whether to install any required Microsoft runtimes.") != QMessageBox.Yes:
+                return
+        elif confirm and advanced:
             if QMessageBox.question(self, f"Run Super Deep for {self.entry.title}?",
                                     SUPER_DEEP_CONFIRM + "\n\nStart testing?") != QMessageBox.Yes:
                 return
@@ -410,6 +424,14 @@ class DiagnoseDialog(QDialog):
             head = label(f"✗ Not fixed: {v.get('reason', '')}", "h2", wrap=True)
             head.setStyleSheet(f"color: {theme.CURRENT.danger};")
         cl.addWidget(head)
+        if IS_WINDOWS and v["status"] == "changed" and v.get("reason"):
+            cl.addWidget(label(v["reason"], wrap=True))
+        if IS_WINDOWS:
+            for finding in self._findings:
+                fix = finding.get("fix") or {}
+                if fix.get("kind") == "windows_support":
+                    cl.addWidget(button(finding["title"] + " · Open Microsoft", "external", "ghost",
+                                        on_click=lambda fx=fix: self._apply(fx)))
         if v.get("confidence"):
             cl.addWidget(label(v["confidence"], wrap=True))
         if v.get("failures"):
@@ -622,6 +644,9 @@ class DiagnoseDialog(QDialog):
         if top is not None:
             title = top["title"]
             first = top["explanation"].split(". ")[0].rstrip(".") + "."
+        elif IS_WINDOWS:
+            title = "Windows game check"
+            first = d["summary"]
         elif not d["run"].get("started"):
             title = "The game has not been started from the app yet"
             first = "Press Play once — or “Fix my game” (top right), which starts it in a test copy and looks."
@@ -817,6 +842,14 @@ class DiagnoseDialog(QDialog):
 
     # -------------------------------------------------------------- actions
     def _apply(self, fix: dict, btn=None) -> None:
+        if fix["kind"] == "windows_support":
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            from ezgd.library.windows_diagnose import SUPPORT
+            url = SUPPORT.get(fix["value"])
+            if url and not QDesktopServices.openUrl(QUrl(url)):
+                QMessageBox.information(self, "Microsoft support", url)
+            return
         if fix["kind"] == "script_patch":
             if not self.brain_panel or self.brain_panel.testing:
                 return
@@ -1009,7 +1042,8 @@ class DiagnoseDialog(QDialog):
             self._trial_box.addWidget(w)
 
     def _show_stop(self, advanced=False) -> None:
-        self.tabs.setTabEnabled(1, advanced)  # Only Super Deep has a second Stop control.
+        if not IS_WINDOWS:
+            self.tabs.setTabEnabled(1, advanced)  # Only Super Deep has a second Stop control.
         self.stop_btn.setEnabled(True)
         self.stop_btn.show()
 
@@ -1017,7 +1051,8 @@ class DiagnoseDialog(QDialog):
         if self.brain_panel:
             self.brain_panel.set_testing(False)
             self.super_page.set_testing(False)
-        self.tabs.setTabEnabled(1, True)
+        if not IS_WINDOWS:
+            self.tabs.setTabEnabled(1, True)
         self.mode.setEnabled(True)
         self.symptom.setEnabled(True)
         self.try_btn.setEnabled(True)

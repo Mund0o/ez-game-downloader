@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ from ezgd.database.repositories import GameRepository, LibraryRepository
 from ezgd.library import advisor, controller_log, crashes, errorbox, fixes, fixgen, picture, probes, repack, saves, screenread, steamrun
 from ezgd.library.executables import Candidate, find_executables, rank
 from ezgd.library.models import CompatConfig, LaunchMethod, LibraryEntry, LibraryStatus
-from ezgd.platform import IS_LINUX
+from ezgd.platform import IS_LINUX, IS_WINDOWS
 from ezgd.platform import hidden as hidden_mod
 from ezgd.platform import launcher, steam, steaminput
 from ezgd.platform.paths import AppPaths
@@ -512,6 +513,8 @@ class LibraryManager:
         return steam.find_steam_root(self.settings.settings.steam_root or None)
 
     def protons(self, refresh: bool = False) -> list[steam.ProtonInstall]:
+        if IS_WINDOWS:
+            return []
         if self._protons is None or refresh:
             from ezgd.library import dxlayers
             self._protons = steam.find_proton_versions(self.steam_root()) \
@@ -886,8 +889,8 @@ class LibraryManager:
         if "compat" in o:
             e.compat = CompatConfig.from_dict(o["compat"]).to_dict()
         e.executable = exe
-        fx = fixes.effects(self._context(e))
-        of_env = self.onlinefix_env(e)
+        fx = fixes.FixEffects({}, [], [], []) if IS_WINDOWS else fixes.effects(self._context(e))
+        of_env = {} if IS_WINDOWS else self.onlinefix_env(e)
         if of_env:
             fx.env = {**of_env, **(fx.env or {})}
         plan = launcher.build_plan(
@@ -917,7 +920,7 @@ class LibraryManager:
         live = self._mangohud_env(e)
         if live:
             plan.env = {**plan.env, **live}
-        if launcher.is_windows_binary(Path(exe)) and "WINEDEBUG" not in plan.env and not plan.env.get("PROTON_LOG"):
+        if IS_LINUX and launcher.is_windows_binary(Path(exe)) and "WINEDEBUG" not in plan.env and not plan.env.get("PROTON_LOG"):
             # error pop-ups' text goes into the game's log (ezgd.library.errorbox) — the assistant reads it
             plan.env = {**plan.env, "WINEDEBUG": errorbox.PLAY_WINEDEBUG}
         return plan
@@ -1088,14 +1091,14 @@ class LibraryManager:
             raise LibraryError(f"{e.title} is already running.")
         if self.before_play:
             self.before_play()
-        switched = self.ensure_prefix_for(e)
+        switched = None if IS_WINDOWS else self.ensure_prefix_for(e)
         if switched:
             self.emit("notify", ("Separate prefix for this Proton", switched))
         plan = self.launch_plan(entry_id)
         self._add_overlay(plan, e)
         self._launch_info[entry_id] = {"proton": self._proton_name_for(e, plan),
                                        "overlay": "Steam overlay" in plan.description}
-        if diagnostic:
+        if diagnostic and IS_LINUX:
             plan.env = {**plan.env, **self.GRAPHICS_LOG_ENV, "WINEDEBUG": self.DIAGNOSTIC_WINEDEBUG}
             plan.description += " · diagnostic run"
         log_path = self.paths.logs / f"game-{e.id}.log"
@@ -1122,11 +1125,14 @@ class LibraryManager:
             if self.before_play:  # Prefix setup and controller preparation can outlast the launch cooldown.
                 self.before_play()
             proc = self._spawn(plan, log_path)
-        except Exception:
+        except Exception as exc:
+            if IS_WINDOWS:
+                with contextlib.suppress(OSError), open(log_path, "a", encoding="utf-8") as fh:
+                    fh.write(f"\nWindows launch failed: {exc}\n")
             self._input_layout_ended(e.id)
             raise
         self._processes[e.id] = (proc, time.monotonic(), plan, log_path)
-        if diagnostic:
+        if diagnostic and IS_LINUX:
             self._watch_error_box(e.id, proc, log_path, start)
         if prepared:
             self._probe_layout(e, log_path, *prepared)
@@ -2044,7 +2050,7 @@ class LibraryManager:
         whatever works on its own Proton prefix. Nothing else (never Steam itself, never other games)."""
         groups, pids = self._game_pids(entry_id)
         found = set(pids)
-        want = {g for g in groups if g > 1 and g != os.getpgrp()}      # never the app's own group
+        want = {g for g in groups if IS_LINUX and g > 1 and g != os.getpgrp()}      # never the app's own group
         if want and IS_LINUX:
             for d in Path("/proc").iterdir():
                 if not d.name.isdigit():

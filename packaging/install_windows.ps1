@@ -10,9 +10,25 @@ if (-not (Test-Path (Join-Path $src "ezgd.exe"))) { throw "Run this script from 
 $dest = Join-Path $env:LOCALAPPDATA "Programs\EZGameDownloader"
 Write-Host "==> Installing to $dest"
 if ((Resolve-Path $src).Path -ne $dest) {
-    if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
     New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
-    Copy-Item -Recurse -Force $src $dest
+    $id = [guid]::NewGuid().ToString("N")
+    $stage = "$dest.new-$id"
+    $old = "$dest.previous-$id"
+    Copy-Item -LiteralPath $src -Destination $stage -Recurse
+    if (-not (Test-Path "$stage\_internal\python312.dll")) { throw "Incomplete Windows package." }
+    if (Test-Path $dest) {
+        if (-not (Test-Path "$dest\ezgd.exe")) { throw "Another folder already exists at $dest." }
+        Move-Item -LiteralPath $dest -Destination $old
+        Write-Host "Previous installation saved at $old"
+    }
+    try {
+        Move-Item -LiteralPath $stage -Destination $dest
+    } catch {
+        if ((Test-Path $old) -and -not (Test-Path $dest)) {
+            Move-Item -LiteralPath $old -Destination $dest
+        }
+        throw
+    }
 }
 
 $shell = New-Object -ComObject WScript.Shell

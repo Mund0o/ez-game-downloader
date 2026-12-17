@@ -91,12 +91,14 @@ class PropertiesDialog(QDialog):
         self.exe_hint = label("Scanning the install folder…", "small", wrap=True)
         form.addRow("", self.exe_hint)
         self.options = QLineEdit(self.entry.launch_args)
-        self.options.setPlaceholderText("e.g.  -windowed   or   MANGOHUD=1 gamemoderun %command%")
+        self.options.setPlaceholderText("e.g.  -windowed   or   MANGOHUD=1 gamemoderun %command%"
+                                        if self.linux else "e.g. -windowed")
         self.options.setStyleSheet("font-family: monospace;")
         form.addRow("Launch options", self.options)
         help_label = label("", "small", wrap=True)
         help_label.setTextFormat(Qt.RichText)
-        help_label.setText(LAUNCH_HELP)
+        help_label.setText(LAUNCH_HELP if self.linux else
+                           "Enter arguments supported by this game. Leave blank to use the game’s defaults.")
         form.addRow("", help_label)
         lay.addLayout(form)
         c, cl = card()

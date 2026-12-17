@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ezgd.platform import IS_WINDOWS
 from ezgd.catalog.models import DownloadMethod, Game
 from ezgd.catalog.normalize import dedup_key
 from ezgd.core.fsutil import dir_size, install_estimate, is_within, safe_dirname
@@ -1925,12 +1926,14 @@ class AppCore:
 
     async def diagnose_game(self, entry_id: int, symptom: str = "", evidence: dict | None = None) -> dict:
         e = self.library.get(entry_id)
-        pdb = await self.protondb_summary(e.steam_app_id)
+        pdb = None if IS_WINDOWS else await self.protondb_summary(e.steam_app_id)
         rep = await self.integrity_report(entry_id)
         recs = self._extraction_records(entry_id)
         dest = recs[0]["dest"] if recs else None
         from ezgd.library import protondb
-        community = await asyncio.to_thread(protondb.for_game, self._protondb_index(), e.steam_app_id)
+        community = None
+        if not IS_WINDOWS:
+            community = await asyncio.to_thread(protondb.for_game, self._protondb_index(), e.steam_app_id)
         d = await asyncio.to_thread(self.library.diagnose, entry_id, pdb, True, symptom,
                                     rep.to_dict() if rep else None, dest, community, evidence)
         try:
@@ -1969,7 +1972,7 @@ class AppCore:
                     d["facts"].insert(0, gameplay.describe(played))
         except Exception:                          # learning is a hint; never break the diagnosis
             log.exception("applying learned fix outcomes failed")
-        if symptom == "controller":
+        if not IS_WINDOWS and symptom == "controller":
             from ezgd.library import controller_log
             try:
                 state = await asyncio.to_thread(self.library.controller_status, entry_id)
@@ -1978,7 +1981,7 @@ class AppCore:
             except Exception:
                 log.exception("controller check failed")
                 d["controller"] = ["Controller check unavailable. Open controller diagnostics to retry."]
-        ge = await self.ge_proton_status()
+        ge = {} if IS_WINDOWS else await self.ge_proton_status()
         if ge.get("newer_available"):
             d["facts"].append(f"Newer GE-Proton available: {ge['latest']}"
                               + (f" (you have {ge['newest_installed']})" if ge.get("newest_installed") else ""))
@@ -2028,6 +2031,8 @@ class AppCore:
         return {**(await asyncio.to_thread(protondb.info, self._protondb_index())), "result": "updated"}
 
     async def _protondb_loop(self) -> None:
+        if IS_WINDOWS:
+            return
         await asyncio.sleep(60)                       # not during start-up
         while True:
             if self.library.running_ids():
@@ -2372,6 +2377,10 @@ class AppCore:
                           menu_choice: str = "") -> dict:
         """One button: check, repair what has strong evidence, test setups, and give one answer.
         ``background``: the new-game check runs it (a press of the button stops that check first)."""
+        if IS_WINDOWS:
+            if mode == "super_deep":
+                raise SourceError("Super Deep requires Linux isolation. Use Windows Diagnose.")
+            test = False
         if mode == "super_deep":
             self._require_super_deep()
             self.brain.require()
@@ -2587,6 +2596,22 @@ class AppCore:
         self._config_undo[entry_id] = (before["at"], {})
         step("Checking the game", "running", "files, Steam setup, fix archives, logs and your system")
         d = self._first_diagnosis = await self.diagnose_game(entry_id, symptom)
+        if IS_WINDOWS:
+            step("Checking the game", "done", d["summary"])
+            for _ in range(3):
+                self._check_stop()
+                fixes = [f for f in d["findings"] if (f.get("fix") or {}).get("kind") in
+                         {"set_executable", "repair_files", "launch_args"} and f["confidence"] >= 0.7]
+                previous = len(self._repair_applied)
+                await self._auto_repair(entry_id, fixes, self._repair_applied, step, "Repairing")
+                if previous == len(self._repair_applied):
+                    break
+                d = await self.diagnose_game(entry_id, symptom)
+            reason = "Launch the game to verify the repair." if self._repair_applied else "No automatic change."
+            if d["findings"]:
+                reason += " " + d["findings"][0]["explanation"]
+            return dict(status="changed" if self._repair_applied else "not_fixed", reason=reason,
+                        kept=None, applied=self._repair_applied, before=before)
         advanced = self._mode == "super_deep"
         from ezgd.library import anticheat
         if problem := anticheat.blocker(d["findings"]):
@@ -5557,7 +5582,7 @@ class AppCore:
         from ezgd.core import selfupdate
         st = self._app_update_state()
         app = selfupdate.install_dir()
-        staged = bool(app and selfupdate.staged_version(app) and st.get("staged_version"))
+        staged = bool(not IS_WINDOWS and app and selfupdate.staged_version(app) and st.get("staged_version"))
         return {**st, "current": __version__, "repo": self.settings.settings.update_repo or selfupdate.DEFAULT_REPO,
                 "packaged": app is not None, "install_dir": str(app) if app else None, "staged": staged,
                 "can_install": app is not None and os.name != "nt"}
@@ -5606,6 +5631,8 @@ class AppCore:
     async def download_app_update(self) -> dict:
         """Download, verify (SHA-256) and unpack the latest release next to the app; installing needs a restart."""
         from ezgd.core import selfupdate
+        if IS_WINDOWS:
+            raise SourceError("Download the Windows EXE from the release page to update this copy.")
         app = selfupdate.install_dir()
         if app is None:
             raise SourceError("This copy runs from source code — update it with git/pip, or use a packaged build.")

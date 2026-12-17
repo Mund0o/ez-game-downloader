@@ -49,3 +49,12 @@ exe = EXE(
     icon=str(icon) if icon.exists() else None,
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="EZGameDownloader")
+
+if WINDOWS:
+    portable = EXE(
+        pyz, a.scripts, a.binaries, a.datas, [],
+        name="EZGameDownloader-windows-x64",
+        console=False,
+        upx=False,
+        icon=str(icon) if icon.exists() else None,
+    )

@@ -34,6 +34,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QImageRe
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QWidget
 
+from ezgd.platform import IS_WINDOWS
 from ezgd.ui import artwork, gcguard, theme
 from ezgd.ui.couch_intro import CouchIntro
 from ezgd.ui.couch_pages import GamePage, Keyboard, Page, SettingsPage, StorePage, WishlistPage
@@ -2589,6 +2590,7 @@ class _Couch(OwnAppId):
             rows.append(("Fix problems", lambda e=e: self.fix_game(e), "ghost",
                          "Finds out why it does not start and repairs it (may test-start the game)"))
         rows.append(("Game settings", lambda e=e: (self._close_overlay(), self.open_game_settings(e)), "ghost",
+                     "Launch file and options" if IS_WINDOWS else
                      "Proton version, FPS limit, MangoHud, GameMode, launch options, every fix"))
         if e.executable and e.id not in self.running:
             rows.append(("See what's wrong", lambda e=e: self.diagnose_list(e), "ghost",
@@ -2711,6 +2713,7 @@ class _Couch(OwnAppId):
                 rows.append((f["title"], lambda f=f: self._finding(e, f), "primary" if fix and c >= 0.6 else "ghost",
                              note))
             rows.append(("Fix problems for me", lambda: (self._close_overlay(), self.fix_game(e)), "ghost",
+                         "Repair game files and launch settings" if IS_WINDOWS else
                          "Repairs what is certain and test-starts the game"))
             rows.append(("Close", self._close_overlay, "ghost", ""))
             self.menu(f"What's wrong with {e.title}", rows, text=d.get("summary") or "")
@@ -2721,7 +2724,13 @@ class _Couch(OwnAppId):
         fix = f.get("fix")
         lines = [("Seen", ev) for ev in (f.get("evidence") or [])[:3]]
         buttons = []
-        if fix and fix.get("kind") != "command":
+        if fix and fix.get("kind") == "windows_support":
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            from ezgd.library.windows_diagnose import SUPPORT
+            if link := SUPPORT.get(fix["value"]):
+                buttons.append((fix["label"], lambda: QDesktopServices.openUrl(QUrl(link)), "primary"))
+        elif fix and fix.get("kind") != "command":
             def apply() -> None:
                 self.busy("Applying the fix…", fix["label"])
                 self.bridge.call(self.bridge.core.apply_fix(e.id, fix["kind"], fix["value"]),
@@ -2987,6 +2996,9 @@ class _Couch(OwnAppId):
         self.menu(e.title, rows, "What goes wrong?")
 
     def _repair_mode(self, e, symptom):
+        if IS_WINDOWS:
+            self._confirm_repair(e, symptom, "standard")
+            return
         modes = [("quick", "Up to four short tests"), ("standard", "Follow the evidence"),
                  ("deep", "Include more settings and Proton versions from the first search")]
         rows = [(key.title(), lambda key=key: self._confirm_repair(e, symptom, key), "ghost", note)
@@ -3147,6 +3159,12 @@ class _Couch(OwnAppId):
                 self._brain_menu(e, symptom)
             self.show_overlay(f"Run Super Deep for {e.title}?", CONFIRM,
                               [("Start testing", go, "primary"), ("Cancel", back, "ghost")], cancel=back)
+            return
+        if IS_WINDOWS:
+            self.show_overlay("Windows Diagnose", "Restore damaged game files from the original archive and "
+                              "repair invalid launch settings? Restored files stay in place. Launch afterwards "
+                              "to check the result.", [("Fix problems", go, "primary"),
+                                                       ("Cancel", self._close_overlay, "ghost")])
             return
         self.show_overlay(f"Fix {e.title}?", "The app checks the game and repairs what it is sure about. It may start "
                           "the game for a test. Tests stop at a detected menu. Diagnose checks 20 minutes of gameplay on your "

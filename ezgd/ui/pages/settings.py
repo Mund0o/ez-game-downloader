@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
                                QInputDialog, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
+from ezgd.platform import IS_WINDOWS
 from ezgd.core.fsutil import format_bytes
 from ezgd.core.settings import ACCENTS
 from ezgd.platform import ez_proton
@@ -409,38 +410,40 @@ class SettingsPage(QWidget):
                     "When a newer version is out, it downloads by itself (in the app, torrent first) and is installed "
                     "over the game — saves are backed up first. Games that are running, or whose page only has "
                     "browser downloads, are left to you.")
-        self._check(f, "auto_backup_saves", "Back up saves automatically (after playing, before updates and "
-                                            "uninstalls)",
-                    "Zips each game's saves from its Proton prefix (caches and logs left out). Backups are kept per "
-                    "game title in the app's data folder, so a reinstall finds them again.")
-        self._check(f, "keep_more_save_backups", "Keep more than 3 save backups per game",
-                    "Off: each game keeps its newest 3 backups — when a new one is made, the oldest is deleted. On: "
-                    "10 automatic, 10 safety (before updates, uninstalls, restores) and 20 you made yourself. Only "
-                    "this computer's backups are ever deleted.")
-        sync = self._folder(f, "save_sync_dir", "Synced save folder")
-        sync.setPlaceholderText("optional — a Syncthing / Nextcloud / Google Drive folder: your saves on every PC")
-        sync.setToolTip("Save backups are written into “EZ Game saves” in this folder, so another computer with the "
-                        "same folder (and this app) can restore them. Backups made before stay here too. Leave it "
-                        "empty to keep backups on this computer only.")
-        self._check(f, "steam_input_layout", "Controllers act as a gamepad in games, not as Steam's desktop mouse",
-                    "While Steam runs it drives the controller with its desktop layout (the stick moves the mouse) "
-                    "until it knows a game is running — and it never knows about a game this app starts that does "
-                    "not talk to Steam (emulators like Bloodborne's, most repacks), while OnlineFix games get "
-                    "Spacewar's layout, which sends nothing to them. With a Steam Controller or Steam Deck the app "
-                    "asks Steam for the game's own layout in Steam (its gamepad template, or the one you chose for "
-                    "the game there) while it runs, and hands the choice back when it ends; other controllers are "
-                    "read by the game itself, and Steam's desktop layout is kept out of the game.")
+        if not IS_WINDOWS:
+            self._check(f, "auto_backup_saves", "Back up saves automatically (after playing, before updates and "
+                                                "uninstalls)",
+                        "Zips each game's saves from its Proton prefix (caches and logs left out). Backups are kept per "
+                        "game title in the app's data folder, so a reinstall finds them again.")
+            self._check(f, "keep_more_save_backups", "Keep more than 3 save backups per game",
+                        "Off: each game keeps its newest 3 backups — when a new one is made, the oldest is deleted. On: "
+                        "10 automatic, 10 safety (before updates, uninstalls, restores) and 20 you made yourself. Only "
+                        "this computer's backups are ever deleted.")
+            sync = self._folder(f, "save_sync_dir", "Synced save folder")
+            sync.setPlaceholderText("optional — a Syncthing / Nextcloud / Google Drive folder: your saves on every PC")
+            sync.setToolTip("Save backups are written into “EZ Game saves” in this folder, so another computer with the "
+                            "same folder (and this app) can restore them. Backups made before stay here too. Leave it "
+                            "empty to keep backups on this computer only.")
+            self._check(f, "steam_input_layout", "Controllers act as a gamepad in games, not as Steam's desktop mouse",
+                        "While Steam runs it drives the controller with its desktop layout (the stick moves the mouse) "
+                        "until it knows a game is running — and it never knows about a game this app starts that does "
+                        "not talk to Steam (emulators like Bloodborne's, most repacks), while OnlineFix games get "
+                        "Spacewar's layout, which sends nothing to them. With a Steam Controller or Steam Deck the app "
+                        "asks Steam for the game's own layout in Steam (its gamepad template, or the one you chose for "
+                        "the game there) while it runs, and hands the choice back when it ends; other controllers are "
+                        "read by the game itself, and Steam's desktop layout is kept out of the game.")
         self._check(f, "keep_awake", "Keep the screen on while a game runs (and in couch mode)",
                     "A controller does not count as activity to the desktop, so a game played with one dimmed and "
                     "locked after a few minutes. The app holds the screen on while one of its games runs (not while "
                     "it is paused from the quick menu) and while couch mode is open.")
-        self._check(f, "hidden_tests", "Test starts out of sight (KDE Plasma)",
-                    "The debugging assistant's test starts run off-screen and muted: you can keep using the computer. "
-                    "Their pictures are read to tell a menu from a black or frozen screen. On other desktops tests "
-                    "are shown.")
-        self._check(f, "check_new_games", "Check each new game before its first start (out of sight)",
-                    "After a game is installed it is started once, hidden, while no game is running; if it fails, "
-                    "the assistant fixes it before you press Play. Needs test starts out of sight.")
+        if not IS_WINDOWS:
+            self._check(f, "hidden_tests", "Test starts out of sight (KDE Plasma)",
+                        "The debugging assistant's test starts run off-screen and muted: you can keep using the computer. "
+                        "Their pictures are read to tell a menu from a black or frozen screen. On other desktops tests "
+                        "are shown.")
+            self._check(f, "check_new_games", "Check each new game before its first start (out of sight)",
+                        "After a game is installed it is started once, hidden, while no game is running; if it fails, "
+                        "the assistant fixes it before you press Play. Needs test starts out of sight.")
         self._check(f, "crash_reports", "Keep what happened when a game crashes or freezes while played",
                     "Crash dumps, the game's log and what its threads were doing — so a crash 20 minutes in can be "
                     "fixed (a test start only lasts 45 seconds). Stored per game in the app's data folder.")
@@ -450,20 +453,21 @@ class SettingsPage(QWidget):
                     "sealed with a new random key only the app's server can open, and what everyone shares comes "
                     "back signed by the server: the assistant tries those fixes first. A shared fix can only switch "
                     "known settings — never run anything.")
-        from ezgd.library import script_repair
-        if script_repair.SUPER_DEEP_READY or self.actions.settings.get("brain_enabled"):
-            from ezgd.ui.widgets.super_deep import BrainPanel
-            f.addRow("Super Deep", BrainPanel(self.bridge))
-        if script_repair.SUPER_DEEP_READY:
-            self._check(f, "brain_code_repairs", "Let The Brain test and apply small Python repairs",
-                        "Experimental on Linux. Reproduce the error in an offline copy, test a numeric guard or "
-                        "asset path change, then back up the original before applying a verified edit.")
-            self._check(f, "brain_research", "Check official documentation in the background",
-                        "Super Deep can read matching Python or Microsoft reference pages. The site sees your "
-                        "IP address and the page requested. No game names, scripts or logs are sent.")
-            self._check(f, "share_super_deep_outcomes", "Include confirmed Super Deep results",
-                        "When sharing is on, send a success or failure and a hash of the game build, "
-                        "GPU vendor, symptom and tested setup. The server counts one vote per network.")
+        if not IS_WINDOWS:
+            from ezgd.library import script_repair
+            if script_repair.SUPER_DEEP_READY or self.actions.settings.get("brain_enabled"):
+                from ezgd.ui.widgets.super_deep import BrainPanel
+                f.addRow("Super Deep", BrainPanel(self.bridge))
+            if script_repair.SUPER_DEEP_READY:
+                self._check(f, "brain_code_repairs", "Let The Brain test and apply small Python repairs",
+                            "Experimental on Linux. Reproduce the error in an offline copy, test a numeric guard or "
+                            "asset path change, then back up the original before applying a verified edit.")
+                self._check(f, "brain_research", "Check official documentation in the background",
+                            "Super Deep can read matching Python or Microsoft reference pages. The site sees your "
+                            "IP address and the page requested. No game names, scripts or logs are sent.")
+                self._check(f, "share_super_deep_outcomes", "Include confirmed Super Deep results",
+                            "When sharing is on, send a success or failure and a hash of the game build, "
+                            "GPU vendor, symptom and tested setup. The server counts one vote per network.")
         self.share_info = label("", "small", wrap=True)
         f.addRow("", self.share_info)
         self.bridge.call(self.bridge.core.crowd_status(), self._crowd_status, owner=self)
@@ -476,25 +480,26 @@ class SettingsPage(QWidget):
         own.toggled.connect(self._own_overlay_toggled)
         f.addRow("", own)
         self.widgets["own_overlay"] = own
-        self._check(f, "steam_overlay", "Steam overlay in games while Steam is running (friends list)",
-                    "Loads Steam's overlay into games started here, without changing anything in Steam. Steam only "
-                    "shows the friends list there, and Shift+Tab may not open it again once closed.")
-        self._check(f, "launch_through_steam", "Full Steam overlay: add games to Steam and start them through it",
-                    "Your games are added to Steam as non-Steam games that start through this app "
-                    "(same Proton setup and fixes), so Steam gives them the whole overlay and Steam Input. Steam has "
-                    "to restart once for that (the app asks first); the change is verified and backed up, and put "
-                    "back automatically if Steam does not start normally. OnlineFix games do not see Steam's game "
-                    "ids (they trigger OnlineFix's activation message). With our overlay on, games are still added "
-                    "to Steam, but Play starts them here (the quick menu opens instead of Steam's overlay).")
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(button("Remove the app's games from Steam…", "trash", "ghost",
-                             tooltip="Takes out every game this app added to Steam (restarts Steam if it is open)",
-                             on_click=self._remove_steam_shortcuts))
-        row.addStretch(1)
-        w = QWidget()
-        w.setLayout(row)
-        f.addRow("", w)
+        if not IS_WINDOWS:
+            self._check(f, "steam_overlay", "Steam overlay in games while Steam is running (friends list)",
+                        "Loads Steam's overlay into games started here, without changing anything in Steam. Steam only "
+                        "shows the friends list there, and Shift+Tab may not open it again once closed.")
+            self._check(f, "launch_through_steam", "Full Steam overlay: add games to Steam and start them through it",
+                        "Your games are added to Steam as non-Steam games that start through this app "
+                        "(same Proton setup and fixes), so Steam gives them the whole overlay and Steam Input. Steam has "
+                        "to restart once for that (the app asks first); the change is verified and backed up, and put "
+                        "back automatically if Steam does not start normally. OnlineFix games do not see Steam's game "
+                        "ids (they trigger OnlineFix's activation message). With our overlay on, games are still added "
+                        "to Steam, but Play starts them here (the quick menu opens instead of Steam's overlay).")
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addWidget(button("Remove the app's games from Steam…", "trash", "ghost",
+                                 tooltip="Takes out every game this app added to Steam (restarts Steam if it is open)",
+                                 on_click=self._remove_steam_shortcuts))
+            row.addStretch(1)
+            w = QWidget()
+            w.setLayout(row)
+            f.addRow("", w)
         steam_root = QLineEdit()
         steam_root.setPlaceholderText("auto-detect")
         steam_root.editingFinished.connect(lambda: self._save("steam_root", steam_root.text().strip()))
@@ -503,41 +508,42 @@ class SettingsPage(QWidget):
         self._steam_friends_row(f)
         self.env_label = label("", "small", wrap=True)
         f.addRow("", self.env_label)
-        self.ez_busy = False
-        if ez_proton.supported():
-            ez_row = QHBoxLayout()
-            ez_row.setContentsMargins(0, 0, 0, 0)
-            ez_row.addWidget(label(f"{ez_proton.NAME} · Based on {ez_proton.BASE} with controller and logging "
-                                   f"fixes. Choose it per game in Properties. Download is {format_bytes(ez_proton.SIZE)}.",
-                                   "small", wrap=True), 1)
-            self.ez_btn = button("Install EZ-Proton", "download", "ghost", on_click=self._install_ez)
-            ez_row.addWidget(self.ez_btn)
-            ez_row.addWidget(button("Import fixes…", "folder", "ghost", on_click=self._import_ez))
-            f.addRow("EZ-Proton", ez_row)
-        grow = QHBoxLayout()
-        grow.setContentsMargins(0, 0, 0, 0)
-        self.ge_info = label("Checking for GE-Proton updates…", "small", wrap=True)
-        grow.addWidget(self.ge_info, 1)
-        self.ge_btn = button("Install latest GE-Proton", "download", "ghost", on_click=self._install_ge)
-        self.ge_btn.setEnabled(False)
-        grow.addWidget(self.ge_btn)
-        gw = QWidget()
-        gw.setLayout(grow)
-        f.addRow("GE-Proton", gw)
-        self.bridge.call(self.bridge.core.ge_proton_status(), self._ge_status, owner=self)
-        self._check(f, "protondb_fixes", "Debugging assistant: use fixes ProtonDB players reported (≈70 MB, monthly)",
-                    "Downloads ProtonDB's open report data (ODbL) and lets the assistant try the launch options and "
-                    "Proton versions players used to get each game working. Only safe launch options are used.")
-        prow = QHBoxLayout()
-        prow.setContentsMargins(0, 0, 0, 0)
-        self.pdb_info = label("", "small", wrap=True)
-        prow.addWidget(self.pdb_info, 1)
-        self.pdb_btn = button("Update now", "refresh", "ghost", on_click=self._update_pdb)
-        prow.addWidget(self.pdb_btn)
-        pw2 = QWidget()
-        pw2.setLayout(prow)
-        f.addRow("", pw2)
-        self.bridge.call(self.bridge.core.protondb_status(), self._pdb_status, owner=self)
+        if not IS_WINDOWS:
+            self.ez_busy = False
+            if ez_proton.supported():
+                ez_row = QHBoxLayout()
+                ez_row.setContentsMargins(0, 0, 0, 0)
+                ez_row.addWidget(label(f"{ez_proton.NAME} · Based on {ez_proton.BASE} with controller and logging "
+                                       f"fixes. Choose it per game in Properties. Download is {format_bytes(ez_proton.SIZE)}.",
+                                       "small", wrap=True), 1)
+                self.ez_btn = button("Install EZ-Proton", "download", "ghost", on_click=self._install_ez)
+                ez_row.addWidget(self.ez_btn)
+                ez_row.addWidget(button("Import fixes…", "folder", "ghost", on_click=self._import_ez))
+                f.addRow("EZ-Proton", ez_row)
+            grow = QHBoxLayout()
+            grow.setContentsMargins(0, 0, 0, 0)
+            self.ge_info = label("Checking for GE-Proton updates…", "small", wrap=True)
+            grow.addWidget(self.ge_info, 1)
+            self.ge_btn = button("Install latest GE-Proton", "download", "ghost", on_click=self._install_ge)
+            self.ge_btn.setEnabled(False)
+            grow.addWidget(self.ge_btn)
+            gw = QWidget()
+            gw.setLayout(grow)
+            f.addRow("GE-Proton", gw)
+            self.bridge.call(self.bridge.core.ge_proton_status(), self._ge_status, owner=self)
+            self._check(f, "protondb_fixes", "Debugging assistant: use fixes ProtonDB players reported (≈70 MB, monthly)",
+                        "Downloads ProtonDB's open report data (ODbL) and lets the assistant try the launch options and "
+                        "Proton versions players used to get each game working. Only safe launch options are used.")
+            prow = QHBoxLayout()
+            prow.setContentsMargins(0, 0, 0, 0)
+            self.pdb_info = label("", "small", wrap=True)
+            prow.addWidget(self.pdb_info, 1)
+            self.pdb_btn = button("Update now", "refresh", "ghost", on_click=self._update_pdb)
+            prow.addWidget(self.pdb_btn)
+            pw2 = QWidget()
+            pw2.setLayout(prow)
+            f.addRow("", pw2)
+            self.bridge.call(self.bridge.core.protondb_status(), self._pdb_status, owner=self)
 
         f = self._section("Interface")
         accents = QHBoxLayout()
@@ -567,10 +573,11 @@ class SettingsPage(QWidget):
                     "at 4K. The in-app browser draws pages and decodes video on it. Off: the processor does all of "
                     "it. If the graphics driver has a problem with it, the app falls back to the processor by "
                     "itself.")
-        self._check(f, "mangohud_live", "MangoHud ready in every game — switch it on or off over a running game "
-                                        "(quick menu, Game settings)",
-                    "Games start with MangoHud loaded but hidden (when MangoHud is installed), so it can be shown "
-                    "at once instead of after a restart. Untick if a game has trouble with MangoHud.")
+        if not IS_WINDOWS:
+            self._check(f, "mangohud_live", "MangoHud ready in every game — switch it on or off over a running game "
+                                            "(quick menu, Game settings)",
+                        "Games start with MangoHud loaded but hidden (when MangoHud is installed), so it can be shown "
+                        "at once instead of after a restart. Untick if a game has trouble with MangoHud.")
         self._check(f, "reduce_motion", "Reduce animations")
         self._check(f, "notifications_enabled", "Show desktop notifications when downloads finish or fail")
         self._check(f, "start_with_session", "Start with the computer (in the tray)",
@@ -766,7 +773,8 @@ class SettingsPage(QWidget):
         if not self.repo_edit.hasFocus():
             self.repo_edit.setText(st.get("repo") or "")
         latest = st.get("latest") or {}
-        lines = [f"You have version {st.get('current')}."]
+        platform = "Windows" if IS_WINDOWS else "Linux"
+        lines = [f"You have version {st.get('current')} for {platform}."]
         if latest:
             if latest.get("no_release"):
                 lines.append("No version has been published yet.")
@@ -782,9 +790,10 @@ class SettingsPage(QWidget):
         if not st.get("packaged"):
             lines.append("This copy runs from source code, so it cannot replace itself — use git, or a packaged "
                          "build.")
+        elif IS_WINDOWS:
+            lines.append("To update, download EZGameDownloader-windows-x64.exe from the release page.")
         elif not st.get("can_install"):
-            lines.append("Installing automatically is only available on Linux for now; the release page has the "
-                         "download.")
+            lines.append("Download the update from the release page.")
         self.app_update_info.setText(" ".join(lines))
         newer = bool(latest.get("newer"))
         self.app_get_btn.setVisible(newer and bool(st.get("can_install")) and not st.get("staged"))

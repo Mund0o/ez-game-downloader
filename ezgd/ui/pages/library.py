@@ -892,7 +892,7 @@ class LibraryPage(QWidget):
         folder_btn.setEnabled(bool(location))
         top.addWidget(folder_btn)
 
-        props_btn = tool("settings", "Properties (executable, launch options, Proton)",
+        props_btn = tool("settings", "Properties (executable and launch options)",
                          on_click=lambda: self._properties(e))
         top.addWidget(props_btn)
 
@@ -2199,8 +2199,8 @@ class LibraryPage(QWidget):
         m.addAction("Fixes…", lambda: self._open_fixes(e)).setEnabled(bool(e.executable))
         m.addAction("Diagnose (why doesn't it work?)…", lambda: self._diagnose(e)).setEnabled(bool(e.executable))
         m.addAction("Properties…", lambda: self._properties(e))
-        m.addAction("Compatibility (Proton)…", lambda: self._properties(e, "compat")).setEnabled(
-            bool(self.env.get("linux")))
+        if self.env.get("linux"):
+            m.addAction("Compatibility (Proton)…", lambda: self._properties(e, "compat"))
         if e.game_id:
             m.addAction("Check for updates", lambda: self._check_update(e))
         m.addSeparator()

@@ -1,4 +1,4 @@
-"""Game controllers for couch mode (Linux evdev, no extra libraries).
+"""Game controllers for couch mode (Linux evdev and Windows XInput).
 
 Only devices that are game controllers are opened — recognised from ``/sys`` without opening anything else
 (keyboards and mice are never read). Linux gives the person at the computer access to controllers (systemd's
@@ -15,12 +15,14 @@ mode can show the right button symbols (✕ ○ △ □ and L1/R1 on a DualSense
 from __future__ import annotations
 
 import errno
-import fcntl
 import logging
 import os
 import struct
 import time
 from pathlib import Path
+
+if os.name != "nt":
+    import fcntl
 
 from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Signal
 
@@ -96,8 +98,34 @@ def _eviocgabs(code: int) -> int:
     return (2 << 30) | (ABSINFO.size << 16) | (ord("E") << 8) | (0x40 + code)
 
 
+_XINPUT_STATE = struct.Struct("<IHBBhhhh")
+_XINPUT_KEYS = {1: 0x220, 2: 0x221, 4: 0x222, 8: 0x223, 16: BTN_START, 32: BTN_SELECT,
+                0x100: BTN_TL, 0x200: BTN_TR, 0x1000: BTN_SOUTH, 0x2000: BTN_EAST,
+                0x4000: BTN_WEST, 0x8000: BTN_NORTH}
+
+
+def _windows_reader():
+    import ctypes
+    for library in ("xinput1_4.dll", "xinput9_1_0.dll"):
+        try:
+            get = ctypes.WinDLL(library, winmode=0x800).XInputGetState  # System32 only
+            get.argtypes = (ctypes.c_uint32, ctypes.c_void_p)
+            get.restype = ctypes.c_uint32
+        except (OSError, AttributeError):
+            continue
+
+        def read(slot):
+            buffer = ctypes.create_string_buffer(_XINPUT_STATE.size)
+            if get(slot, buffer) == 0:
+                return _XINPUT_STATE.unpack(buffer.raw)
+            return None
+
+        return read
+    return None
+
+
 class _Device:
-    def __init__(self, path: str, name: str, fd: int, vendor: int = 0, product: int = 0, keys: int = 0):
+    def __init__(self, path: str, name: str, fd: int | None, vendor: int = 0, product: int = 0, keys: int = 0):
         self.path, self.name, self.fd = path, name, fd
         self.vendor, self.product = vendor, product
         self.family = family_of(vendor, product, name)
@@ -110,6 +138,17 @@ class _Device:
         self.ranges: dict[int, tuple[int, int]] = {}
         self.axes = {ABS_X: 0.0, ABS_Y: 0.0, ABS_RX: 0.0, ABS_RY: 0.0}   # -1 … 1 (the pointer in the browser)
         self.level = {ABS_Z: 0.0, ABS_RZ: 0.0, ABS_HAT0X: 0, ABS_HAT0Y: 0}   # triggers 0 … 1, d-pad axes
+        if fd is None:  # XInput reports its full state at once.
+            self.ranges = {axis: (-32768, 32767) for axis in self.axes}
+            self.ranges.update({ABS_Z: (0, 255), ABS_RZ: (0, 255)})
+            self.stick = {ABS_X: 0, ABS_Y: 0}
+            self.notifier = None
+            self.down = set()
+            self.grabbed = 0.0
+            self.mono = True
+            self.packet = None
+            self.ready = False
+            return
         for code in (ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_RX, ABS_RY, ABS_HAT0X, ABS_HAT0Y):
             try:
                 buf = fcntl.ioctl(fd, _eviocgabs(code), bytes(ABSINFO.size))
@@ -185,6 +224,47 @@ class Gamepads(QObject):
         self.enabled = os.name != "nt" and Path("/sys/class/input").is_dir() and \
             os.environ.get("EZGD_NO_GAMEPADS") != "1"          # (the tests: never the computer's real controllers)
 
+        self._reader = _windows_reader() if os.name == "nt" and os.getenv("EZGD_NO_GAMEPADS") != "1" else None
+        self._poll = QTimer(self)
+        self._poll.setInterval(16)
+        self._poll.timeout.connect(self._poll_windows)
+        if self._reader:
+            self.enabled = True
+
+    def _poll_windows(self, scan=False):
+        previous = set(self.devices)
+        for slot in range(4):
+            path = f"xinput:{slot}"
+            dev = self.devices.get(path)
+            if not dev and not scan:
+                continue
+            state = self._reader(slot)
+            if state is None:
+                if dev:
+                    self._close(path)
+                continue
+            if not dev:
+                dev = self.devices[path] = _Device(path, f"Xbox compatible controller {slot + 1}", None, 0x045E)
+            packet, keys, lt, rt, lx, ly, rx, ry = state
+            if packet == dev.packet:
+                continue
+            dev.packet = packet
+            if not dev.ready:  # A reconnect while holding Confirm must never activate a menu item.
+                dev.ready = not keys and max(lt, rt) < 30 and max(abs(lx), abs(ly)) < 12000
+                continue
+            for mask, code in _XINPUT_KEYS.items():
+                if bool(keys & mask) != (code in dev.down):
+                    self._event(dev, EV_KEY, code, int(bool(keys & mask)))
+            for axis, value in ((ABS_X, lx), (ABS_Y, -ly), (ABS_RX, rx), (ABS_RY, -ry), (ABS_Z, lt), (ABS_RZ, rt)):
+                self._event(dev, EV_ABS, axis, min(value, 32767))
+        if previous != set(self.devices):
+            self._set_family("xbox" if self.devices else "")
+            self.devices_changed.emit(self.names())
+        if self.devices and not self._poll.isActive():
+            self._poll.start()
+        elif not self.devices:
+            self._poll.stop()
+
     def start(self) -> None:
         if not self.enabled:
             return
@@ -194,6 +274,7 @@ class Gamepads(QObject):
     def stop(self) -> None:
         self.guide.stop()
         self._scan.stop()
+        self._poll.stop()
         self._repeat.stop()
         self._home_timer.stop()
         self._held = None
@@ -316,6 +397,11 @@ class Gamepads(QObject):
         self.action.emit("home")
 
     def rescan(self) -> None:
+        if self._reader:
+            self._poll_windows(scan=True)
+            return
+        if os.name == "nt":
+            return
         products = steam_products()
         steam_hw = bool(products)
         self.steam_up = False
@@ -397,7 +483,8 @@ class Gamepads(QObject):
             dev.notifier.deleteLater()
             dev.notifier = None
         try:
-            os.close(dev.fd)
+            if dev.fd is not None:
+                os.close(dev.fd)
         except OSError:
             pass
         _log_pad("controller disconnected: %s", dev.name)

@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ezgd.platform import IS_WINDOWS
 from ezgd.library import advisor, game_files, script_repair
 from ezgd.library.executables import find_executables, rank
 from ezgd.library.models import LibraryEntry
@@ -173,6 +174,9 @@ def engine_of(exe: Path) -> str | None:
 
 def engine_logs(exe: Path, prefix_dir: Path, engine: str | None) -> tuple[str, str]:
     """(name, text) of the newest log the game's engine wrote (empty when there is none)."""
+    if IS_WINDOWS:
+        from ezgd.library.windows_diagnose import game_log
+        return game_log(exe, engine)
     users = prefix_dir / "pfx" / "drive_c" / "users" / "steamuser"
     cands: list[str] = []
     if engine in ("CryEngine", "RE Engine"):
@@ -2217,6 +2221,11 @@ def diagnose(entry: LibraryEntry, prefix_dir: Path, log_path: Path, *, protons: 
                 log_name, engine_log = "", ""
         except (OSError, ValueError):
             pass
+    if IS_WINDOWS:
+        from ezgd.library import windows_diagnose
+        context = Context(entry, exe, prefix_dir, run, engine, log_name, engine_log, pe_is_32bit(exe),
+                          [], "", False, False, game_extra or {}, integrity=integrity)
+        return windows_diagnose.diagnose(context, symptom)
     v64, v32 = vulkan_icds()
     proton = next((p for p in protons if p.name == proton_name), protons[0] if protons else None)
     started = 0.0

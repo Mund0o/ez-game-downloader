@@ -282,7 +282,8 @@ def staged_version(app: Path) -> str | None:
 
 def cleanup_previous(app: Path | None) -> bool:
     """After a successful update: remove the previous version kept next to the app."""
-    if app is None:
+    # A portable Windows EXE can live anywhere. Never delete a sibling of its parent.
+    if os.name == "nt" or app is None:
         return False
     _new, old = _staging_paths(app)
     if old.is_dir():
