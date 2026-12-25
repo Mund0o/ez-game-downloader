@@ -164,8 +164,8 @@ async def test_three_changes_and_real_failure(core, tmp_path, monkeypatch):
     result = await core.fix_my_game(e.id)
     assert result["status"] == "fixed" and "Menu reached twice" in result["confidence"]
     assert core.library.get(e.id).launch_args
-    assert core._matches_repair(e.id, result["attempt"])
-    core._finish_session(e.id, 1, 4, core._followups())
+    assert core.play._matches_repair(e.id, result["attempt"])
+    core.play._finish_session(e.id, 1, 4, core.play._followups())
     import asyncio
     await asyncio.gather(*list(core._soon_tasks))
     assert not core.library.get(e.id).launch_args
@@ -323,10 +323,10 @@ async def test_menu_time_never_credits_a_success(core, tmp_path, monkeypatch):
     e, _ = install(core, tmp_path, {})
     watch = gameplay.Watch("check", "")
     watch.observe("Main menu", 20)
-    core._play_checks[e.id] = watch
+    core.play._play_checks[e.id] = watch
     pending = {str(e.id): dict(attempt="check", at=time.time())}
-    monkeypatch.setattr(core, "_matches_repair", lambda *a: pytest.fail("menu credited as a real launch"))
-    core._finish_session(e.id, 0, 1500, pending.copy())
-    del core._play_checks[e.id]
+    monkeypatch.setattr(core.play, "_matches_repair", lambda *a: pytest.fail("menu credited as a real launch"))
+    core.play._finish_session(e.id, 0, 1500, pending.copy())
+    del core.play._play_checks[e.id]
     repair_state.write(core._state_file(e.id, "played"), watch.result(ended=True))
-    core._finish_session(e.id, 0, 1500, pending.copy())
+    core.play._finish_session(e.id, 0, 1500, pending.copy())

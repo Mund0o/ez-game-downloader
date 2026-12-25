@@ -4,6 +4,7 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from standins import stand_in
 
 from ezgd.library import diagnose as dg
 from ezgd.library import history
@@ -95,23 +96,20 @@ def test_harmless_overlay_preload_line_is_not_a_crash(tmp_path):
 
 
 def test_fix_follow_up_counts_the_next_run(tmp_path):
-    from ezgd.core.app_core import AppCore
+    from ezgd.core.play_watch import PlayWatch
     events = []
-    core = SimpleNamespace(paths=SimpleNamespace(data=tmp_path), emit=lambda n, p: events.append((n, p)),
-                           library=SimpleNamespace(get=lambda i: SimpleNamespace(title="Game")))
-    for name in ("_followup_path", "_followups", "_expect_followup", "_record_outcome", "_outcomes_path",
-                 "_outcome_context"):
-        setattr(core, name, getattr(AppCore, name).__get__(core))
+    play = PlayWatch(stand_in(tmp_path, emit=lambda n, p: events.append((n, p)),
+                              library=SimpleNamespace(get=lambda i: SimpleNamespace(title="Game"))))
     explained = []
-    core._explain_soon = lambda *a: explained.append(a)
-    core._expect_followup(1, "installing vcrun2022")
-    AppCore._game_exited(core, 1, 0, 600)
+    play._explain_soon = lambda *a: explained.append(a)
+    play._expect_followup(1, "installing vcrun2022")
+    play._game_exited(1, 0, 600)
     assert events[-1][1][0] == "The game ran"
     assert json.loads((tmp_path / "fix_outcomes.json").read_text())[-1]["worked"] is True
-    AppCore._game_exited(core, 1, 5, 3)                       # no fix pending: no verdict, but it is explained
+    play._game_exited(1, 5, 3)                                # no fix pending: no verdict, but it is explained
     assert len(events) == 1 and explained == [(1, 3, 5)]
-    core._expect_followup(1, "switching Proton")
-    AppCore._game_exited(core, 1, 53, 2)
+    play._expect_followup(1, "switching Proton")
+    play._game_exited(1, 53, 2)
     assert events[-1][1][0] == "Still not working"
 
 
@@ -278,24 +276,24 @@ def test_test_copy_runs_but_real_start_fails_blames_the_overlay(tmp_path):
     assert "cannot establish damage" in d["text"] and "fix" not in d
 
 
-async def test_failed_start_is_explained_in_the_notification():
-    from ezgd.core.app_core import AppCore
+async def test_failed_start_is_explained_in_the_notification(tmp_path):
+    from ezgd.core.play_watch import PlayWatch
     events = []
 
     async def diagnose_game(eid, symptom="", evidence=None):
         return {"findings": [{"key": "exit:dll", "title": "x", "confidence": 0.9, "fix": None},
                              {"key": "steam-ref-runtime", "title": "Runtimes missing", "confidence": 0.8,
                               "fix": {"kind": "winetricks", "value": "vcrun2022", "label": "Install them"}}]}
-    core = SimpleNamespace(library=SimpleNamespace(get=lambda i: SimpleNamespace(title="Game")),
-                           diagnose_game=diagnose_game, emit=lambda n, p: events.append((n, p)))
-    await AppCore._explain_failure(core, 1, 2, 53)
+    core = stand_in(tmp_path, library=SimpleNamespace(get=lambda i: SimpleNamespace(title="Game")),
+                    diagnose_game=diagnose_game, emit=lambda n, p: events.append((n, p)))
+    await PlayWatch(core)._explain_failure(1, 2, 53)
     name, (title, text, extra) = events[-1]
     assert title == "Game stopped after 2s" and "Runtimes missing" in text and "Install them" in text
     assert extra == {"diagnose": 1}
 
 
 async def test_preflight_keeps_only_problems_visible_before_starting(tmp_path):
-    from ezgd.core.app_core import AppCore
+    from ezgd.core.play_watch import PlayWatch
     exe = tmp_path / "Game.exe"
     exe.write_bytes(b"MZ")
     e = SimpleNamespace(executable=str(exe), title="G", compat_config=SimpleNamespace(dll_overrides="", fixes=[]))
@@ -307,11 +305,11 @@ async def test_preflight_keeps_only_problems_visible_before_starting(tmp_path):
         return {"findings": [{"key": "redist", "title": "Runtimes", "confidence": 0.45, "fix": fx},
                              {"key": "graphics-crash", "title": "Crash", "confidence": 0.9, "fix": fx},
                              {"key": "predicted-dll:x.dll", "title": "Weak", "confidence": 0.3, "fix": fx}]}
-    core = SimpleNamespace(library=SimpleNamespace(get=lambda i: e, prefix_dir=lambda i: tmp_path / "pfx"),
-                           diagnose_game=diagnose_game, PREFLIGHT_KEYS=AppCore.PREFLIGHT_KEYS)
-    out = await AppCore.preflight(core, 1)
+    play = PlayWatch(stand_in(tmp_path, library=SimpleNamespace(get=lambda i: e, prefix_dir=lambda i: tmp_path / "pfx"),
+                              diagnose_game=diagnose_game))
+    out = await play.preflight(1)
     assert [f["key"] for f in out] == ["redist"]
-    assert await AppCore.preflight(core, 1) == out and calls == [1]              # cached until something changes
+    assert await play.preflight(1) == out and calls == [1]              # cached until something changes
 
 
 def test_fix_already_applied_before_the_failed_run_is_not_offered_again(tmp_path):

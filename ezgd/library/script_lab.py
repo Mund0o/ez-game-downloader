@@ -91,7 +91,7 @@ class PendingEdit:
             raise ValueError("The asset path changed after the last test.")
         session.guard()
         attempt = tx.record["attempt"]
-        follow = core._followups().get(str(eid), {})
+        follow = core.play._followups().get(str(eid), {})
         recent = core.repair_history(eid)["recent"]
         if (not active(session) or core.brain.generation != self.generation or not attempt
                 or not recent or recent[-1].get("id") != attempt or recent[-1].get("code_repair") != patch.rule

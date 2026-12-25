@@ -149,7 +149,11 @@ async def test_setting_up_gives_up_waiting_after_a_minute(friends, monkeypatch, 
     friends.bridge.is_ready, naps, real = False, [], asyncio.sleep
     monkeypatch.setattr(core.library, "start_steam", lambda: None)    # it starts, but never answers
 
+    me = asyncio.current_task()
+
     async def sleep(s):
+        if asyncio.current_task() is not me:               # (the app's other background jobs sleep too)
+            return await real(s)
         naps.append(s)
         await real(0)
     monkeypatch.setattr(asyncio, "sleep", sleep)

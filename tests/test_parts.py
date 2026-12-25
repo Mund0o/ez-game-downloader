@@ -175,7 +175,7 @@ async def test_nothing_uses_the_game_before_every_part_is_in(core, tmp_path):
                 lambda: core.extract_entry(e.id, str(folder / "G.part1.rar"))):
         with pytest.raises(SourceError, match="part"):
             await use()
-    assert await core.check_new_game(e.id) is None
+    assert await core.play.check_new_game(e.id) is None
     p = folder / "G.part2 (1).rar"                                           # (the browser's name for it)
     p.write_bytes(vols[1])
     await core.import_browser_download(GAME.id, str(p))

@@ -105,7 +105,7 @@ async def test_a_crash_minutes_in_is_fixed_over_play_sessions(core, tmp_path, mo
     monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
     notes = []
     monkeypatch.setattr(core, "emit", lambda name, payload: notes.append((name, payload)))
-    await core._after_play(e.id, 5, 1500)
+    await core.play._after_play(e.id, 5, 1500)
     assert crashes.latest(core.paths.data, e.id)["played"] == 1500
     assert any(n == "notify" and "crashed" in p[0] for n, p in notes)
 
@@ -120,27 +120,27 @@ async def test_a_crash_minutes_in_is_fixed_over_play_sessions(core, tmp_path, mo
     assert v["status"] == "trying", v
     first = v["kept"]
     assert "dwmapi" in first                                  # the replaced loader is the first idea
-    fol = json.loads(core._followup_path().read_text())[str(e.id)]
+    fol = json.loads(core.play._followup_path().read_text())[str(e.id)]
     assert fol["crash_after"] == 1500 and fol["queue"]
     assert "dwmapi=n,b" in core.library.get(e.id).compat["dll_overrides"]
 
     # next session: the same crash after 24 min → undone, the next idea set
     session(5, 1440)
-    await core._after_play(e.id, 5, 1440, probation=fol)
+    await core.play._after_play(e.id, 5, 1440, probation=fol)
     assert "dwmapi=n,b" not in (core.library.get(e.id).compat.get("dll_overrides") or "")
-    fol2 = json.loads(core._followup_path().read_text())[str(e.id)]
+    fol2 = json.loads(core.play._followup_path().read_text())[str(e.id)]
     assert fol2["current"]["title"] != first
     assert any(n == "notify" and p[0] == "Trying the next idea" for n, p in notes)
 
     # quit after 5 min without a crash: not judged yet
     session(0, 300, crash=False)
-    await core._after_play(e.id, 0, 300, probation=fol2)
-    assert str(e.id) in json.loads(core._followup_path().read_text())
+    await core.play._after_play(e.id, 0, 300, probation=fol2)
+    assert str(e.id) in json.loads(core.play._followup_path().read_text())
 
     # then a long session without a crash: kept, and remembered
     session(0, 3600, crash=False)
-    await core._after_play(e.id, 0, 3600, probation=fol2)
-    assert str(e.id) not in json.loads(core._followup_path().read_text())
+    await core.play._after_play(e.id, 0, 3600, probation=fol2)
+    assert str(e.id) not in json.loads(core.play._followup_path().read_text())
     assert any(n == "notify" and p[0] == "The fix held" for n, p in notes)
     mem = json.loads((tmp_path / "mem.json").read_text())
     assert mem["solved"] and mem["solved"][-1]["labels"] == [fol2["current"]["title"]]

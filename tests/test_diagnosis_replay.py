@@ -145,20 +145,20 @@ async def test_twenty_minutes_after_entering_gameplay(core, tmp_path, monkeypatc
     monkeypatch.setattr(core.library, "game_processes", lambda _: [])
     monkeypatch.setattr(core.library, "session_seconds", lambda _: elapsed)
     monkeypatch.setattr(gameplay, "session_log", lambda *a: "Main menu")
-    await core._sample_play_checks()
+    await core.play._sample_play_checks()
     elapsed = 1500  # waiting at a menu for 24 minutes must not exhaust the gameplay window
-    await core._sample_play_checks()
-    assert core._play_checks[e.id].seconds == 0
-    await core.mark_gameplay(e.id)
+    await core.play._sample_play_checks()
+    assert core.play._play_checks[e.id].seconds == 0
+    await core.play.mark_gameplay(e.id)
     elapsed += 1199
-    await core._sample_play_checks()
-    assert e.id in core._play_checks
+    await core.play._sample_play_checks()
+    assert e.id in core.play._play_checks
     elapsed += 1
-    await core._sample_play_checks()
-    assert not core._play_checks
+    await core.play._sample_play_checks()
+    assert not core.play._play_checks
     assert repair_state.read(core._state_file(e.id, "played"))["seconds"] == 1200
-    await core._sample_play_checks()
-    assert not core._play_checks
+    await core.play._sample_play_checks()
+    assert not core.play._play_checks
 
 
 @pytest.mark.parametrize("signal", ["", "Player spawned"])
@@ -298,10 +298,10 @@ async def test_driver_changes_do_not_promote_stale_outcomes(core, tmp_path, monk
     fx = dict(kind="enable_fix", value="vsync")
     item = dict(title="VSync", confidence=0.5, fix=fx)
     monkeypatch.setattr(repair_state, "hardware", lambda: {"gpus": [{"driver": "new"}]})
-    repair_state.write(core._outcomes_path(), [{"game": "A", "keys": ["enable_fix:vsync"], "worked": True,
+    repair_state.write(core.play._outcomes_path(), [{"game": "A", "keys": ["enable_fix:vsync"], "worked": True,
                                               "hardware": {"gpus": [{"driver": "old"}]}}])
-    core._apply_learning(e, [item])
+    core.play._apply_learning(e, [item])
     assert item["confidence"] == 0.5
     monkeypatch.setattr(repair_state, "hardware", lambda: {"gpus": [{"driver": "old"}]})
-    core._apply_learning(e, [item])
+    core.play._apply_learning(e, [item])
     assert item["confidence"] > 0.5

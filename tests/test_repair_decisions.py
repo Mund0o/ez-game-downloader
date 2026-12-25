@@ -38,7 +38,7 @@ async def test_verification(core, tmp_path, monkeypatch, case):
     v = await core.fix_my_game(e.id)
     assert (v["status"] == "fixed") == (case == "working")
     if case in ("exception", "nonzero"):
-        assert v["failures"] and not v["applied"] and not core._followups()
+        assert v["failures"] and not v["applied"] and not core.play._followups()
     if case == "cancel":
         assert v["status"] == "cancelled" and len(calls) == 1
 
@@ -48,15 +48,15 @@ async def test_followup(core, tmp_path, monkeypatch):
     core.settings.set("crash_reports", False)
     for code, seconds, expected in [(0, 15, []), (1, 80, [False]), (1, 120, [False]), (None, 65, []),
                                     (-15, 30, []), (0, 300, [True])]:
-        core._expect_followup(e.id, "a change")
+        core.play._expect_followup(e.id, "a change")
         records = []
         with monkeypatch.context() as m:
-            m.setattr(core, "_record_outcome", lambda title, worked, *a: records.append(worked))
-            core._game_exited(e.id, code, seconds)
-        assert records == expected and bool(core._followups()) == (not expected)
-    core._expect_followup(e.id, "a change")
+            m.setattr(core.play, "_record_outcome", lambda title, worked, *a: records.append(worked))
+            core.play._game_exited(e.id, code, seconds)
+        assert records == expected and bool(core.play._followups()) == (not expected)
+    core.play._expect_followup(e.id, "a change")
     await core.record_outcome(e.id, False)
-    core._game_exited(e.id, 0, 300)
+    core.play._game_exited(e.id, 0, 300)
     assert core.fix_stats()["fixed"] == 0
 
 
@@ -225,16 +225,16 @@ async def test_backup_failure_prevents_install(core, tmp_path, monkeypatch):
     monkeypatch.setattr(core.library, "run_winetricks", lambda *a, **k: calls.append(a))
     with pytest.raises(OSError):
         await core.apply_trial(e.id, {"winetricks": ["vcrun2022"]})
-    assert not calls and not core._followups()
+    assert not calls and not core.play._followups()
 
 
 async def test_late_crash_does_not_win_a_followup(core, tmp_path, monkeypatch):
     from ezgd.library import crashes
     e, _ = install(core, tmp_path, {})
-    core._expect_followup(e.id, "a change")
-    pending = core._followups()[str(e.id)]
+    core.play._expect_followup(e.id, "a change")
+    pending = core.play._followups()[str(e.id)]
     monkeypatch.setattr(crashes, "capture", lambda *args, **kwargs: {"code": 0, "kind": "crash", "played": 150})
-    await core._after_play(e.id, 0, 150, follow=pending)
+    await core.play._after_play(e.id, 0, 150, follow=pending)
     assert core.fix_stats()["rate"] == 0
 
 
@@ -317,15 +317,15 @@ async def test_prefix_damage_and_copy_failure_are_distinct(core, tmp_path, monke
 async def test_learning_counts_failures_and_does_not_trigger_an_install(core, tmp_path):
     e, _ = install(core, tmp_path, {})
     key = "winetricks:vcrun2022"
-    core._outcomes_path().write_text(json.dumps([
+    core.play._outcomes_path().write_text(json.dumps([
         {"game": g, "worked": g == "A", "keys": [key]} for g in ("A", "B", "C")]))
     finding = {"title": "Runtime", "confidence": 0.69, "fix": {"kind": "winetricks", "value": "vcrun2022"}}
-    core._apply_learning(e, [finding])
+    core.play._apply_learning(e, [finding])
     assert finding["confidence"] < 0.69 and "2 failures" in finding["learned"]
-    core._outcomes_path().write_text(json.dumps([
+    core.play._outcomes_path().write_text(json.dumps([
         {"game": g, "worked": True, "keys": [key]} for g in ("A", "B", "C")]))
     finding["confidence"] = 0.69
-    core._apply_learning(e, [finding])
+    core.play._apply_learning(e, [finding])
     assert finding["confidence"] > 0.7
     applied = []
     await core._auto_repair(e.id, [finding], applied, lambda *a: pytest.fail("triggered an install"), "testing")

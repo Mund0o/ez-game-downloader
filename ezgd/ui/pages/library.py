@@ -758,7 +758,7 @@ class LibraryPage(QWidget):
         if e.executable and not running and e.status is LibraryStatus.INSTALLED:
             self.bridge.call(self.bridge.core.library_call("last_run_status", e.id),
                              lambda st: gen == self._render_gen and self._last_run_failed(e, st), owner=self)
-            self.bridge.call(self.bridge.core.preflight(e.id),
+            self.bridge.call(self.bridge.core.play.preflight(e.id),
                              lambda items: gen == self._render_gen and self._show_preflight(e, items), owner=self)
         if e.executable:
             self.bridge.call(self.bridge.core.library_call("suggestions", e.id),
@@ -823,7 +823,7 @@ class LibraryPage(QWidget):
         if self.env.get("linux") and e.executable and e.executable.lower().endswith((".exe", ".bat", ".cmd")):
             self.bridge.call(self.bridge.core.library_call("save_backups", e.id),
                              lambda r: gen == self._render_gen and self._show_saves(e, r), owner=self)
-        self.bridge.call(self.bridge.core.new_game_check(e.id),
+        self.bridge.call(self.bridge.core.play.new_game_check(e.id),
                          lambda st: gen == self._render_gen and self._show_check(e, st), lambda _err: None, owner=self)
 
     def _switch_detail_tab(self, key: str, *, by_user: bool = True) -> None:
@@ -2169,7 +2169,7 @@ class LibraryPage(QWidget):
             pass
 
     def _froze(self, e) -> None:
-        self.bridge.call(self.bridge.core.report_freeze(e.id),
+        self.bridge.call(self.bridge.core.play.report_freeze(e.id),
                          lambda verdict: self.actions.toasts.show(f"{e.title} stopped", f"Kept what it was doing: "
                                                                    f"{verdict} Diagnose → Fix my game starts from it.",
                                                                    "success"),

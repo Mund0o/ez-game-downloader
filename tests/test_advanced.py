@@ -333,7 +333,7 @@ async def test_profile_recheck_after_runner_change(core, tmp_path, monkeypatch):
 async def test_late_crash_reuses_common_handler_after_menu(core, tmp_path, monkeypatch):
     e, _ = install(core, tmp_path, {})
     fake_trials(core, monkeypatch, lambda *a: True)
-    monkeypatch.setattr(core, "_late_crash", lambda *a: {"played": 450})
+    monkeypatch.setattr(core.play, "_late_crash", lambda *a: {"played": 450})
     async def late(eid, record, symptom, step, before, lab):
         assert lab.eid == e.id and record["played"] == 450
         return dict(status="trying", applied=[], kept="gameplay", before=before)

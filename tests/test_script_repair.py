@@ -240,7 +240,7 @@ async def test_real_launch_failure_restores_deep_edit(preview_build, core, tmp_p
     result = await core.fix_my_game(e.id, mode="super_deep")
     assert path.read_bytes() != SOURCE
     core._update_attempt(result["attempt"], "automatic", False)
-    await core._rollback_failed_start(e.id, result["attempt"])
+    await core.play._rollback_failed_start(e.id, result["attempt"])
     assert path.read_bytes() == SOURCE and core.repair_history(e.id)["recent"][-1]["rolled_back"]
 
 

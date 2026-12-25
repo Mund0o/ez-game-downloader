@@ -170,7 +170,11 @@ async def test_a_look_every_six_hours_when_switched_on(core, monkeypatch, on):  
 
     monkeypatch.setattr(core.library, "all", lambda: looks.append(1) or [])
 
+    me = asyncio.current_task()
+
     async def sleep(s):
+        if asyncio.current_task() is not me:               # (the app's other background jobs sleep too)
+            return await real(s)
         naps.append(s)
         if len(naps) > 2:
             raise asyncio.CancelledError

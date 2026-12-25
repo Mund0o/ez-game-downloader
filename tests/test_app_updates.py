@@ -113,7 +113,11 @@ async def test_a_look_once_a_day(up, core, monkeypatch, on, hours_ago, looks):
     (core.paths.data / "app-update.json").write_text(json.dumps({"last_check": time.time() - hours_ago * 3600}))
     naps, real = [], asyncio.sleep
 
+    me = asyncio.current_task()
+
     async def sleep(s):
+        if asyncio.current_task() is not me:               # (the app's other background jobs sleep too)
+            return await real(s)
         naps.append(s)
         if len(naps) > 1:
             raise asyncio.CancelledError

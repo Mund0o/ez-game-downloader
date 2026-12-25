@@ -13,6 +13,7 @@ import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from standins import stand_in
 
 import httpx
 import pytest
@@ -472,7 +473,7 @@ async def test_fix_outcomes_change_the_ranking(core, tmp_path):
     findings = [{"title": "a", "confidence": 0.8, "fix": {"kind": "winetricks", "value": "vcrun2022"}},
                 {"title": "b", "confidence": 0.5, "fix": {"kind": "enable_fix", "value": "no_steam_overlay"}},
                 {"title": "c", "confidence": 0.6, "fix": None}]
-    core._apply_learning(core.library.get(e.id), findings)
+    core.play._apply_learning(core.library.get(e.id), findings)
     by = {f["title"]: f for f in findings}
     assert by["a"]["confidence"] == 0.4 and "did not help" in by["a"]["learned"]
     assert by["b"]["confidence"] > 0.6 and "2 other games like this one" in by["b"]["learned"]
@@ -480,13 +481,11 @@ async def test_fix_outcomes_change_the_ranking(core, tmp_path):
 
 
 def test_followup_remembers_fix_keys(tmp_path):
-    core = SimpleNamespace(paths=SimpleNamespace(data=tmp_path), emit=lambda *a: None,
-                           library=SimpleNamespace(get=lambda i: SimpleNamespace(title="G", source="fitgirl")))
-    for name in ("_followup_path", "_followups", "_expect_followup", "_record_outcome", "_outcomes_path",
-                 "_outcome_context"):
-        setattr(core, name, getattr(AppCore, name).__get__(core))
-    core._expect_followup(1, "installing vcrun2022", ["winetricks:vcrun2022"])
-    AppCore._game_exited(core, 1, 0, 900)
+    from ezgd.core.play_watch import PlayWatch
+    play = PlayWatch(stand_in(tmp_path, library=SimpleNamespace(get=lambda i: SimpleNamespace(title="G",
+                                                                                              source="fitgirl"))))
+    play._expect_followup(1, "installing vcrun2022", ["winetricks:vcrun2022"])
+    play._game_exited(1, 0, 900)
     rec = json.loads((tmp_path / "fix_outcomes.json").read_text())[-1]
     assert rec["worked"] and rec["keys"] == ["winetricks:vcrun2022"] and rec["source"] == "fitgirl"
 

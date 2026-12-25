@@ -1107,7 +1107,7 @@ class Session:
                     # runner too. Keep its existing follow-up keys and rollback tracking.
                     await self.verify_source()
                     self.library.update(self.eid, proton_version=self.alternative.name)
-                    self.core._expect_followup(self.eid, self.alternative.name, ["proton_version"])
+                    self.core.play._expect_followup(self.eid, self.alternative.name, ["proton_version"])
                     self.entry = self.library.get(self.eid)
                     verdict["applied"].append("Selected " + self.alternative.name)
                     verdict.update(status="trying", verify_play=True)
@@ -1395,7 +1395,7 @@ class Session:
                     await self.verify_source()
                     recovery.directories(prefix, dirs)
                     verdict["applied"].append("Restored Windows profile folders")
-                    self.core._expect_followup(self.eid, "Windows profile folders")
+                    self.core.play._expect_followup(self.eid, "Windows profile folders")
                     return dict(verdict, status="fixed", kept="Profile folders", checked="repeated menu checks")
                 self.pending_dirs = dirs
             finally:
@@ -1410,7 +1410,7 @@ class Session:
                                                      changes, self.staged, self.core._trial_cancel)
                     report["asset_backup"] = backup.name
                     verdict["applied"].append("Restored verified game assets")
-                    self.core._expect_followup(self.eid, "restored assets", ["repair_files"])
+                    self.core.play._expect_followup(self.eid, "restored assets", ["repair_files"])
                     return dict(verdict, status="fixed", kept="Restored assets", checked="repeated menu checks")
                 self.pending_files = True
             finally:
@@ -1422,7 +1422,7 @@ class Session:
             if backup:
                 before["script_backup"] = backup
                 verdict["applied"].append("Repaired game scripts")
-                self.core._expect_followup(self.eid, "a script repair", ["script_patch"])
+                self.core.play._expect_followup(self.eid, "a script repair", ["script_patch"])
                 return dict(verdict, status="fixed", kept="Verified script repair", checked="repeated menu checks")
         if (base_source and not lab.menu(base) and not anticheat.mentioned(self.original_error)
                 and symptom in ("", "no_start", "black_screen", "freeze", "loading")):
@@ -1430,7 +1430,7 @@ class Session:
             if backup:
                 before["script_backup"] = backup
                 verdict["applied"].append("Repaired a Python script")
-                self.core._expect_followup(self.eid, "a verified script change", ["script_patch"])
+                self.core.play._expect_followup(self.eid, "a verified script change", ["script_patch"])
                 return dict(verdict, status="fixed", kept="Verified Python repair", checked="repeated menu checks")
         configs = list(engine_repairs.preferences(self.entry, changes, self.original_error))
         if len(configs) == 1 and symptom in ("", "no_start", "black_screen", "freeze", "loading"):
@@ -1438,7 +1438,7 @@ class Session:
             if backup:
                 before["script_backup"] = backup
                 verdict["applied"].append("Reconstructed preferences")
-                self.core._expect_followup(self.eid, "a preferences repair", ["script_patch"])
+                self.core.play._expect_followup(self.eid, "a preferences repair", ["script_patch"])
                 return dict(verdict, status="fixed", kept="Reconstructed preferences", checked="repeated menu checks")
             self.pending_patches.append(configs[0])
         conflict = await self.isolate(suspect_mods) if suspect_mods and suspect_mods != mods else None
@@ -1494,7 +1494,7 @@ class Session:
                 report["notes"].append(f"Prefix reconstruction skipped · {exc}")
         if rebuilt:
             verdict["applied"].append("Rebuilt Proton prefix")
-            self.core._expect_followup(self.eid, "replacement prefix", ["repair_prefix"])
+            self.core.play._expect_followup(self.eid, "replacement prefix", ["repair_prefix"])
             return dict(verdict, status="fixed", kept="Rebuilt prefix", checked="repeated menu checks")
         if verdict["applied"]:
             self.pending_files, self.pending_patches, self.pending_dirs = False, [], []
@@ -1574,7 +1574,7 @@ class Session:
                 message = await self.core.apply_trial(self.eid, winner["overrides"], winner.get("gen_id"))
             else:
                 message = "Combined repairs"
-                self.core._expect_followup(self.eid, message)
+                self.core.play._expect_followup(self.eid, message)
             undo.pop_all()
         verdict["applied"].extend(self.layers)
         if script:

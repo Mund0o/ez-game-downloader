@@ -147,7 +147,11 @@ async def test_super_deeps_outcomes_only_when_that_is_on(core, srv, monkeypatch)
 async def test_taken_in_first_then_sent_every_twelve_hours(core, srv, monkeypatch):  # noqa: F811
     naps, real = [], asyncio.sleep
 
+    me = asyncio.current_task()
+
     async def sleep(s):
+        if asyncio.current_task() is not me:               # (the app's other background jobs sleep too)
+            return await real(s)
         if s:
             naps.append(s)
         if len(naps) > 2:

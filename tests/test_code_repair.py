@@ -270,11 +270,11 @@ async def test_repair_revision_feedback_and_rollback(core, tmp_path, monkeypatch
                 m.setattr(core.library, "is_running", lambda eid: True)
                 await core.record_outcome(e.id, False, attempt=row["id"])
                 assert b"else 1.0" in file.read_bytes()
-            core._game_exited(e.id, 0, 180)
+            core.play._game_exited(e.id, 0, 180)
         elif outcome == "freeze":
-            core._finish_session(e.id, 0, 550, core._followups(), crashed=True)
+            core.play._finish_session(e.id, 0, 550, core.play._followups(), crashed=True)
         else:
-            core._finish_session(e.id, 139, 710, core._followups())
+            core.play._finish_session(e.id, 139, 710, core.play._followups())
         await asyncio.gather(*jobs)
     else:
         if outcome == "changed":
@@ -519,7 +519,7 @@ async def test_tracking_required_before_keeping_script(core, tmp_path, monkeypat
         write(path, data)
     monkeypatch.setattr(repair_state, "write", save_state)
     if failure == "followup":
-        monkeypatch.setattr(core, "_expect_followup", lambda *args: None)
+        monkeypatch.setattr(core.play, "_expect_followup", lambda *args: None)
     if failure == "cancel":
         with pytest.raises(asyncio.CancelledError):
             await core.fix_my_game(e.id, mode="super_deep")
@@ -529,5 +529,5 @@ async def test_tracking_required_before_keeping_script(core, tmp_path, monkeypat
         assert not result.get("analysis", {}).get("code_repair")
     assert file.read_bytes() == (b"newer = 1\n" if failure == "stale" else SCRIPT)
     assert not script_repair.backups(core.paths.data, e.id)
-    assert str(e.id) not in core._followups()
+    assert str(e.id) not in core.play._followups()
     assert not core._state_file(e.id, "watch").exists()

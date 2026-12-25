@@ -595,7 +595,7 @@ class DiagnoseDialog(QDialog):
         self._set_facts(d["facts"])
         if d.get("watching"):
             def mark():
-                self.bridge.call(self.core.mark_gameplay(self.entry.id), self.summary.setText,
+                self.bridge.call(self.core.play.mark_gameplay(self.entry.id), self.summary.setText,
                                  lambda err: self.actions.fail("Play check", err), owner=self)
             self.body.addWidget(button("I’m in gameplay · start 20-minute check", on_click=mark))
         if d.get("controller"):
