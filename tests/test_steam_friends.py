@@ -108,11 +108,11 @@ async def test_steam_friend_links_go_to_steam(core, monkeypatch):
     monkeypatch.setattr(steam, "open_steam_url", opened.append)
     f = {"steamid": A, "name": "Alice", "gameid": "548430", "lobby": "42", "server": ""}
     for action in ("chat", "join", "launch", "profile", "invite"):
-        await core.steam_friend_open(action, f)
+        await core.friends.open_friend(action, f)
     assert opened == [f"steam://friends/message/{A}", f"steam://joinlobby/548430/42/{A}", "steam://rungameid/548430",
                       f"steam://url/SteamIDPage/{A}", f"steam://friends/message/{A}"]    # invite: Steam's chat
     with pytest.raises(RuntimeError, match="Nothing to join"):
-        await core.steam_friend_open("join", {"steamid": B, "name": "Bob"})
+        await core.friends.open_friend("join", {"steamid": B, "name": "Bob"})
 
 
 CLIENT = {"self": {"accountid": 9, "name": "me", "state": 1, "appid": 480, "gameid": "480", "game": "Spacewar",
@@ -178,14 +178,14 @@ async def test_core_reads_the_steam_client_with_our_overlay_on(core, monkeypatch
         return {"me": "x", "live": False, "private": False, "error": "no key", "at": 0, "friends": []}
     monkeypatch.setattr(sf, "load", web)
     monkeypatch.setattr(sf, "my_steamid", lambda root: "x")
-    core._steam_bridge = FakeBridge()
-    assert (await core.steam_friends())["error"] == "no key" and calls == ["web"]      # off: the Web API as before
+    core.friends.bridge = FakeBridge()
+    assert (await core.friends.load())["error"] == "no key" and calls == ["web"]      # off: the Web API as before
     core.settings.set("own_overlay", True)
-    d = await core.steam_friends(force=True)
+    d = await core.friends.load(force=True)
     assert d["live"] and d["friends"][0]["name"] == "Jinx" and calls == ["web", "client"]
 
     class Down:
         async def friends(self):
             raise BridgeError("Steam is not running.")
-    core._steam_bridge = Down()
-    assert (await core.steam_friends(force=True))["error"] == "no key"                 # the client away: Web API
+    core.friends.bridge = Down()
+    assert (await core.friends.load(force=True))["error"] == "no key"                 # the client away: Web API

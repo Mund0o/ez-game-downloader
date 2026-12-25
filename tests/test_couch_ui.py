@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from test_ui import ui  # noqa: F401 — the shared main-window fixture
+from webclicks import ask, page_ready
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX script as the game")
 
@@ -534,7 +535,7 @@ def test_couch_browser_is_driven_by_the_controller(ui, qtbot, server):
     loaded = []
     dlg.view.loadFinished.connect(loaded.append)
     qtbot.waitUntil(lambda: bool(loaded) or dlg.current.url().path() == "/d/page", timeout=20000)
-    qtbot.wait(500)
+    page_ready(qtbot, dlg.view, dlg.current)
     r = cb.view_rect()
     cb.pointer = r.center()
     cb.command("up")                                           # the D-pad nudges the pointer
@@ -554,10 +555,8 @@ def test_couch_browser_is_driven_by_the_controller(ui, qtbot, server):
     cb.overlay.grab()
     cb.command("start")                                        # Start on the keyboard = Enter: it types
     assert cb.overlay.keyboard is None and couch.sounds.played[-1] == "select"
-    got = []
-    dlg.current.runJavaScript("document.getElementById('t').value", 0, got.append)
-    qtbot.waitUntil(lambda: bool(got), timeout=5000)
-    assert got[0] == "hades"
+    # (the page works through the keys in its own time: a lost one never comes)
+    qtbot.waitUntil(lambda: ask(qtbot, dlg.current, "'=' + document.getElementById('t').value") == "=hades", timeout=10000)
     cb.command("start")                                        # the menu
     assert cb.menu is not None and cb.menu[-1][0] == "Close the browser"
     n = len(couch.sounds.played)
@@ -595,7 +594,7 @@ def test_couch_browser_comes_back_to_couch_when_a_download_starts(ui, qtbot, ser
     couch_pages.open_browser(couch, g, None, server.url("/d/dl"))
     cb = couch.browser
     qtbot.waitUntil(lambda: cb.dlg.current.url().path() == "/d/dl", timeout=20000)
-    qtbot.wait(500)
+    page_ready(qtbot, cb.dlg.view, cb.dlg.current)
     r = cb.view_rect()
     cb.pointer = QPointF(r.center())
     cb.button("a", True)

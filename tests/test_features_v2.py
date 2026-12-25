@@ -260,14 +260,14 @@ async def test_update_check_download_over_the_game_keeps_entry_and_saves(core, t
         make_saves(core.library.prefix_dir(eid))
 
     core.site.version = "1.1.0"
-    res = await core.check_game_updates(eid, manual=True)
+    res = await core.game_updates.check(eid, manual=True)
     assert res[0]["status"] == "update" and res[0]["latest"] == "1.1.0"
     notes = [p for n, p in core.events if n == "notify" and p[0] == "Update available"]
     assert len(notes) == 1 and notes[0][2] == {"library": eid}
-    await core.check_game_updates(eid, manual=True)
+    await core.game_updates.check(eid, manual=True)
     assert len([p for n, p in core.events if n == "notify" and p[0] == "Update available"]) == 1   # once
 
-    info = await core.begin_game_update(eid)
+    info = await core.game_updates.begin(eid)
     assert info["dest"].endswith("Hollow") and core.library.get(eid).release["updating"]
     v2 = tmp_path / "dl" / "Hollow.v1.1.0.zip"
     v2.write_bytes(zip_bytes({"Hollow/Hollow.exe": b"MZ2", "Hollow/data.pak": b"new"}))
@@ -294,9 +294,9 @@ async def test_background_update_checks_respect_sites_that_ask_not_to_be_crawled
     e.status = e.status.__class__("installed")
     e.release = {"version": "1.0.0"}
     core.library.repo.update(e)
-    await core.check_game_updates()
+    await core.game_updates.check()
     assert shy.details_calls == 0                           # background: never read
-    await core.check_game_updates(manual=True)
+    await core.game_updates.check(manual=True)
     assert shy.details_calls == 1                           # the user asked
 
 
@@ -308,10 +308,10 @@ async def test_first_check_of_a_page_only_release_is_the_baseline(core, tmp_path
     e.status = e.status.__class__("installed")
     core.library.repo.update(e)
     core.site.version = "2.1"
-    r = (await core.check_game_updates(e.id, manual=True))[0]
+    r = (await core.game_updates.check(e.id, manual=True))[0]
     assert r["status"] == "current" and r["installed"] == "2.1"   # nothing known about the install: no alarm
     core.site.version = "2.2"
-    assert (await core.check_game_updates(e.id, manual=True))[0]["status"] == "update"
+    assert (await core.game_updates.check(e.id, manual=True))[0]["status"] == "update"
 
 
 # ------------------------------------------------------------------- resumed installs
@@ -604,21 +604,21 @@ async def test_app_update_check_download_verify_stage_and_swap(routes, tmp_path,
 
 
 async def test_app_update_status_from_source_checkout(core, routes):
-    st = await core.app_update_status()
+    st = await core.app_updates.status()
     assert st["packaged"] is False and st["can_install"] is False
     from ezgd.core.selfupdate import DEFAULT_REPO, check
     assert st["repo"] == DEFAULT_REPO                      # works out of the box: the official repository
     routes.add(f"https://api.github.com/repos/{DEFAULT_REPO}", "{}", content_type="application/json")
-    info = await core.check_app_update()                   # it has no release yet: "newest", not an error
+    info = await core.app_updates.check()                   # it has no release yet: "newest", not an error
     assert info["no_release"] and not info["newer"]
     routes.add("https://api.github.com/repos/o/missing/releases/latest", "", status=404)
     with pytest.raises(Exception, match="no published release"):
         await check(core.client, "o/missing")              # a repository that does not exist is still an error
-    assert await core.set_update_repo("https://github.com/o/r") == "o/r"
-    assert await core.set_update_repo(DEFAULT_REPO.upper()) == DEFAULT_REPO
+    assert await core.app_updates.set_repo("https://github.com/o/r") == "o/r"
+    assert await core.app_updates.set_repo(DEFAULT_REPO.upper()) == DEFAULT_REPO
     assert core.settings.settings.update_repo == ""
     with pytest.raises(Exception, match="runs from source"):
-        await core.download_app_update()
+        await core.app_updates.download()
 
 
 # ------------------------------------------------------------------- controllers

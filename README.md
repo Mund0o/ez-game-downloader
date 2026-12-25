@@ -640,6 +640,7 @@ Proton prefix stay. *Cancel update* undoes the mark.
 downloaded by itself from the game's page (in the app — torrent first, it resumes) and installed over the game the
 same way. A game that is running, a page with only browser downloads or a multi-part set is left to you (you get the
 usual "update available" message); each version is tried once.
+A game that is being played is never changed: its new files wait and are installed when you quit it.
 
 ### Save backups
 

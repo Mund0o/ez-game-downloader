@@ -215,12 +215,12 @@ async def test_automatic_update_downloads_the_new_version(core, tmp_path, monkey
     monkeypatch.setattr(core, "start_prepared", start)
     core.settings.set("auto_update_games", True)
     site.version = "1.1.0"
-    await core.check_game_updates(eid, manual=True)
+    await core.game_updates.check(eid, manual=True)
     assert started and started[0][0] == "t1"                        # the in-app torrent, not the browser link
     assert core.library.get(eid).release.get("updating")
     assert any(n == "notify" and p[0].startswith("Updating") for n, p in core.events)
     started.clear()
-    await core.check_game_updates(eid, manual=True)                  # the same version: not again
+    await core.game_updates.check(eid, manual=True)                  # the same version: not again
     assert not started
 
 
@@ -229,7 +229,7 @@ async def test_automatic_update_leaves_browser_only_games_to_the_user(core, tmp_
     eid = await _installed(core, tmp_path, site)
     core.settings.set("auto_update_games", True)
     site.version = "2.0.0"
-    await core.check_game_updates(eid, manual=True)
+    await core.game_updates.check(eid, manual=True)
     assert not core.library.get(eid).release.get("updating")
     assert any(n == "notify" and "need a browser" in p[1] for n, p in core.events)
 

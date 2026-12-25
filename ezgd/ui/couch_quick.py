@@ -202,11 +202,11 @@ class QuickMenu(OwnAppId, QWidget):
         self._pad_note = ""
         self._report_note = ""
         self.busy = ""                     # "Suspending…" while an action is under way
-        self.friends: dict | None = None   # Steam friends (core.steam_friends), asked for when the menu opens
+        self.friends: dict | None = None   # Steam friends (core.friends.load), asked for when the menu opens
         self.friends_error = ""
         self.friend_query = ""             # the friends list's search: only the friends whose name has it
         self.friend: dict | None = None    # friend view: the friend chosen
-        self.chats: dict | None = None     # our overlay: Steam's chats through the client bridge (core.steam_chats)
+        self.chats: dict | None = None     # our overlay: Steam's chats through the client bridge (core.friends.chats)
         self.chat_msgs: list[dict] = []    # chat view: the conversation with self.friend
         self.keyboard = None               # chat view: the on-screen keyboard while writing
         self.flash = ""                    # a short note at the bottom ("Invite sent")
@@ -740,7 +740,7 @@ class QuickMenu(OwnAppId, QWidget):
 
         def failed(_err) -> None:
             self.chats = None
-        b.call(b.core.steam_chats(), got, failed, owner=self)
+        b.call(b.core.friends.chats(), got, failed, owner=self)
 
     def _chat_signature(self) -> tuple:
         return tuple((c.get("accountid"), c.get("unread"), bool(c.get("invite"))) for c in
@@ -797,7 +797,7 @@ class QuickMenu(OwnAppId, QWidget):
             return
 
         def go() -> None:
-            b.call(b.core.steam_open(url), lambda _r: None,
+            b.call(b.core.friends.open_url(url), lambda _r: None,
                    lambda e: self.couch.actions.toasts.show("Could not join", str(e), "warning"), owner=self.couch)
         mine = str(((self.chats or {}).get("self") or {}).get("appid") or "")
         other = bool(appid) and mine not in ("", "0") and str(appid) != mine
@@ -839,7 +839,7 @@ class QuickMenu(OwnAppId, QWidget):
             self._build()
             self.focus = len(self.rows) - 1                 # (the newest is at the bottom, next to "Write")
             self.update()
-        b.call(b.core.steam_chat_history(self._acct(f), 30), got,
+        b.call(b.core.friends.history(self._acct(f), 30), got,
                lambda e: self._flash_note(str(e)), owner=self)
 
     def _chat_rows(self) -> list[Row]:
@@ -884,13 +884,13 @@ class QuickMenu(OwnAppId, QWidget):
         self.chat_msgs = self.chat_msgs + [{"mine": True, "time": int(time.time()), "text": text, "invite": None}]
         self._build()
         self.focus = len(self.rows) - 1
-        b.call(b.core.steam_chat_send(self._acct(f), text), lambda _r: self._load_history(),
+        b.call(b.core.friends.send(self._acct(f), text), lambda _r: self._load_history(),
                lambda e: self._flash_note(f"Not sent: {e}"), owner=self)
         self.update()
 
     def _invite(self, f: dict) -> None:
         b = self.couch.bridge
-        b.call(b.core.steam_invite(self._acct(f)),
+        b.call(b.core.friends.invite(self._acct(f)),
                lambda _how: self._flash_note(f"Invite sent to {f.get('name', 'your friend')}"),
                lambda e: self._flash_note(str(e)), owner=self)
 
@@ -930,7 +930,7 @@ class QuickMenu(OwnAppId, QWidget):
             self.friends_error = str(err)
             self._build()
             self.update()
-        b.call(b.core.steam_friends(force), got, failed, owner=self)
+        b.call(b.core.friends.load(force), got, failed, owner=self)
 
     def open_friends(self) -> None:
         self.view = "friends"

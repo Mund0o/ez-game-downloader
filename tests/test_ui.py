@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QPushButton
 
 from conftest import fixture_bytes, make_torrent
 from ezgd.catalog.models import Game, GameGroup
+from webclicks import click_element as _click_element
 
 CP = "text/html; charset=windows-1251"
 
@@ -583,20 +584,6 @@ def test_buttons_do_not_pass_qt_checked_flag(qtbot):
     qtbot.addWidget(banner)
     banner.add_action("Apply", lambda k="apply-key": got.append(k)).click()
     assert got == ["key", "apply-key"]
-
-
-def _click_element(qtbot, dlg, element_id: str) -> None:
-    """A real mouse click (user gesture) on an element of the pop-up's current page."""
-    from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtTest import QTest
-    rect = []
-    dlg.current.runJavaScript(
-        f"(function(){{var r=document.getElementById('{element_id}').getBoundingClientRect();"
-        f"return (r.left + r.width / 2) + ',' + (r.top + r.height / 2);}})()", 0, rect.append)
-    qtbot.waitUntil(lambda: bool(rect), timeout=10000)
-    x, y = (float(v) for v in str(rect[0]).split(","))
-    target = dlg.view.focusProxy() or dlg.view
-    QTest.mouseClick(target, Qt.LeftButton, Qt.NoModifier, QPoint(int(x), int(y)))
 
 
 def test_the_browser_opened_from_the_game_page_takes_clicks(ui, qtbot, server):

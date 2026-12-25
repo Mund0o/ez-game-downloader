@@ -29,8 +29,8 @@ def _fake_steam(core, monkeypatch):
     async def friend_open(action, f):
         opened.append((action, f["name"]))
         return "steam://…"
-    monkeypatch.setattr(core, "steam_friends", friends)
-    monkeypatch.setattr(core, "steam_friend_open", friend_open)
+    monkeypatch.setattr(core.friends, "load", friends)
+    monkeypatch.setattr(core.friends, "open_friend", friend_open)
     from ezgd.ui import window_control
     monkeypatch.setattr(window_control, "show_steam_window", lambda *a, **k: True)
     return opened
@@ -196,7 +196,7 @@ def test_invite_from_the_quick_menu(ui, qtbot, tmp_path, monkeypatch):
 
     async def friends(force=False):
         return live
-    monkeypatch.setattr(core, "steam_friends", friends)
+    monkeypatch.setattr(core.friends, "load", friends)
     a = _running(win, core, tmp_path, qtbot, "Invite Game")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
@@ -248,9 +248,9 @@ def test_our_overlay_chats_invites_and_joins_without_steam_windows(ui, qtbot, tm
 
     async def open_url(url):
         calls.append(("open", url))
-    for name, fn in (("steam_chats", chats), ("steam_chat_history", history), ("steam_chat_send", send),
-                     ("steam_invite", invite), ("steam_open", open_url)):
-        monkeypatch.setattr(core, name, fn)
+    for name, fn in (("chats", chats), ("history", history), ("send", send),
+                     ("invite", invite), ("open_url", open_url)):
+        monkeypatch.setattr(core.friends, name, fn)
     a = _running(win, core, tmp_path, qtbot, "Overlay Game")
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)
@@ -328,9 +328,9 @@ def test_steam_controller_types_in_the_chat_and_a_held_button_invites_once(ui, q
 
     async def open_url(url):
         calls.append(("open", url))
-    for name, fn in (("steam_chats", chats), ("steam_chat_history", history), ("steam_chat_send", send),
-                     ("steam_invite", invite), ("steam_open", open_url)):
-        monkeypatch.setattr(core, name, fn)
+    for name, fn in (("chats", chats), ("history", history), ("send", send),
+                     ("invite", invite), ("open_url", open_url)):
+        monkeypatch.setattr(core.friends, name, fn)
     a = _running(win, core, tmp_path, qtbot, "Keys Game")
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)
@@ -394,8 +394,8 @@ def test_switching_our_overlay_on_asks_once_in_two_lines(ui, qtbot, monkeypatch)
     async def setup():
         setups.append(1)
         return {"set_up": True, "steam_running": True, "ready": True}
-    monkeypatch.setattr(core, "steam_bridge_status", status)
-    monkeypatch.setattr(core, "steam_bridge_setup", setup)
+    monkeypatch.setattr(core.friends, "bridge_status", status)
+    monkeypatch.setattr(core.friends, "bridge_setup", setup)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.Cancel)
     box = page.widgets["own_overlay"]
     box.setChecked(True)
@@ -431,8 +431,8 @@ def test_an_invite_steam_cannot_join_has_no_join(ui, qtbot, tmp_path, monkeypatc
 
     async def open_url(url):
         calls.append(url)
-    for name, fn in (("steam_chats", chats), ("steam_chat_history", history), ("steam_open", open_url)):
-        monkeypatch.setattr(core, name, fn)
+    for name, fn in (("chats", chats), ("history", history), ("open_url", open_url)):
+        monkeypatch.setattr(core.friends, name, fn)
     a = _running(win, core, tmp_path, qtbot, "Empty Invite Game")
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)
@@ -463,7 +463,7 @@ def test_joining_a_friend_in_the_same_game_keeps_it_running(ui, qtbot, tmp_path,
     win, core, _ = ui
     opened = _fake_steam(core, monkeypatch)
     same = dict(FRIENDS, self={"playing": True, "game": "Deep Rock Galactic", "gameid": "548430"})
-    monkeypatch.setattr(core, "steam_friends", lambda force=False: _async(same))
+    monkeypatch.setattr(core.friends, "load", lambda force=False: _async(same))
     a = _running(win, core, tmp_path, qtbot, "Same Game")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)

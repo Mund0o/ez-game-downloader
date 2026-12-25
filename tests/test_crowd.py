@@ -133,14 +133,14 @@ async def test_the_app_shares_and_learns_through_the_server(core, tmp_path, monk
     from ezgd.platform import machine
     (tmp_path / "mem.json").write_text(json.dumps({"solved": [
         {"sig": SIG, "game": "Secret Game", "fixes": [FIX], "machine": {"id": machine.profile().get("id")}}]}))
-    assert await core._crowd_submit() == 1 and await core._crowd_submit() == 0      # once
+    assert await core.sharing.submit() == 1 and await core.sharing.submit() == 0      # once
     assert "Secret Game" not in json.dumps(srv.received)                             # sealed on the way
     assert srv.open(srv.received[0])["records"][0]["fix"]["gen_id"] == "trace:nvapi-off"
 
     srv.entries = [{"sig": {k: v for k, v in SIG.items() if k not in ("build", "keys")}, "fix": dict(FIX, why=""),
                     "n": 3, "last": time.time(), "vendors": {"amd": 2, "nvidia": 1}}]
-    assert await core._crowd_refresh()
-    recs = core._shared_records()
+    assert await core.sharing.refresh()
+    recs = core.sharing.records()
     assert len(recs) == 1 and recs[0]["n"] == 3
     exe = tmp_path / "Game.exe"
     exe.write_bytes(b"MZ")
@@ -149,10 +149,10 @@ async def test_the_app_shares_and_learns_through_the_server(core, tmp_path, monk
     got = tracer.recall(tmp_path / "empty.json", t, "Unreal Engine", "Another Game", shared=recs)
     assert got and got[0].fix.options == ["no_nvapi"] and "3 other computers" in got[0].why
 
-    core._crowd_file().write_bytes(FakeServer().published())                         # swapped on disk
-    assert core._shared_records() == []
+    core.sharing.file().write_bytes(FakeServer().published())                         # swapped on disk
+    assert core.sharing.records() == []
     core.settings.set("share_knowledge", False)
-    assert await core._crowd_submit() == 0 and not await core._crowd_refresh()
+    assert await core.sharing.submit() == 0 and not await core.sharing.refresh()
 
 
 def test_links_planted_in_the_synced_folder_are_never_followed(tmp_path):

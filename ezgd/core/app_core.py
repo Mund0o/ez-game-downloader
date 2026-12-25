@@ -24,8 +24,13 @@ from ezgd.platform import IS_WINDOWS
 from ezgd.catalog.models import DownloadMethod, Game
 from ezgd.catalog.normalize import dedup_key
 from ezgd.core.fsutil import dir_size, free_space, install_estimate, is_within, safe_dirname
+from ezgd.core.fsutil import save_json as _save_json
+from ezgd.core.app_updates import AppUpdates
+from ezgd.core.friends import SteamFriends
+from ezgd.core.game_updates import GameUpdates
 from ezgd.core.logging_setup import set_level
 from ezgd.core.settings import SettingsStore, download_folder
+from ezgd.core.sharing import SharedFixes
 from ezgd.database.db import Database
 from ezgd.database.repositories import (CreatedPathsRepository, CustomSourceRepository, DownloadRepository,
                                         ExtractionRepository, GameRepository, HttpCacheRepository, LibraryRepository,
@@ -154,21 +159,6 @@ def _exe_ticks(pids: list[int]) -> int | None:
             continue
     return total if found else None
 
-def _save_json(path: Path, data) -> None:
-    """A state file (fix outcomes, follow-ups, checks …), written whole or not at all: written in place, one cut
-    short — often by the very crash that ended a game and froze the computer — read back as empty, and its
-    history was gone."""
-    import secrets
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")      # (unique: threads write these too)
-    try:
-        tmp.write_text(json.dumps(data), "utf-8")
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 class AppCore:
     def __init__(self, paths: AppPaths, *, allow_private_network: bool = False,
                  transport=None, enable_torrents: bool = True, torrent_overrides: dict | None = None):
@@ -185,6 +175,7 @@ class AppCore:
         self._attempt = None
         self.db: Database | None = None
         self.started = False
+        self._library_order, self._wishlist_order = asyncio.Lock(), asyncio.Lock()
 
     def set_emitter(self, emit: Emit) -> None:
         self._emit = emit
@@ -223,6 +214,7 @@ class AppCore:
                                             overrides={"pixeldrain.com": 0.5})
         self.client = SafeHttpClient(timeout=s.http_timeout_seconds, allow_private=self.allow_private,
                                      rate_limiter=self.rate_limiter, transport=self._transport)
+        self.app_updates = AppUpdates(self.paths, self.settings, self.client, self.emit)
         self.fetcher = CachedFetcher(self.client, self.http_cache, default_ttl=s.cache_ttl_minutes * 60)
         adapters = [cls(self.fetcher) for cls in ADAPTER_CLASSES.values()]
         for row in self.custom_sources.all():               # sites the user added (see ezgd.sources.custom)
@@ -255,12 +247,19 @@ class AppCore:
         from ezgd.library.brain import Brain
         self.brain = Brain(self)
         self.library.before_play = self.brain.before_play
-        self._friends_cache: tuple[str, dict] | None = None     # (key, steam_friends answer)
+        self.friends = SteamFriends(self.settings, self.library, self.client)
+        self.sharing = SharedFixes(self.paths, self.settings, self.client, memory=lambda: self._memory_path(),
+                                   attempts=lambda: self._attempts_path(), soon=self._soon)
         self.post = PostProcessor(self.library_repo, self.extraction_repo, self.games, self.settings, self.emit,
                                   created=self.created_paths)
+        self.game_updates = GameUpdates(self.settings, self.library, self.games, self.registry, self.post, self.emit,
+                                        prepare=lambda *x: self.prepare_download(*x),
+                                        start=lambda *x, **k: self.start_prepared(*x, **k),
+                                        extractions=lambda eid: self._extraction_records(eid))
         self.post.choose_executable = self.library.auto_executable
         self.post.on_ready = lambda eid: self._soon(self.check_new_game(eid))
         self.post.before_update = self.library.backup_saves
+        self.post.is_running = lambda eid: self.library.is_running(eid)
         self.library.on_game_exit = self._game_exited
         self._freezes: dict[int, dict] = {}            # games that seem / were said to be frozen: their threads
         self._cpu_hist: dict[int, list] = {}           # running games' processor time (the freeze watch)
@@ -292,17 +291,17 @@ class AppCore:
         try:                     # games installed before update checks: their version from the archive names
             for e in self.library.repo.all():
                 if e.game_id and not (e.release or {}).get("version"):
-                    self._ensure_release(e)
+                    self.game_updates.ensure_release(e)
         except Exception:
             log.exception("could not work out installed versions")
         from ezgd.sources import parsing
         self._bg_tasks = [asyncio.create_task(parsing.warm_up()), asyncio.create_task(self._resume_installs()),
                           asyncio.create_task(self.resume_browser_imports()),
-                          asyncio.create_task(self._game_updates_loop()),
+                          asyncio.create_task(self.game_updates.run()),
                           asyncio.create_task(self._wishlist_loop()),
-                          asyncio.create_task(self._app_update_loop()),
-                          asyncio.create_task(self._crowd_loop())]
-        await asyncio.to_thread(self._forget_old_sharing)
+                          asyncio.create_task(self.app_updates.run()),
+                          asyncio.create_task(self.sharing.run())]
+        await asyncio.to_thread(self.sharing.forget_old_way)
         self.started = True
         self._bg_tasks.append(asyncio.create_task(self._resume_diagnosis()))
         log.info("core started (db schema v%d, %d cached games)", db.schema_version, self.games.count())
@@ -694,7 +693,8 @@ class AppCore:
 
     # -------------------------------------------------------------- library
     async def library_entries(self) -> list[LibraryEntry]:
-        return await asyncio.to_thread(self.library.all)
+        async with self._library_order:      # answered in the order asked: an older list never replaces a newer one
+            return await asyncio.to_thread(self.library.all)
 
     async def _after_download(self, task, content) -> None:
         entry = await self.post.on_download_completed(task, content)
@@ -779,7 +779,7 @@ class AppCore:
             return
         from ezgd.platform.steambridge import BridgeError
         try:
-            r = await self._bridge().guard_guide(sorted(want))
+            r = await self.friends.bridge.guard_guide(sorted(want))
         except BridgeError as exc:
             self._guide_retry = now + self.GUIDE_RENEW
             if want != getattr(self, "_guide_failed", None):
@@ -808,7 +808,7 @@ class AppCore:
             return False
         from ezgd.platform.steambridge import BridgeError
         try:
-            st = await self._bridge().overlay_state(sorted(ids))
+            st = await self.friends.bridge.overlay_state(sorted(ids))
         except BridgeError:
             return False
         passed = st.get("passed", -1)
@@ -825,7 +825,7 @@ class AppCore:
                                "again).")
         from ezgd.platform.steambridge import BridgeError
         try:
-            r = await self._bridge().show_overlay(sorted(ids))
+            r = await self.friends.bridge.show_overlay(sorted(ids))
         except BridgeError as exc:
             raise RuntimeError(str(exc)) from None
         if r not in ("opened", "open"):
@@ -2438,7 +2438,7 @@ class AppCore:
             except OSError:
                 log.exception("could not store verified launch profile")
         if attempt and (worked or recent[-1].get("scope")) and self._matches_repair(entry_id, attempt):
-            self._publish_memory()
+            self.sharing.publish_soon()
         if not worked and attempt:
             from ezgd.library import tracer
             tracer.forget(self._memory_path(), e.title, float(recent[-1].get("started", recent[-1]["at"])))
@@ -3111,150 +3111,13 @@ class AppCore:
         attempt = getattr(self, "_attempt", None)
         tracer.remember(self._memory_path(), first, engine, title, fixes, overrides, labels, attempt=attempt)
         if not attempt:
-            self._publish_memory()
+            self.sharing.publish_soon()
 
     def _recall(self, cur, engine, e) -> list:
         """Failures solved before that look like ``cur`` (this computer's memory and everyone's)."""
         from ezgd.library import tracer
-        return tracer.recall(self._memory_path(), cur, engine, e.title, self._shared_records(),
+        return tracer.recall(self._memory_path(), cur, engine, e.title, self.sharing.records(),
                              protons=self.library.protons(), current=self.library._proton_for(e))
-
-    # ------------------------------------------------------------ everyone's knowledge (ezgd.library.crowd)
-    CROWD_EVERY = 12 * 3600              # the published knowledge is fetched (and unsent reports sent) this often
-
-    def _crowd_on(self) -> bool:
-        from ezgd.core import crowd_keys
-        return bool(self.settings.settings.share_knowledge and crowd_keys.SERVER and crowd_keys.ENCRYPT_KEY
-                    and crowd_keys.SIGN_KEY and os.environ.get("EZGD_CROWD", "1") != "0")   # (tests: never the real one)
-
-    def _crowd_file(self) -> Path:
-        return self.paths.data / "crowd_knowledge.json"
-
-    def _shared_records(self) -> list[dict]:
-        """What everyone solved: the server's signed knowledge (its signature checked again whenever it is read)."""
-        from ezgd.core import crowd_keys
-        from ezgd.library import crowd
-        if not self.settings.settings.share_knowledge:
-            return []
-        f = self._crowd_file()
-        try:
-            stamp = f.stat().st_mtime
-        except OSError:
-            return []
-        cached = getattr(self, "_crowd_cache", None)
-        if cached and cached[0] == stamp:
-            return cached[1]
-        doc = crowd.verify(f.read_bytes(), crowd_keys.SIGN_KEY)
-        recs = crowd.records_from(doc) if doc else []
-        self._crowd_cache = (stamp, recs)
-        return recs
-
-    def _publish_memory(self) -> None:
-        """A failure was solved: share it (anonymous, sealed for the server — crowd.py), in the background."""
-        if self._crowd_on():
-            self._soon(self._crowd_submit())
-
-    async def _crowd_submit(self) -> int:
-        """Send what this computer solved and has not sent yet; returns how many records the server kept."""
-        from ezgd.core import crowd_keys
-        from ezgd.library import crowd, tracer
-        from ezgd.platform import machine
-        if not self._crowd_on():
-            return 0
-        lock = getattr(self, "_crowd_lock", None)
-        if lock is None:
-            lock = self._crowd_lock = asyncio.Lock()
-        async with lock:
-            sent_file = self.paths.data / "crowd_sent.json"
-            sent = crowd.load_sent(sent_file)
-            solved = tracer._load_memory(self._memory_path())["solved"]
-            rows = repair_reports.load(self._attempts_path())
-            eligible = crowd.confirmed(solved, rows)
-            records, ids = crowd.reports(eligible, machine.profile(), sent)
-            if script_repair.SUPER_DEEP_READY and self.settings.settings.share_super_deep_outcomes:
-                votes, vote_ids = crowd.votes(rows, sent)
-                records.extend(votes)
-                ids.extend(vote_ids)
-            if not records:
-                return 0
-            body = json.dumps(crowd.seal({"v": 1, "records": records[:20]}, crowd_keys.ENCRYPT_KEY)).encode()
-            try:
-                res = await self.client.fetch(crowd_keys.SERVER.rstrip("/") + "/v1/report", method="POST",
-                                              content=body, headers={"Content-Type": "application/json"},
-                                              max_bytes=64 * 1024, polite=False)
-            except Exception as exc:
-                log.info("sharing what was solved failed: %s", exc)
-                return 0
-            if res.status != 200:
-                log.info("the knowledge server answered HTTP %s", res.status)
-                return 0
-            try:
-                kept = int(json.loads(res.content).get("kept") or 0)
-            except (ValueError, AttributeError, TypeError):
-                kept = 0
-            # Older servers ignore scope votes. Retry unacknowledged batches after upgrade.
-            if not any("scope" in r for r in records[:20]) or kept == len(ids[:20]):
-                crowd.save_sent(sent_file, sent | set(ids[:20]))
-            log.info("shared %d solved failure(s) (anonymous, sealed for the server)", kept)
-            return kept
-
-    async def _crowd_refresh(self) -> bool:
-        """Fetch everyone's knowledge; kept only when the server's signature is valid."""
-        from ezgd.core import crowd_keys
-        from ezgd.library import crowd
-        if not self._crowd_on():
-            return False
-        try:
-            res = await self.client.fetch(crowd_keys.SERVER.rstrip("/") + "/v1/knowledge",
-                                          max_bytes=crowd.MAX_KNOWLEDGE, polite=False)
-        except Exception as exc:
-            log.info("fetching everyone's knowledge failed: %s", exc)
-            return False
-        if res.status != 200 or crowd.verify(res.content, crowd_keys.SIGN_KEY) is None:
-            log.warning("the knowledge download was refused (HTTP %s, or not signed by the server)", res.status)
-            return False
-        f = self._crowd_file()
-        tmp = f.with_name(f".{f.name}.tmp")
-        tmp.write_bytes(res.content)
-        os.replace(tmp, f)
-        return True
-
-    async def _crowd_loop(self) -> None:
-        await asyncio.sleep(60)                         # (out of the way of the start)
-        while True:
-            try:
-                if await self._crowd_refresh():
-                    await self._crowd_submit()
-            except Exception:
-                log.exception("everyone's knowledge: update failed")
-            await asyncio.sleep(self.CROWD_EVERY)
-
-    async def crowd_status(self) -> dict:
-        """For Settings: whether sharing works, and how much everyone's knowledge holds."""
-        from ezgd.core import crowd_keys
-        recs = await asyncio.to_thread(self._shared_records)
-        try:
-            updated = self._crowd_file().stat().st_mtime
-        except OSError:
-            updated = None
-        return {"server": bool(crowd_keys.SERVER), "on": self._crowd_on(), "entries": len(recs), "updated": updated}
-
-    def _forget_old_sharing(self) -> None:
-        """Before 0.5.8 the knowledge went to the synced folder (with a sharing code): this computer's file and its
-        code are removed."""
-        try:
-            (self.paths.config / "knowledge-code").unlink(missing_ok=True)
-            sync = self.settings.settings.save_sync_dir
-            if sync:
-                from ezgd.platform import machine
-                d = Path(sync) / "EZ Game knowledge"
-                me = machine.profile().get("id") or "this"
-                for name in (f"{me}.ezk", f"{me}.json"):
-                    p = d / name
-                    if p.is_file() and not p.is_symlink():
-                        p.unlink()
-        except OSError:
-            pass
 
     def _good_run_path(self, entry_id: int) -> Path:
         d = self.library.paths.data / "investigations"
@@ -4841,163 +4704,6 @@ class AppCore:
             raise SourceError("There is no interrupted install to finish for this game (or its archive is gone).")
         return await self.extract_entry(entry_id, info["archive"], info["dest"])
 
-    # ------------------------------------------------------------- game updates
-    GAME_UPDATES_EVERY = 6 * 3600
-
-    def _ensure_release(self, e: LibraryEntry) -> dict:
-        """Games installed before update checks existed: what is installed, from their archives' names."""
-        from ezgd.library import updates
-        if (e.release or {}).get("version"):
-            return e.release
-        names = [Path(r["archive"]).name for r in self._extraction_records(e.id)]
-        g = self.games.get(e.game_id) if e.game_id else None
-        rel = updates.installed_release(names, g.version if g else None)
-        if rel:
-            rel["assumed"] = rel.get("from") == "page"
-            e.release = {**(e.release or {}), **rel}
-            self.library.repo.update(e)
-        return e.release or {}
-
-    async def check_game_updates(self, entry_id: int | None = None, manual: bool = False) -> list[dict]:
-        """Re-read installed games' pages and compare versions. ``manual``: the user asked (every source is read;
-        in the background only sources that allow it)."""
-        from ezgd.library import updates
-        entries = [self.library.get(entry_id)] if entry_id is not None else await asyncio.to_thread(self.library.all)
-        out = []
-        to_update: list[tuple[int, Game]] = []
-        for e in entries:
-            if not e.game_id or e.status not in (LibraryStatus.INSTALLED, LibraryStatus.EXTRACTED):
-                continue
-            g = self.games.get(e.game_id)
-            adapter = self.registry.adapters.get(g.source) if g else None
-            if g is None or adapter is None or not self.registry.enabled.get(adapter.id, True):
-                continue
-            if not manual and not adapter.info.background_ok:
-                continue
-            rel = self._ensure_release(e)
-            if not rel.get("version"):
-                continue
-            try:
-                fresh = await self.registry.details(g)
-            except Exception as exc:
-                log.info("update check of %s failed: %s", e.title, exc)
-                out.append({"entry_id": e.id, "title": e.title, "error": str(exc)})
-                continue
-            latest = updates.parse_version(fresh.version) or fresh.version
-            new = updates.checked(rel, latest, fresh.updated_at)
-            if rel.get("assumed") and not rel.get("checked_at"):
-                # the installed version was only known from the page: this first look is the baseline
-                new["version"] = new.get("latest") or new.get("version")
-                new["status"] = updates.CURRENT
-            e = self.library.get(e.id)
-            auto = (new["status"] == updates.UPDATE and self.settings.settings.auto_update_games
-                    and not (e.release or {}).get("updating") and (e.release or {}).get("auto_tried") != new.get("latest"))
-            if auto:
-                new["auto_tried"] = new.get("latest")
-                new["notified"] = new.get("latest")         # (the automatic update says so itself)
-                to_update.append((e.id, fresh))
-            elif (e.release or {}).get("auto_tried"):
-                new["auto_tried"] = e.release["auto_tried"]
-            if new["status"] == updates.UPDATE and new.get("notified") != new.get("latest"):
-                new["notified"] = new.get("latest")
-                self.emit("notify", ("Update available", f"{e.title}: version {new['latest']} is out on "
-                                                         f"{adapter.info.name} (you have {new['version']}). Open the "
-                                                         "game in your Library to update — your saves are kept.",
-                                     {"library": e.id}))
-            if (e.release or {}).get("updating"):
-                new["updating"] = True
-                new["update_started_at"] = e.release.get("update_started_at")
-            e.release = new
-            self.library.repo.update(e)
-            self.emit("library_changed", e.id)
-            out.append({"entry_id": e.id, "title": e.title, "status": new["status"],
-                        "installed": new.get("version"), "latest": new.get("latest"),
-                        "text": updates.describe(new)})
-        for eid, fresh in to_update:
-            try:
-                await self.auto_update_game(eid, fresh)
-            except Exception as exc:                   # one game failing must not stop the others
-                log.warning("automatic update of entry %s failed: %s", eid, exc)
-        return out
-
-    async def auto_update_game(self, entry_id: int, game: Game) -> dict | None:
-        """Automatic game updates (Settings → Advanced settings → Updates & saves): download the new version from the game's page and install
-        it over the old one — the same path as pressing Update (saves backed up first). Only in-app downloads
-        (torrent preferred, it resumes); a running game, browser-only links or multi-part sets are left to the user
-        (they get the usual "update available" message)."""
-        from ezgd.catalog.models import MethodKind
-        from ezgd.installation.volumes import volume_info
-        e = self.library.get(entry_id)
-        latest = (e.release or {}).get("latest") or game.version or "a new version"
-
-        def tell(why: str) -> None:
-            self.emit("notify", ("Update available", f"{e.title}: version {latest} is out — {why} Open the game in "
-                                                     "your Library to update it.", {"library": e.id}))
-        if self.library.is_running(entry_id):
-            tell("it was not updated automatically because it is running.")
-            return None
-        methods = list(enumerate(game.download_methods or []))
-        usable = [(i, m) for i, m in methods if m.supported and m.kind in (MethodKind.TORRENT, MethodKind.DIRECT)
-                  and volume_info(m.file_name or m.label.split("—")[-1].strip()) is None]
-        usable.sort(key=lambda im: 0 if im[1].kind == MethodKind.TORRENT else 1)
-        if not usable:
-            tell("its page only offers downloads that need a browser (or come in parts).")
-            return None
-        info = await self.begin_game_update(entry_id)
-        last_error = None
-        for idx, _m in usable:
-            try:
-                prep = await self.prepare_download(game.id, idx)
-            except Exception as exc:                    # this mirror did not resolve: the next one
-                last_error = exc
-                continue
-            s = self.settings.settings
-            game_dir = Path(s.install_dir or Path.home() / "Games") / safe_dirname(game.title)
-            dest = game_dir if s.downloads_in_game_folder else Path(s.download_dir or Path.home() / "Downloads")
-            snap = await self.start_prepared(prep["token"], str(dest), auto_extract=True)
-            log.info("automatic update of %s to %s started (download %s)", e.title, latest, snap.get("id"))
-            self.emit("notify", ("Updating " + e.title, f"Version {latest} is downloading by itself and will be "
-                                 "installed over your game — your saves are backed up first.", {"library": e.id}))
-            return {**info, "download": snap}
-        await self.cancel_game_update(entry_id)
-        tell(f"the automatic download did not start ({last_error}).")
-        return None
-
-    async def _game_updates_loop(self) -> None:
-        await asyncio.sleep(180)
-        while True:
-            if self.settings.settings.check_game_updates:
-                try:
-                    await self.check_game_updates()
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    log.exception("game update check failed")
-            await asyncio.sleep(self.GAME_UPDATES_EVERY)
-
-    async def begin_game_update(self, entry_id: int) -> dict:
-        """The user wants the new version: the next download (or import) of this game goes over the installed one."""
-        e = self.library.get(entry_id)
-        if not e.game_id:
-            raise SourceError("This game is not linked to a game page, so the app cannot download its update.")
-        if self.library.is_running(entry_id):
-            raise SourceError("Quit the game before updating it.")
-        rel = dict(e.release or {})
-        rel["updating"] = True
-        rel["update_started_at"] = time.time()
-        e.release = rel
-        self.library.repo.update(e)
-        self.emit("library_changed", e.id)
-        dest = await asyncio.to_thread(self.post.update_dest, e)
-        return {"entry_id": e.id, "game_id": e.game_id, "title": e.title, "dest": str(dest) if dest else None,
-                "installed": rel.get("version"), "latest": rel.get("latest")}
-
-    async def cancel_game_update(self, entry_id: int) -> None:
-        e = self.library.get(entry_id)
-        e.release = {k: v for k, v in (e.release or {}).items() if k not in ("updating", "update_started_at")}
-        self.library.repo.update(e)
-        self.emit("library_changed", e.id)
-
     # ------------------------------------------------------------- wishlist
     WISHLIST_EVERY = 6 * 3600
     WISHLIST_PER_ROUND = 40
@@ -5040,7 +4746,8 @@ class AppCore:
                 merged = [fresh.pop(m["game_id"], m) for m in it["matches"]] + list(fresh.values())
                 out.append({**it, "matches": merged, "status": wl.status_of(merged, lib), "in_library": lib})
             return out
-        return await asyncio.to_thread(build)
+        async with self._wishlist_order:
+            return await asyncio.to_thread(build)
 
     async def wishlist_keys(self) -> dict:
         rows = self.wishlist_repo.all()
@@ -5054,145 +4761,6 @@ class AppCore:
         for r in res:
             r["wishlisted"] = r["appid"] in keys["apps"]
         return res
-
-    # ------------------------------------------------------------ Steam friends (quick menu, couch mode)
-    FRIENDS_TTL = 25.0                       # seconds a fetched friends list is reused (both views ask often)
-
-    async def steam_friends(self, force: bool = False) -> dict:
-        """Steam friends with their live status (see platform.steamfriends)."""
-        from ezgd.platform import steamfriends
-        key = self.settings.settings.steam_web_api_key
-        bridged = bool(self.settings.settings.own_overlay)
-        cached = self._friends_cache
-        if cached is not None and not force and cached[0] == (key, bridged) and \
-                time.time() - cached[1]["at"] < self.FRIENDS_TTL:
-            return cached[1]
-        if bridged:                     # our overlay: the Steam client's own list — live, without a Web API key
-            from ezgd.platform.steambridge import BridgeError
-            try:
-                raw = await self._bridge().friends()
-                me = steamfriends.my_steamid(self.library.steam_root()) or ""
-                data = steamfriends.from_client_list(raw, me)
-                self._friends_cache = ((key, bridged), data)
-                return data
-            except BridgeError as exc:
-                log.info("Steam friends: the Steam client did not answer (%s) — the Web API instead", exc)
-        try:
-            data = await steamfriends.load(self.client, self.library.steam_root(), key)
-        except steamfriends.FriendsError as exc:
-            raise RuntimeError(str(exc)) from None
-        self._friends_cache = ((key, bridged), data)
-        return data
-
-    # ------------------------------------------------------------ our overlay: the Steam client bridge
-    def _bridge(self):
-        if getattr(self, "_steam_bridge", None) is None:
-            from ezgd.platform.steambridge import Bridge
-            self._steam_bridge = Bridge()
-        return self._steam_bridge
-
-    async def steam_bridge_status(self) -> dict:
-        """Is the Steam client bridge set up (debugging switched on) and answering?"""
-        from ezgd.platform import steam as steam_mod, steambridge
-        root = self.library.steam_root()
-        running = await asyncio.to_thread(steam_mod.is_steam_running)
-        ready = await self._bridge().ready() if running else False
-        return {"set_up": steambridge.switched_on(root), "steam_running": running, "ready": ready}
-
-    async def steam_bridge_setup(self) -> dict:
-        """The player agreed (Settings → Our overlay): switch Steam's debugging interface on and restart Steam once
-        so it takes effect — never while a game is running."""
-        from ezgd.platform import steam as steam_mod, steambridge
-        root = self.library.steam_root()
-        if root is None:
-            raise SourceError("Steam was not found on this computer.")
-        running = await asyncio.to_thread(steam_mod.is_steam_running)
-        if running and await self._bridge().ready():
-            steambridge.switch_on(root)                  # (already answering: nothing to restart)
-            return await self.steam_bridge_status()
-        if running and self.library.running_ids():
-            raise SourceError("Close your game first — Steam has to restart once.")
-        steambridge.switch_on(root)
-        if running:
-            log.info("our overlay: restarting Steam once to switch its debugging interface on")
-            if not await asyncio.to_thread(steam_mod.shutdown_steam):
-                raise SourceError("Steam did not close. Close it yourself (Steam → Exit) and start it again.")
-        await asyncio.to_thread(self.library.start_steam)
-        for _ in range(60):                              # (Steam's friends page is up a little after Steam)
-            if await self._bridge().ready():
-                break
-            await asyncio.sleep(1)
-        return await self.steam_bridge_status()
-
-    async def steam_bridge_off(self) -> None:
-        from ezgd.platform import steambridge
-        steambridge.switch_off(self.library.steam_root())
-        await self._bridge().close()
-
-    async def steam_chats(self) -> dict:
-        """Your game and every Steam chat (unread, last message, an invite you got) — for our overlay."""
-        from ezgd.platform.steambridge import BridgeError
-        try:
-            return await self._bridge().state()
-        except BridgeError as exc:
-            raise RuntimeError(str(exc)) from None
-
-    async def steam_chat_history(self, accountid: int, limit: int = 40) -> list[dict]:
-        from ezgd.platform.steambridge import BridgeError
-        try:
-            return await self._bridge().history(accountid, limit)
-        except BridgeError as exc:
-            raise RuntimeError(str(exc)) from None
-
-    async def steam_chat_send(self, accountid: int, text: str) -> None:
-        from ezgd.platform.steambridge import BridgeError
-        try:
-            await self._bridge().send(accountid, text)
-        except BridgeError as exc:
-            raise RuntimeError(str(exc)) from None
-        log.info("our overlay: message sent")
-
-    async def steam_invite(self, accountid: int) -> str:
-        """One click: Steam's own "Invite to Game" for the game you are in (lobby or connect string). Invites that
-        keep coming to the same friend wait out a growing cool-down (steambridge.InviteLimiter)."""
-        from ezgd.platform.steambridge import BridgeError, InviteLimiter
-        if getattr(self, "_invite_limit", None) is None:
-            self._invite_limit = InviteLimiter()
-        no = self._invite_limit.refusal(int(accountid), time.monotonic())
-        if no:
-            raise RuntimeError(no)
-        try:
-            how = await self._bridge().invite(accountid)
-        except BridgeError as exc:
-            raise RuntimeError(str(exc)) from None
-        self._invite_limit.sent(int(accountid), time.monotonic())
-        log.info("our overlay: invite sent (%s)", how)
-        return how
-
-    async def steam_open(self, url: str) -> None:
-        """A steam:// link (join a lobby, accept an invite) handed to Steam inside the client — no window."""
-        from ezgd.platform.steambridge import BridgeError, allowed_url
-        if not allowed_url(url):
-            raise ValueError("Only Steam's join, chat and profile links are opened.")
-        try:
-            await self._bridge().open_url(url)
-        except BridgeError:
-            from ezgd.platform import steam as steam_mod
-            await asyncio.to_thread(steam_mod.open_steam_url, url)
-
-    async def steam_friend_open(self, action: str, friend: dict) -> str:
-        """chat | invite | join | launch | profile: hand the friend's Steam link to Steam (invite: their chat — Steam
-        has no link that sends an invite; its friends list does, from the menu by their name)."""
-        from ezgd.platform import steam as steam_mod, steamfriends
-        url = {"chat": lambda f: steamfriends.chat_url(f["steamid"]),
-               "invite": lambda f: steamfriends.chat_url(f["steamid"]),
-               "profile": lambda f: steamfriends.profile_url(
-            f["steamid"]), "join": steamfriends.join_url, "launch": steamfriends.launch_url}[action](friend)
-        if not url:
-            raise RuntimeError("Nothing to join right now." if action == "join" else "Steam has no game to start.")
-        await asyncio.to_thread(steam_mod.open_steam_url, url)
-        log.info("Steam friends: %s %s", action, friend.get("name", ""))
-        return url
 
     async def wishlist_add(self, steam_app_id: int | None = None, title: str | None = None,
                            game_id: str | None = None) -> dict:
@@ -5688,126 +5256,6 @@ class AppCore:
                 changed = True
         if changed:
             findings.sort(key=lambda f: -f["confidence"])
-
-    # ------------------------------------------------------------- app updates (GitHub releases)
-    APP_UPDATE_EVERY = 24 * 3600
-
-    def _app_update_path(self) -> Path:
-        return self.paths.data / "app-update.json"
-
-    def _app_update_state(self) -> dict:
-        try:
-            d = json.loads(self._app_update_path().read_text("utf-8"))
-            return d if isinstance(d, dict) else {}
-        except (OSError, ValueError):
-            return {}
-
-    def _save_app_update_state(self, d: dict) -> None:
-        try:
-            _save_json(self._app_update_path(), d)
-        except OSError:
-            pass
-
-    async def app_update_status(self) -> dict:
-        from ezgd import __version__
-        from ezgd.core import selfupdate
-        st = self._app_update_state()
-        app = selfupdate.install_dir()
-        staged = bool(not IS_WINDOWS and app and selfupdate.staged_version(app) and st.get("staged_version"))
-        return {**st, "current": __version__, "repo": self.settings.settings.update_repo or selfupdate.DEFAULT_REPO,
-                "packaged": app is not None, "install_dir": str(app) if app else None, "staged": staged,
-                "can_install": app is not None and os.name != "nt"}
-
-    async def set_update_repo(self, text: str) -> str:
-        from ezgd.core import selfupdate
-        repo = selfupdate.parse_repo(text) if (text or "").strip() else ""
-        if repo.lower() == selfupdate.DEFAULT_REPO.lower():
-            repo = ""                                   # the official repository is the default; store nothing
-        self.settings.set("update_repo", repo)
-        return repo or selfupdate.DEFAULT_REPO
-
-    async def check_app_update(self, manual: bool = True) -> dict:
-        from ezgd.core import selfupdate
-        info = await selfupdate.check(self.client, self.settings.settings.update_repo or selfupdate.DEFAULT_REPO)
-        st = self._app_update_state()
-        st.update(last_check=time.time(), latest=info)
-        if info["newer"] and st.get("notified") != info["version"]:
-            st["notified"] = info["version"]
-            self.emit("notify", ("App update available", f"EZ Game Downloader {info['version']} is out (you have "
-                                                         f"{info['current']}). Settings installs it.",
-                                 {"app_update": True}))
-        self._save_app_update_state(st)
-        self.emit("app_update", info)
-        return info
-
-    async def _app_update_loop(self) -> None:
-        await asyncio.sleep(60)
-        try:
-            from ezgd.core import selfupdate
-            await asyncio.to_thread(selfupdate.cleanup_previous, selfupdate.install_dir())
-        except Exception:
-            log.exception("removing the previous version failed")
-        while True:
-            s = self.settings.settings
-            if s.check_app_updates and \
-                    time.time() - self._app_update_state().get("last_check", 0) > self.APP_UPDATE_EVERY - 60:
-                try:
-                    await self.check_app_update(manual=False)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    log.info("app update check failed: %s", exc)
-            await asyncio.sleep(3600)
-
-    async def download_app_update(self) -> dict:
-        """Download, verify (SHA-256) and unpack the latest release next to the app; installing needs a restart."""
-        from ezgd.core import selfupdate
-        if IS_WINDOWS:
-            raise SourceError("Download the Windows EXE from the release page to update this copy.")
-        app = selfupdate.install_dir()
-        if app is None:
-            raise SourceError("This copy runs from source code — update it with git/pip, or use a packaged build.")
-        info = await self.check_app_update()
-        if not info["newer"]:
-            raise SourceError(f"You already have the newest version ({info['current']}).")
-        last = [0.0]
-
-        def progress(got: int, total: int) -> None:
-            now = time.monotonic()
-            if now - last[0] > 0.3 or got == total:
-                last[0] = now
-                self.emit("app_update_progress", {"received": got, "total": total, "status": "downloading"})
-        try:
-            archive = await selfupdate.download(self.client, info, self.paths.updates, progress)
-            self.emit("app_update_progress", {"received": 1, "total": 1, "status": "unpacking"})
-            try:
-                await asyncio.to_thread(selfupdate.stage, archive, app, info["version"])
-            finally:
-                archive.unlink(missing_ok=True)
-        except selfupdate.UpdateError as exc:
-            self.emit("app_update_progress", {"status": "failed", "error": str(exc)})
-            raise SourceError(str(exc)) from exc
-        st = self._app_update_state()
-        st["staged_version"] = info["version"]
-        self._save_app_update_state(st)
-        self.emit("app_update_progress", {"received": 1, "total": 1, "status": "ready"})
-        log.info("app update %s downloaded, verified and unpacked", info["version"])
-        return info
-
-    async def install_app_update(self, argv: list[str]) -> None:
-        """Start the swap script; the UI quits the app right after this returns."""
-        from ezgd.core import selfupdate
-        app = selfupdate.install_dir()
-        if app is None:
-            raise SourceError("This copy runs from source code.")
-        try:
-            await asyncio.to_thread(selfupdate.schedule_swap, app, self.paths.data, self.paths.logs,
-                                    selfupdate.relaunch_args(argv))
-        except selfupdate.UpdateError as exc:
-            raise SourceError(str(exc)) from exc
-        st = self._app_update_state()
-        st.pop("staged_version", None)
-        self._save_app_update_state(st)
 
     # ------------------------------------------------------------ ad blocklist
     ADBLOCK_CHECK_EVERY = 24 * 3600          # ask GitHub at most once a day (conditional request)

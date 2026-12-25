@@ -1409,7 +1409,7 @@ class LibraryPage(QWidget):
                                "your installed game while keeping saves and fixes.")
             b.add_action("Open game page", lambda: self._open_update_page(e), "external")
             b.add_action("Cancel", lambda: self.bridge.call(
-                self.bridge.core.cancel_game_update(e.id), lambda _r: self.load(), owner=self), "close")
+                self.bridge.core.game_updates.cancel(e.id), lambda _r: self.load(), owner=self), "close")
             return b
         if st == "update":
             b = Banner("warning", f"Update available: {rel.get('latest')} (installed: {rel.get('version')}). "
@@ -1433,7 +1433,7 @@ class LibraryPage(QWidget):
                 self.actions.toasts.show("Update available" if r["status"] == "update" else "Checked", r["text"],
                                          "success" if r["status"] == "update" else "info")
             self.load()
-        self.bridge.call(self.bridge.core.check_game_updates(e.id, True), done,
+        self.bridge.call(self.bridge.core.game_updates.check(e.id, True), done,
                          lambda err: self.actions.fail("Update check", err), owner=self)
 
     def _check_all_updates(self) -> None:
@@ -1447,14 +1447,14 @@ class LibraryPage(QWidget):
             else:
                 self.actions.toasts.show("Everything is up to date", f"{len(res)} game(s) checked.")
             self.load()
-        self.bridge.call(self.bridge.core.check_game_updates(None, True), done,
+        self.bridge.call(self.bridge.core.game_updates.check(None, True), done,
                          lambda err: self.actions.fail("Update check", err), owner=self)
 
     def _start_update(self, e) -> None:
         def begun(info: dict) -> None:
             self.load()
             self._open_update_page(e, info)
-        self.bridge.call(self.bridge.core.begin_game_update(e.id), begun,
+        self.bridge.call(self.bridge.core.game_updates.begin(e.id), begun,
                          lambda err: self.actions.fail("Update", err), owner=self)
 
     def _open_update_page(self, e, info: dict | None = None) -> None:

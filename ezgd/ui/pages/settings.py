@@ -226,7 +226,7 @@ class SettingsPage(QWidget):
 
         def go() -> None:
             self.actions.toasts.show("Our overlay", "Setting it up — Steam restarts once…")
-            self.bridge.call(self.bridge.core.steam_bridge_setup(),
+            self.bridge.call(self.bridge.core.friends.bridge_setup(),
                              lambda st: (self._save("own_overlay", True),
                                          self.actions.toasts.show("Our overlay is on", "Chats and invites are in the "
                                                                   "quick menu.", "success")) if st.get("ready") else
@@ -241,7 +241,7 @@ class SettingsPage(QWidget):
             r = QMessageBox.question(self, "Our overlay", "\n".join(FIRST_TIME),
                                      QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Ok)
             go() if r == QMessageBox.Ok else undo()
-        self.bridge.call(self.bridge.core.steam_bridge_status(), checked, undo, owner=self)
+        self.bridge.call(self.bridge.core.friends.bridge_status(), checked, undo, owner=self)
 
     # ---------------------------------------------------------- building rows
     def _section(self, place: str, title: str, text: str = "") -> Section:
@@ -742,7 +742,7 @@ class SettingsPage(QWidget):
         """What only the core knows: your own sites, and the state of the lists and versions shown here."""
         core = self.bridge.core
         self.bridge.call(core.get_sources(), self.load_custom_sources, owner=self)
-        self.bridge.call(core.app_update_status(), self._app_status, owner=self)
+        self.bridge.call(core.app_updates.status(), self._app_status, owner=self)
         if not IS_WINDOWS:
             self.bridge.call(core.ge_proton_status(), self._ge_status, owner=self)
 
@@ -794,7 +794,7 @@ class SettingsPage(QWidget):
             self.bridge.call(self.bridge.core.folder_status(str(s.get("install_dir") or "")), self._folder_info,
                              lambda _e: None, owner=self)
         if info or before.get("share_knowledge") != s.get("share_knowledge"):
-            self.bridge.call(self.bridge.core.crowd_status(), self._crowd_status, owner=self)
+            self.bridge.call(self.bridge.core.sharing.status(), self._crowd_status, owner=self)
         if info:
             self.refresh_info()
 
@@ -853,7 +853,7 @@ class SettingsPage(QWidget):
                 text = d.get("error") or "No live status."
             self.friends_info.setText(text)
 
-        self.bridge.call(self.bridge.core.steam_friends(True), got,
+        self.bridge.call(self.bridge.core.friends.load(True), got,
                          lambda e: self.friends_info.setText(str(e)), owner=self)
 
     # ----------------------------------------------------------- app updates
@@ -862,7 +862,7 @@ class SettingsPage(QWidget):
             self.repo_edit.setText(repo)
             self.actions.toasts.show("Saved", f"Updates come from github.com/{repo}.", "success")
             self._check_app_update()
-        self.bridge.call(self.bridge.core.set_update_repo(self.repo_edit.text()), done,
+        self.bridge.call(self.bridge.core.app_updates.set_repo(self.repo_edit.text()), done,
                          lambda e: self.actions.fail("GitHub repository", e), owner=self)
 
     def _app_status(self, st: dict) -> None:
@@ -920,7 +920,7 @@ class SettingsPage(QWidget):
 
     def app_update_event(self, name: str, payload) -> None:
         if name == "app_update":
-            self.bridge.call(self.bridge.core.app_update_status(), self._app_status, owner=self)
+            self.bridge.call(self.bridge.core.app_updates.status(), self._app_status, owner=self)
             return
         st = (payload or {}).get("status")
         if st == "downloading":
@@ -935,7 +935,7 @@ class SettingsPage(QWidget):
             self.app_update_info.setText("Checking the new version (SHA-256 verified) and unpacking it…")
         elif st in ("ready", "failed"):
             self.app_update_bar.hide()
-            self.bridge.call(self.bridge.core.app_update_status(), self._app_status, owner=self)
+            self.bridge.call(self.bridge.core.app_updates.status(), self._app_status, owner=self)
 
     def _check_app_update(self) -> None:
         self.app_check_btn.setEnabled(False)
@@ -948,13 +948,13 @@ class SettingsPage(QWidget):
                                      f"You have the newest version ({info['current']})."
                                      + (" No newer version has been published yet." if info.get("no_release") else ""),
                                      "success" if info["newer"] else "info")
-            self.bridge.call(self.bridge.core.app_update_status(), self._app_status, owner=self)
+            self.bridge.call(self.bridge.core.app_updates.status(), self._app_status, owner=self)
 
         def failed(e) -> None:
             self.app_check_btn.setEnabled(True)
             self.version_btn.setEnabled(True)
             self.actions.fail("Could not check for an app update", e)
-        self.bridge.call(self.bridge.core.check_app_update(True), done, failed, owner=self)
+        self.bridge.call(self.bridge.core.app_updates.check(True), done, failed, owner=self)
 
     def _download_app_update(self) -> None:
         self.app_get_btn.setEnabled(False)
@@ -965,14 +965,14 @@ class SettingsPage(QWidget):
             self.version_btn.setEnabled(True)
             self.actions.toasts.show("Update ready", f"Version {info['version']} is downloaded and verified. Press "
                                      "“Restart and update”.", "success")
-            self.bridge.call(self.bridge.core.app_update_status(), self._app_status, owner=self)
+            self.bridge.call(self.bridge.core.app_updates.status(), self._app_status, owner=self)
 
         def failed(e) -> None:
             self.app_get_btn.setEnabled(True)
             self.version_btn.setEnabled(True)
             self.app_update_bar.hide()
             self.actions.fail("Could not download the update", e)
-        self.bridge.call(self.bridge.core.download_app_update(), done, failed, owner=self)
+        self.bridge.call(self.bridge.core.app_updates.download(), done, failed, owner=self)
 
     def _install_app_update(self) -> None:
         import sys
@@ -986,7 +986,7 @@ class SettingsPage(QWidget):
             win = self.window()
             if hasattr(win, "force_quit"):
                 win.force_quit()
-        self.bridge.call(self.bridge.core.install_app_update(sys.argv[1:]), go,
+        self.bridge.call(self.bridge.core.app_updates.install(sys.argv[1:]), go,
                          lambda e: self.actions.fail("Could not install the update", e), owner=self)
 
     def _open_release_page(self) -> None:

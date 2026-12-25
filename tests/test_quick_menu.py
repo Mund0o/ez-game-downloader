@@ -730,7 +730,7 @@ def test_the_core_says_when_the_steam_button_is_steams(monkeypatch):
                 raise a
             return a
     core = types.SimpleNamespace(settings=types.SimpleNamespace(settings=types.SimpleNamespace(own_overlay=True)),
-                                 _overlay_ids={3: {"480"}}, _bridge=lambda: FakeBridge())
+                                 _overlay_ids={3: {"480"}}, friends=types.SimpleNamespace(bridge=FakeBridge()))
     busy = lambda eid: asyncio.run(AppCore.steam_overlay_busy.__get__(core)(eid))   # noqa: E731
     answers[:] = [{"open": True, "passed": -1}, {"open": False, "passed": 300}, {"open": False, "passed": 9000},
                   {"open": False, "passed": -1}, BridgeError("no Steam")]
@@ -1134,10 +1134,10 @@ def test_header_buttons_grid_navigation_chat_scroll_and_direct_typing(ui, qtbot,
 
     async def send(acct, text):
         sent.append((acct, text))
-    monkeypatch.setattr(core, "steam_friends", friends)
-    monkeypatch.setattr(core, "steam_chats", chats)
-    monkeypatch.setattr(core, "steam_chat_history", history)
-    monkeypatch.setattr(core, "steam_chat_send", send)
+    monkeypatch.setattr(core.friends, "load", friends)
+    monkeypatch.setattr(core.friends, "chats", chats)
+    monkeypatch.setattr(core.friends, "history", history)
+    monkeypatch.setattr(core.friends, "send", send)
 
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)

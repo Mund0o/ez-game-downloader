@@ -120,7 +120,7 @@ def open_action(w, action: str, f: dict, done: Callable[[], None] | None = None)
 
     def failed(err) -> None:
         w.toasts.show("Steam could not do that", str(err), "warning")
-    b.call(b.core.steam_friend_open(action, f), ok, failed, owner=w)
+    b.call(b.core.friends.open_friend(action, f), ok, failed, owner=w)
 
 
 def paint_avatar(p: QPainter, w, f: dict, r: QRectF, s: float) -> bool:
@@ -202,7 +202,7 @@ class FriendsPage(Page):
         def failed(err) -> None:
             self.error, self.loaded = str(err), True
             self.w.update()
-        b.call(b.core.steam_friends(force), got, failed, owner=self.w)
+        b.call(b.core.friends.load(force), got, failed, owner=self.w)
 
     def _friend(self) -> dict | None:
         return self.friends[self.focus] if 0 <= self.focus < len(self.friends) else None
@@ -270,12 +270,12 @@ class FriendsPage(Page):
         if action == "chat":
             self._chat(f)
         elif action == "invite":
-            b.call(b.core.steam_invite(acct), lambda _h: w.toasts.show("Invite sent", f.get("name", ""), "success"),
+            b.call(b.core.friends.invite(acct), lambda _h: w.toasts.show("Invite sent", f.get("name", ""), "success"),
                    lambda e: w.toasts.show("No invite sent", str(e), "warning"), owner=w)
         else:
             url = steamfriends.join_url(f) if action == "join" else steamfriends.launch_url(f)
             if url:
-                b.call(b.core.steam_open(url), lambda _r: w.toasts.show("Steam is starting it", f.get("game") or "",
+                b.call(b.core.friends.open_url(url), lambda _r: w.toasts.show("Steam is starting it", f.get("game") or "",
                                                                        "info"),
                        lambda e: w.toasts.show("Could not join", str(e), "warning"), owner=w)
             else:
@@ -291,7 +291,7 @@ class FriendsPage(Page):
 
         def send(text: str) -> None:
             if text:
-                b.call(b.core.steam_chat_send(acct, text), lambda _r: self._chat(f),
+                b.call(b.core.friends.send(acct, text), lambda _r: self._chat(f),
                        lambda e: w.toasts.show("Not sent", str(e), "warning"), owner=w)
 
         def write() -> None:
@@ -308,11 +308,11 @@ class FriendsPage(Page):
             if invite is not None and joinable(invite["invite"]):      # (an empty invite: nothing Steam can join)
                 url = join_url(invite["invite"], f["steamid"])
                 buttons.append(("Join their game", lambda: (w.close_overlay(), b.call(
-                    b.core.steam_open(url), lambda _r: None, lambda e: w.toasts.show("Could not join", str(e),
+                    b.core.friends.open_url(url), lambda _r: None, lambda e: w.toasts.show("Could not join", str(e),
                                                                                     "warning"), owner=w)), "play"))
             buttons.append(("Close", w.close_overlay, "ghost"))
             w.show_overlay(name, "" if lines else "No messages yet — say hi.", buttons, lines=lines)
-        b.call(b.core.steam_chat_history(acct, 20), show, lambda e: w.message("Steam chat", str(e)), owner=w)
+        b.call(b.core.friends.history(acct, 20), show, lambda e: w.message("Steam chat", str(e)), owner=w)
 
     def paint(self, p: QPainter) -> None:
         w = self.w

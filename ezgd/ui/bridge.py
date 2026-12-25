@@ -16,7 +16,7 @@ import threading
 from typing import Any, Callable, Coroutine
 
 import shiboken6
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +62,9 @@ class Bridge(QObject):
         self.core = core
         self.busy = 0
         core.set_emitter(lambda name, payload: self.event.emit(name, payload))
-        self._done.connect(self._dispatch)
+        # Always queued: work that had finished before add_done_callback() ran its callback here, on the GUI thread,
+        # and Qt then delivered the answer at once: inside call(), ahead of answers and events already waiting.
+        self._done.connect(self._dispatch, Qt.QueuedConnection)
 
     def call(self, coro: Coroutine, on_ok: Callable[[Any], None] | None = None,
              on_err: Callable[[BaseException], None] | None = None, owner: QObject | None = None

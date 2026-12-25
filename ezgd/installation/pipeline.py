@@ -86,6 +86,7 @@ class PostProcessor:
         self.choose_executable = None        # LibraryManager.auto_executable: Play works right after extracting
         self.on_ready = None                 # (entry id) a game is installed and has its executable: checked next
         self.before_update = None            # LibraryManager.backup_saves: saves are zipped before an update
+        self.is_running = lambda entry_id: False       # LibraryManager.is_running: nothing is unpacked over a game played
         self.unfinished_files = lambda game_id: []   # names of a game's files still being downloaded (the core sets it)
         self.resumable: list[dict] = []      # extractions the app was closed during (finished on the next start)
         self._fix_seen: dict[int, float] = {}  # fix-only entries whose fix was found in their Steam game (when)
@@ -437,6 +438,24 @@ class PostProcessor:
         return entry
 
     # ------------------------------------------------------------ extraction
+    QUIT_CHECK = 3.0                         # seconds between looks whether the game being played has ended
+
+    async def _until_quit(self, entry: LibraryEntry, cancel: threading.Event) -> bool:
+        """Its new files wait while a game is being played (a download can end hours after it was asked for).
+        False: cancelled, the app is closing, or the game was removed meanwhile."""
+        self.emit("notify", (f"{entry.title} is being played", "Its new files are downloaded. They are installed "
+                                                               "when you quit the game.", {"library": entry.id}))
+        log.info("installing over %s waits until it is quit", entry.title)
+        while self.is_running(entry.id):
+            if cancel.is_set():
+                return False
+            await asyncio.sleep(self.QUIT_CHECK)
+        now = self.library.get(entry.id)
+        if now is None or cancel.is_set():
+            return False
+        vars(entry).update(vars(now))                  # (its play time and last run were written meanwhile)
+        return True
+
     async def extract(self, entry: LibraryEntry, archive: Path, dest: Path, password: str | None = None,
                       download_root: Path | None = None, delete_archive: bool | None = None) -> bool:
         """Extract ``archive`` into ``dest`` for ``entry``. ``delete_archive``: delete it (and its other volumes)
@@ -445,10 +464,15 @@ class PostProcessor:
         cancel = threading.Event()
         self._cancel[ext_id] = cancel
         loop = asyncio.get_running_loop()
+        self.extractions.update(ext_id, status="running")      # (from here on the next start finishes it)
+        if self.is_running(entry.id) and not await self._until_quit(entry, cancel):
+            self._cancel.pop(ext_id, None)
+            if not getattr(self, "_shutting_down", False):
+                self.extractions.update(ext_id, status="cancelled", error="Cancelled while the game was being played.")
+            return False
         prev_status = entry.status
         entry.status = LibraryStatus.EXTRACTING
         self.library.update(entry)
-        self.extractions.update(ext_id, status="running")
         state = {"id": ext_id, "library_id": entry.id, "download_id": entry.download_id, "archive": archive.name,
                  "dest": str(dest), "status": "running", "progress": 0.0, "item": ""}
         self.emit("extraction", dict(state))

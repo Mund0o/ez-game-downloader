@@ -2802,7 +2802,7 @@ class _Couch(OwnAppId):
                 self.message("Could not check", err)
             else:
                 self.message("No update", f"{e.title} is the newest version the site has.")
-        self.bridge.call(self.bridge.core.check_game_updates(e.id, True),
+        self.bridge.call(self.bridge.core.game_updates.check(e.id, True),
                          lambda res: self.bridge.call(self.bridge.core.library_call("get", e.id),
                                                       lambda e2: show(e2, res), owner=self),
                          lambda err: self.message("Could not check", str(err)), owner=self)
@@ -2980,11 +2980,11 @@ class _Couch(OwnAppId):
                 self.open_game([game], update=info)
             self.bridge.call(self.bridge.core.game(info["game_id"]), got,
                              lambda err: self.message("Could not open the game page", str(err)), owner=self)
-        self.bridge.call(self.bridge.core.begin_game_update(e.id), begun,
+        self.bridge.call(self.bridge.core.game_updates.begin(e.id), begun,
                          lambda err: self.message("Could not update", str(err)), owner=self)
 
     def _cancel_update(self, e) -> None:
-        self.bridge.call(self.bridge.core.cancel_game_update(e.id),
+        self.bridge.call(self.bridge.core.game_updates.cancel(e.id),
                          lambda _r: (self._close_overlay(), self.toasts.show("Update cancelled", e.title)),
                          lambda err: self.message("Could not cancel", str(err)), owner=self)
 

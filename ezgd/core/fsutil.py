@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import re
+import secrets
 import shutil
 import unicodedata
 from pathlib import Path
@@ -164,3 +166,17 @@ def install_estimate(game, download: int | None) -> dict:
         return {"install_size": None, "install_size_guessed": True}
     factor = 2.5 if game is not None and game.extra.get("installer") else 1.15
     return {"install_size": int(download * factor), "install_size_guessed": True}
+
+
+def save_json(path: Path, data) -> None:
+    """A state file (fix outcomes, follow-ups, checks …), written whole or not at all: written in place, one cut
+    short — often by the very crash that ended a game and froze the computer — read back as empty, and its
+    history was gone."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")      # (unique: threads write these too)
+    try:
+        tmp.write_text(json.dumps(data), "utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise

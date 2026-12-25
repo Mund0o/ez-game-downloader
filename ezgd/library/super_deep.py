@@ -908,9 +908,7 @@ class Session:
             matrix = self.report.get("providers", {})
             candidates.sort(key=lambda c: (-proton_checks.api_score(c, matrix),
                                            "proton_version" not in c["overrides"]))
-        if self.core._crowd_on() and self.core.settings.settings.share_super_deep_outcomes:
-            from ezgd.core import crowd_keys
-            rates = await asyncio.to_thread(crowd.signed_rates, self.core._crowd_file(), crowd_keys.SIGN_KEY)
+        if rates := await asyncio.to_thread(self.core.sharing.rates):
             scores = {}
             for key, choice in choices.items():
                 if sample := rates.get(self.scope(key)):

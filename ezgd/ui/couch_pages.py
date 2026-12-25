@@ -2124,9 +2124,9 @@ class WishlistPage(Page):
 
     def _remove(self, it: dict) -> None:
         b = self.w.bridge
+        self.w.close_overlay()                       # (the game's own menu: now, not whatever is open when it is done)
 
         def done(_r) -> None:
-            self.w.close_overlay()
             self.w.toasts.show("Removed from your wishlist", it["title"])
             self.reload()
         b.call(b.core.wishlist_remove(it["id"]), done, lambda e: self.w.message("Could not remove it", str(e)),
@@ -2321,7 +2321,7 @@ class SettingsPage(Page):
     def activate(self) -> None:
         self.advanced = False
         b = self.w.bridge
-        b.call(b.core.app_update_status(), self._app_status, lambda _e: None, owner=self.w)
+        b.call(b.core.app_updates.status(), self._app_status, lambda _e: None, owner=self.w)
         self._build()
 
     def _app_status(self, st: dict) -> None:
@@ -2367,7 +2367,7 @@ class SettingsPage(Page):
 
         def go() -> None:
             w.busy("Setting up our overlay…", "Steam restarts once.")
-            b.call(b.core.steam_bridge_setup(), turned_on,
+            b.call(b.core.friends.bridge_setup(), turned_on,
                    lambda e: (w.close_overlay(), w.message("Our overlay could not be switched on", str(e))), owner=w)
 
         def checked(st: dict) -> None:
@@ -2377,7 +2377,7 @@ class SettingsPage(Page):
             from ezgd.platform.steambridge import FIRST_TIME
             w.show_overlay("Our overlay", "\n".join(FIRST_TIME), [("Turn on", go, "primary"),
                                                                  ("Cancel", w.close_overlay, "ghost")])
-        b.call(b.core.steam_bridge_status(), checked, lambda e: w.message("Our overlay", str(e)), owner=w)
+        b.call(b.core.friends.bridge_status(), checked, lambda e: w.message("Our overlay", str(e)), owner=w)
 
     def _build(self) -> None:
         items: list[Item] = []
@@ -2639,7 +2639,7 @@ class SettingsPage(Page):
                     errs = [r for r in res or [] if r.get("error")]
                     w.message("Everything is up to date", f"{len(errs)} site(s) did not answer." if errs else "")
             w.bridge.call(w.bridge.core.library_entries(), show, owner=w)
-        w.bridge.call(w.bridge.core.check_game_updates(None, True), done,
+        w.bridge.call(w.bridge.core.game_updates.check(None, True), done,
                       lambda err: w.message("Could not check", str(err)), owner=w)
 
     def _storage(self) -> None:
@@ -2744,8 +2744,8 @@ class SettingsPage(Page):
                 self.w.toasts.show("App update available", f"Version {info['version']}", "success")
             else:
                 self.w.toasts.show("You have the newest version", info.get("current") or "")
-            b.call(b.core.app_update_status(), self._app_status, lambda _e: None, owner=self.w)
-        b.call(b.core.check_app_update(True), done, lambda e: self.w.message("Could not check for an update", str(e)),
+            b.call(b.core.app_updates.status(), self._app_status, lambda _e: None, owner=self.w)
+        b.call(b.core.app_updates.check(True), done, lambda e: self.w.message("Could not check for an update", str(e)),
                owner=self.w)
 
     def _download_update(self) -> None:
@@ -2755,8 +2755,8 @@ class SettingsPage(Page):
 
         def done(_r) -> None:
             self.w.close_overlay()
-            b.call(b.core.app_update_status(), self._app_status, lambda _e: None, owner=self.w)
-        b.call(b.core.download_app_update(), done, lambda e: self.w.message("Could not download the update", str(e)),
+            b.call(b.core.app_updates.status(), self._app_status, lambda _e: None, owner=self.w)
+        b.call(b.core.app_updates.download(), done, lambda e: self.w.message("Could not download the update", str(e)),
                owner=self.w)
 
     def _install_update(self) -> None:
@@ -2768,7 +2768,7 @@ class SettingsPage(Page):
                 win = self.w.actions.parent()
                 if hasattr(win, "force_quit"):
                     win.force_quit()
-            b.call(b.core.install_app_update(sys.argv[1:]), done,
+            b.call(b.core.app_updates.install(sys.argv[1:]), done,
                    lambda e: self.w.message("Could not install the update", str(e)), owner=self.w)
         self.w.show_overlay("Restart and update?", "The app closes, swaps in the new version and starts again. "
                             "Downloads pause and continue after the restart. Games keep running.",

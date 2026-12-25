@@ -190,23 +190,6 @@ def test_invite_cool_down_grows_only_with_spam():
     assert calm.wait(9, 4 * 60 + 4) == 0
 
 
-def test_core_holds_back_spammed_invites(monkeypatch):
-    import types
-    from ezgd.core.app_core import AppCore
-    sent = []
-
-    class FakeBridge:
-        async def invite(self, acct):
-            sent.append(acct)
-            return "lobby"
-    core = types.SimpleNamespace(_bridge=lambda: FakeBridge())
-    invite = AppCore.steam_invite.__get__(core)
-    assert asyncio.run(invite(5)) == "lobby"
-    with pytest.raises(RuntimeError, match="already sent"):
-        asyncio.run(invite(5))
-    assert sent == [5]
-
-
 # A page built like Steam's SharedJSContext (sp.js, 2026-10-28): each game's overlay is a desktop-overlay window whose
 # DesktopOverlay registers its guide handler with SteamClient.System.UI.RegisterForSystemKeyEvents at Init; the
 # handler toggles the overlay for events with its own appid (what opened / closed a real test window's overlay).
@@ -311,7 +294,7 @@ def test_core_renews_the_steam_button_guard_and_gives_it_back(monkeypatch, caplo
                                  library=types.SimpleNamespace(running_ids=lambda: running,
                                                                steam_overlay_ids_by_game=lambda: {3: set(ids)}
                                                                if ids else {}),
-                                 _bridge=lambda: FakeBridge())
+                                 friends=types.SimpleNamespace(bridge=FakeBridge()))
     monkeypatch.setattr(app_core.time, "monotonic", lambda: clock[0])
     tick = lambda: asyncio.run(AppCore._guard_steam_button.__get__(core)())   # noqa: E731
     running.append(3)
