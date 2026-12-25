@@ -20,7 +20,9 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout
 
 from ezgd.core.fsutil import format_bytes, free_space, safe_dirname
+from ezgd.platform import IS_WINDOWS
 from ezgd.ui import theme
+from ezgd.ui.widgets.setting_rows import SPEEDS, speed_text
 
 log = logging.getLogger(__name__)
 
@@ -1359,7 +1361,7 @@ class StorePage(Page):
             text = "Loading…" if self.loading else "The sites could not be reached. Search still tries them."
             if self._all_shelves and self.controller_only():
                 text = "Checking which games work with a controller…" if self.w.checking_controllers() else \
-                    "No games with controller support here. (Settings → Store shows every game.)"
+                    "No games with controller support here. (Settings → Advanced settings → Store shows every game.)"
             p.drawText(QRectF(left, top + 20 * s, W - 2 * left, 40 * s), Qt.AlignLeft | Qt.AlignVCenter, text)
             return
         view = bottom - top
@@ -1434,7 +1436,7 @@ class StorePage(Page):
                  "No games here right now — the site may be down.")
             if self.controller_only() and not busy:
                 text = ("Checking which games work with a controller…" if self.w.checking_controllers() else
-                        "No games with controller support here. (Settings → Store shows every game.)")
+                        "No games with controller support here. (Settings → Advanced settings → Store shows every game.)")
             p.drawText(QRectF(72 * s, top + 20 * s, W - 144 * s, 40 * s), Qt.AlignLeft | Qt.AlignVCenter, text)
             return
         n = len(items)
@@ -2285,11 +2287,7 @@ TOGGLES = [
              ("start_with_session", "Start with the computer (in the tray)"),
              ("check_app_updates", "Look for a new version of the app once a day")]),
 ]
-SPEEDS = [0, 1024, 2560, 5120, 10240, 25600, 51200, 102400]
-
-
-def _speed_text(kbps: int) -> str:
-    return "No limit" if not kbps else f"{kbps / 1024:g} MB/s"
+LINUX_ONLY = {"auto_backup_saves", "keep_more_save_backups", "steam_overlay", "launch_through_steam", "mangohud_live"}
 
 
 def _mount_points() -> list[Path]:
@@ -2306,14 +2304,22 @@ def _mount_points() -> list[Path]:
     return [p for p in out if not (str(p) in seen or seen.add(str(p)))]
 
 
+ADVANCED = "Advanced settings"
+GAME_UPDATES = [("auto", "Install it for me"), ("tell", "Just tell me"), ("off", "Don't check")]
+
+
 class SettingsPage(Page):
+    """A short list of what most people ever change; "Advanced settings" at its end opens everything (B: back)."""
+
     def __init__(self, w):
         super().__init__(w)
         self.focus = 0
         self.items: list[Item] = []
         self.app: dict = {}
+        self.advanced = False                        # the short list, or everything
 
     def activate(self) -> None:
+        self.advanced = False
         b = self.w.bridge
         b.call(b.core.app_update_status(), self._app_status, lambda _e: None, owner=self.w)
         self._build()
@@ -2330,10 +2336,15 @@ class SettingsPage(Page):
         if key == "own_overlay" and value:
             self._own_overlay_on()
             return
+        before = self.w.actions.settings.get(key)
         self.w.actions.settings[key] = value
         b = self.w.bridge
-        b.call(b.core.set_setting(key, value), lambda _v: None, lambda e: self.w.actions.fail("Settings", e),
-               owner=self.w)
+
+        def refused(e) -> None:                      # not taken: show what is really set
+            self.w.actions.settings[key] = before
+            self.w.actions.fail("Settings", e)
+            self._build()
+        b.call(b.core.set_setting(key, value), lambda _v: None, refused, owner=self.w)
         if key == "reduce_motion":
             self.w.reduce_motion = bool(value)
         self._build()
@@ -2370,21 +2381,50 @@ class SettingsPage(Page):
 
     def _build(self) -> None:
         items: list[Item] = []
-        st = self.w.actions.settings
+        (self._advanced_rows if self.advanced else self._simple_rows)(items, self.w.actions.settings)
+        old = self.items[self.focus].label if 0 <= self.focus < len(self.items) else None
+        self.items = items
+        same = next((k for k, it in enumerate(items) if it.label == old), None)
+        self.focus = same if same is not None else self._first(items)
+
+    def show(self, advanced: bool) -> None:
+        """The short list, or everything."""
+        self.advanced = advanced
+        self.items = []
+        self._ss = self._ss_t = 0.0
+        self._build()
+        if not advanced:                             # back where it was opened
+            self.focus = next(k for k, it in enumerate(self.items) if it.label == ADVANCED)
+        self.w.update()
+
+    def _simple_rows(self, items: list, st: dict) -> None:
         items.append(Item("Downloads", kind="header"))
-        n = int(st.get("max_concurrent_downloads") or 3)
-        items.append(Item("Downloads at the same time", lambda: self._cycle_num(1), "", "choice", str(n),
-                          left=lambda: self._cycle_num(-1), right=lambda: self._cycle_num(1)))
-        sp = int(st.get("http_speed_limit_kbps") or 0)
-        items.append(Item("Download speed limit", lambda: self._cycle_speed(1), "", "choice", _speed_text(sp),
-                          left=lambda: self._cycle_speed(-1), right=lambda: self._cycle_speed(1)))
-        items.append(Item("Games folder", lambda: self._choose_folder("install_dir"), "", "row",
-                          str(st.get("install_dir") or "")))
+        self._download_rows(items, st)
+        self._toggle(items, st, "delete_archive_after_extract", "Delete the download once the game is unpacked")
+        items.append(Item("Games", kind="header"))
+        how = "off" if not st.get("check_game_updates") else "auto" if st.get("auto_update_games") else "tell"
+        items.append(Item("When a game has an update", lambda: self._cycle_updates(1), "", "choice",
+                          dict(GAME_UPDATES)[how], left=lambda: self._cycle_updates(-1),
+                          right=lambda: self._cycle_updates(1)))
+        self._toggle(items, st, "auto_backup_saves", "Back up my saves")
+        self._toggle(items, st, "confirm_before_launch", "Ask before starting a game")
+        items.append(Item("App", kind="header"))
+        self._size_row(items, st)
+        self._toggle(items, st, "couch_sounds", "Menu sounds")
+        self._app_rows(items)
+        items.append(Item(ADVANCED, lambda: self.show(True), "Screen, Steam, Store, sounds, storage and everything "
+                                                             "else"))
+
+    def _advanced_rows(self, items: list, st: dict) -> None:
+        items.append(Item("Downloads", kind="header"))
+        self._download_rows(items, st)
         if not st.get("downloads_in_game_folder", True):
             items.append(Item("Downloads folder", lambda: self._choose_folder("download_dir"), "", "row",
                               str(st.get("download_dir") or "")))
         items.append(Item("Pause all downloads", self._pause_all))
         items.append(Item("Resume all downloads", self._resume_all))
+        toggles = dict(TOGGLES)
+        self._toggles(items, st, toggles.pop("Downloads"))
         items.append(Item("Library", kind="header"))
         items.append(Item("Check every game for updates", self._check_game_updates, "Reads each game's page again"))
         items.append(Item("Storage", self._storage, "Free space, and how much each game takes"))
@@ -2392,21 +2432,40 @@ class SettingsPage(Page):
                           "half-finished folders"))
         items.append(Item("Import a game", self._import, "A game folder that is already in your games folder"))
         self._display_rows(items, st)
-        for section, keys in TOGGLES:
-            if section != "Downloads":
-                items.append(Item(section, kind="header"))
-            for key, text in keys:
-                on = bool(st.get(key))
-                items.append(Item(text, lambda k=key: self._set(k, not bool(self._get(k))), "", "toggle",
-                                  "on" if on else "off"))
-                vol = {"couch_sounds": ("couch_sounds_volume", "Sound volume", 15),
-                       "couch_intro_sound": ("couch_intro_volume", "Intro volume", 17)}.get(key)
-                if vol is not None and on:
-                    vk, vt, vd = vol
-                    v = int(st.get(vk, vd))
-                    items.append(Item(vt, lambda k=vk: self._step_volume(k, 5), "", "choice", f"{v} %",
-                                      left=lambda k=vk: self._step_volume(k, -5),
-                                      right=lambda k=vk: self._step_volume(k, 5)))
+        for section, keys in toggles.items():
+            items.append(Item(section, kind="header"))
+            self._toggles(items, st, keys)
+        self._app_rows(items)
+
+    def _download_rows(self, items: list, st: dict) -> None:
+        items.append(Item("Games folder", lambda: self._choose_folder("install_dir"), "", "row",
+                          str(st.get("install_dir") or "")))
+        n = int(st.get("max_concurrent_downloads") or 3)
+        items.append(Item("Downloads at the same time", lambda: self._cycle_num(1), "", "choice", str(n),
+                          left=lambda: self._cycle_num(-1), right=lambda: self._cycle_num(1)))
+        sp = int(st.get("http_speed_limit_kbps") or 0)
+        items.append(Item("Download speed limit", lambda: self._cycle_speed(1), "", "choice", speed_text(sp),
+                          left=lambda: self._cycle_speed(-1), right=lambda: self._cycle_speed(1)))
+
+    def _toggle(self, items: list, st: dict, key: str, text: str) -> None:
+        if IS_WINDOWS and key in LINUX_ONLY:
+            return
+        items.append(Item(text, lambda: self._set(key, not bool(self._get(key))), "", "toggle",
+                          "on" if st.get(key) else "off"))
+
+    def _toggles(self, items: list, st: dict, keys: list) -> None:
+        for key, text in keys:
+            self._toggle(items, st, key, text)
+            vol = {"couch_sounds": ("couch_sounds_volume", "Sound volume", 15),
+                   "couch_intro_sound": ("couch_intro_volume", "Intro volume", 17)}.get(key)
+            if vol is not None and st.get(key):
+                vk, vt, vd = vol
+                v = int(st.get(vk, vd))
+                items.append(Item(vt, lambda k=vk: self._step_volume(k, 5), "", "choice", f"{v} %",
+                                  left=lambda k=vk: self._step_volume(k, -5),
+                                  right=lambda k=vk: self._step_volume(k, 5)))
+
+    def _app_rows(self, items: list) -> None:
         from ezgd import __version__
         latest = self.app.get("latest") or {}
         if self.app.get("staged") and self.app.get("can_install"):
@@ -2418,12 +2477,16 @@ class SettingsPage(Page):
         else:
             src = " (runs from source code)" if self.app and not self.app.get("packaged") else ""
             items.append(Item("Check for an app update", self._check_update, f"You have version {__version__}{src}"))
-        items.append(Item(f"EZ Game Downloader {__version__}", kind="info",
-                          note="Respect copyright and the terms of the sites you use."))
-        old = self.items[self.focus].label if 0 <= self.focus < len(self.items) else None
-        self.items = items
-        same = next((k for k, it in enumerate(items) if it.label == old), None)
-        self.focus = same if same is not None else self._first(items)
+        if self.advanced:
+            items.append(Item(f"EZ Game Downloader {__version__}", kind="info",
+                              note="Respect copyright and the terms of the sites you use."))
+
+    def _cycle_updates(self, d: int) -> None:
+        keys = [k for k, _t in GAME_UPDATES]
+        cur = "off" if not self._get("check_game_updates") else "auto" if self._get("auto_update_games") else "tell"
+        new = keys[(keys.index(cur) + d) % len(keys)]
+        self._set("auto_update_games", new == "auto")
+        self._set("check_game_updates", new != "off")
 
     # ------------------------------------------------------------ display
     def _screens(self) -> list[tuple[str, str]]:
@@ -2475,14 +2538,17 @@ class SettingsPage(Page):
                               dict(res).get(cur_res, cur_res),
                               left=lambda: self._cycle_display("couch_resolution", res, -1),
                               right=lambda: self._cycle_display("couch_resolution", res, 1)))
-        sizes = [75, 90, 100, 110, 125, 150, 175, 200]
-        size = int(st.get("couch_ui_scale") or 100)
-        items.append(Item("Interface size", lambda: self._cycle_scale(sizes, 1), "", "choice", f"{size} %",
-                          left=lambda: self._cycle_scale(sizes, -1), right=lambda: self._cycle_scale(sizes, 1)))
+        self._size_row(items, st)
         on = bool(st.get("couch_steady_frames", True))
         items.append(Item("Steady frame rate (no flicker on VRR / FreeSync / G-Sync screens)",
                           lambda: (self._set("couch_steady_frames", not bool(self._get("couch_steady_frames"))),
                                    self.w._set_pace(self.w.screen())), "", "toggle", "on" if on else "off"))
+
+    def _size_row(self, items: list, st: dict) -> None:
+        sizes = [75, 90, 100, 110, 125, 150, 175, 200]
+        size = int(st.get("couch_ui_scale") or 100)
+        items.append(Item("Interface size", lambda: self._cycle_scale(sizes, 1), "", "choice", f"{size} %",
+                          left=lambda: self._cycle_scale(sizes, -1), right=lambda: self._cycle_scale(sizes, 1)))
 
     def _cycle_display(self, key: str, options: list[tuple[str, str]], d: int) -> None:
         values = [v for v, _t in options]
@@ -2709,8 +2775,10 @@ class SettingsPage(Page):
                             [("Restart and update", go, "primary"), ("Cancel", self.w.close_overlay, "ghost")])
 
     def command(self, name: str) -> str | None:
-        r = self._list_command(self.items, "focus", name)
-        return r
+        if name == "b" and self.advanced:
+            self.show(False)
+            return None
+        return self._list_command(self.items, "focus", name)
 
     def hit(self, idx: int, click: bool) -> None:
         if 0 <= idx < len(self.items) and self.items[idx].focusable:
@@ -2731,7 +2799,7 @@ class SettingsPage(Page):
         s, W, H = self.s, w.width(), w.height()
         if not self.items:
             self._build()
-        y = self._heading(p, "Settings", "Changes apply right away")
+        y = self._heading(p, ADVANCED if self.advanced else "Settings", "Changes apply right away")
         cw = min(W - 144 * s, 1500 * s)
         rect = QRectF((W - cw) / 2, y + 6 * s, cw, H - 76 * s - 24 * s - y - 6 * s)
         self._list(p, self.items, self.focus, rect, "_ss", focused=w.zone == "main" and w.overlay is None

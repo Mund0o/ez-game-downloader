@@ -176,7 +176,12 @@ class Settings:
         else:
             value = str(value)
             if key.endswith("_dir") or key in ("steam_root", "unrar_tool"):
+                value = value.strip()
                 value = os.path.expanduser(value) if value else value
+                if key in ("install_dir", "download_dir"):
+                    value = value or default                 # cleared: back to the usual folder (never "nowhere")
+                if value and key != "unrar_tool" and not os.path.isabs(value):
+                    raise ValueError("choose a folder with its full path")
             if key in ("download_from", "download_to"):
                 m = re.fullmatch(r"(\d{1,2})[:.h](\d{2})", value.strip())
                 if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:

@@ -291,7 +291,7 @@ def test_sound_volume_settings(ui, qtbot):
     from ezgd.ui.couch import T_SETTINGS
     couch._switch_tab(T_SETTINGS, force=True)
     page = couch.current_page()
-    page._build()
+    page.show(True)
     page.focus = next(k for k, it in enumerate(page.items) if it.label == "Sound volume")
     assert page.items[page.focus].value == "15 %"
     couch.zone = "main"

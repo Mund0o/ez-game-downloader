@@ -720,7 +720,7 @@ class DownloadManager:
                 # all running and queued downloads together (the taskbar's progress, the tray's tooltip)
                 "progress": done / total if total else None,
                 "eta": (total - done) / speed if total and speed > 0 else None,
-                # downloads wait for the download hours (Settings → Downloads)
+                # downloads wait for the download hours (Settings → Advanced settings → Downloads)
                 "waits_until": self.settings.settings.download_from if pending and self.outside_hours() else None,
                 "limited_for_game": bool(self._playing and getattr(self.settings.settings,
                                                                    "play_speed_limit_kbps", 0))}

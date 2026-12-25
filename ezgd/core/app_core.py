@@ -23,7 +23,7 @@ from typing import Any, Callable
 from ezgd.platform import IS_WINDOWS
 from ezgd.catalog.models import DownloadMethod, Game
 from ezgd.catalog.normalize import dedup_key
-from ezgd.core.fsutil import dir_size, install_estimate, is_within, safe_dirname
+from ezgd.core.fsutil import dir_size, free_space, install_estimate, is_within, safe_dirname
 from ezgd.core.logging_setup import set_level
 from ezgd.core.settings import SettingsStore, download_folder
 from ezgd.database.db import Database
@@ -383,9 +383,10 @@ class AppCore:
             self.registry.hide_adult = bool(value)
         elif key == "cache_ttl_minutes":
             self.fetcher.default_ttl = int(value) * 60
-        elif key == "start_with_session":
-            from ezgd.platform import autostart
-            autostart.apply(bool(value))
+        elif key == "http_timeout_seconds":
+            self.client.set_timeout(int(value))
+        elif key == "steam_root":
+            self.library.forget_protons()            # another Steam: its own Proton versions
         self.downloads.apply_settings(key, value)
         self.emit("settings_changed", key)
 
@@ -403,13 +404,39 @@ class AppCore:
             enabled = self.settings.settings.coerce(key, value)
             result = await self.brain.action("on" if enabled else "off")
             return result["enabled"]
+        value = self.settings.settings.coerce(key, value)
+        if key == "unrar_tool" and value and not (Path(value).is_file() or shutil.which(value)):
+            raise ValueError("there is no program at that path")
+        if key == "start_with_session" and value != self.settings.settings.start_with_session:
+            from ezgd.platform import autostart
+            if not await asyncio.to_thread(autostart.apply, value):
+                raise ValueError("the system's autostart list could not be changed (details are in the log)")
         result = self.settings.set(key, value)
         if key in ("brain_code_repairs", "brain_research") and not result and not self.brain.installing:
             await self.brain.cancel()
         return result
 
     async def import_config(self, path: str) -> list[str]:
-        return self.settings.import_toml(Path(path))
+        before = self.settings.settings.start_with_session
+        warnings = self.settings.import_toml(Path(path))
+        if self.settings.settings.start_with_session != before:
+            from ezgd.platform import autostart
+            await asyncio.to_thread(autostart.apply, not before)
+        return warnings
+
+    async def folder_status(self, path: str) -> dict:
+        """Can games be saved in this folder, and how much room is there? (It may not exist yet.)"""
+        def look() -> dict:
+            p = Path(path)
+            while not p.exists() and p != p.parent:
+                p = p.parent
+            ok = p.is_dir() and os.access(p, os.W_OK | os.X_OK)
+            return {"path": path, "ok": ok, "free": free_space(p) if ok else 0}
+        try:
+            return await asyncio.to_thread(look)
+        except OSError as exc:
+            log.info("folder %s cannot be checked: %s", path, exc)
+            return {"path": path, "ok": False, "free": 0}
 
     # -------------------------------------------------------------- catalog
     def sources_info(self) -> list[dict]:
@@ -794,7 +821,7 @@ class AppCore:
         if not ids:
             ids = (await asyncio.to_thread(self.library.steam_overlay_ids_by_game)).get(entry_id)
         if not ids:
-            raise RuntimeError("Steam's overlay is not in this game (Settings → Steam overlay in games, then start it "
+            raise RuntimeError("Steam's overlay is not in this game (Settings → Advanced settings → Playing → Simple Steam overlay, then start it "
                                "again).")
         from ezgd.platform.steambridge import BridgeError
         try:
@@ -1570,7 +1597,7 @@ class AppCore:
     async def linux_ratings(self, items: list) -> list[dict | None]:
         """How well games run on Linux (ProtonDB players' reports, offline index) — for the Store's cards.
         ``items``: ``[(steam_app_id or None, title), …]``; games without an App ID are found by title. Nothing is
-        fetched: without the index (Settings → Library → ProtonDB) every answer is None."""
+        fetched: without the index (Settings → Advanced settings → Fixing games) every answer is None."""
         from ezgd.library import appid, protondb
 
         def work() -> list[dict | None]:
@@ -4894,7 +4921,7 @@ class AppCore:
         return out
 
     async def auto_update_game(self, entry_id: int, game: Game) -> dict | None:
-        """Automatic game updates (Settings → Library): download the new version from the game's page and install
+        """Automatic game updates (Settings → Advanced settings → Updates & saves): download the new version from the game's page and install
         it over the old one — the same path as pressing Update (saves backed up first). Only in-app downloads
         (torrent preferred, it resumes); a running game, browser-only links or multi-part sets are left to the user
         (they get the usual "update available" message)."""
@@ -5707,7 +5734,7 @@ class AppCore:
         if info["newer"] and st.get("notified") != info["version"]:
             st["notified"] = info["version"]
             self.emit("notify", ("App update available", f"EZ Game Downloader {info['version']} is out (you have "
-                                                         f"{info['current']}). Settings → App updates installs it.",
+                                                         f"{info['current']}). Settings installs it.",
                                  {"app_update": True}))
         self._save_app_update_state(st)
         self.emit("app_update", info)

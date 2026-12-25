@@ -2016,6 +2016,11 @@ class _Couch(OwnAppId):
             self._drop_caches()
         elif key == "couch_steady_frames":
             self._set_pace(self.screen())
+        elif key in ("sources_enabled", "hide_withdrawn_games", "hide_adult_games"):
+            store = self.pages[T_STORE]
+            store.loaded = False                       # Discover is built again: now, or when the Store opens next
+            if self.tab == T_STORE and not self.stack:
+                store.activate()
         elif key in ("couch_screen", "couch_window", "couch_resolution") and self.isVisible() and \
                 not self.isActiveWindow():
             self.apply_display(None)                  # (changed on the desktop; couch mode's own change asks)

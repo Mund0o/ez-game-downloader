@@ -48,6 +48,13 @@ def spin_box() -> QSpinBox:
     return w
 
 
+def being_typed(w: QSpinBox) -> bool:
+    """Someone is typing a number here that is not taken over yet (needs ``setKeyboardTracking(False)``)."""
+    shown = (w.specialValueText() if w.value() == w.minimum() else "") or w.prefix() + w.textFromValue(w.value()) \
+        + w.suffix()
+    return w.hasFocus() and w.text() != shown
+
+
 def label(text: str = "", role: str | None = None, wrap: bool = False, selectable: bool = False) -> QLabel:
     lab = QLabel(text)
     if role:

@@ -46,21 +46,21 @@ Built with Python 3.12, PySide6 (Qt 6), SQLite, httpx, Beautiful Soup and libtor
 | **Extraction** | zip, 7z (incl. password), rar (via UnRAR/7-Zip), tar.*, gz/bz2/xz; staging folder, traversal/symlink protection, disk-space check, corruption detection, cancellation, nested archives reported but never auto-extracted. |
 | **Library** | Steam-style: every downloaded/imported game with cover, big **Play/Stop**, running state, playtime, launches, setup checklist, Properties dialog; downloaded → extracted → installed as separate states; ranked executable candidates (uses the game page's “run X.exe” hint); confirmation before first launch; duplicate warnings; safe removal; add as non-Steam game. |
 | **Proton (Linux)** | Runs Windows games the way Steam does — your Proton build inside the Steam Linux Runtime it requires, one prefix per game; protonfixes keyed by the real Steam App ID (auto-detected); Steam's Proton toggles; DLL-override detection; winecfg/winetricks/reset prefix; Steam launch-option syntax (`VAR=1 gamemoderun %command% -arg`). |
-| **Couch mode** | Full-screen, controller-friendly library in the style of SteamOS (F11 or the sidebar button), opening with a 2-second intro (any button skips it): Steam artwork, a shelf of your games, Library grid, Downloads; any Linux game controller, keyboard or mouse. Quiet, warm sounds as you move around and press into things (a soft low "bop", two mellow rising notes — no shrill tones since 0.6.6), and a muffled tap for the in-app browser's pointer (Settings → App → Sounds, with their own volume; the intro has its own volume too). The big ✕ leaves it — and first closes, completely, a game started from it. |
+| **Couch mode** | Full-screen, controller-friendly library in the style of SteamOS (F11 or the sidebar button), opening with a 2-second intro (any button skips it): Steam artwork, a shelf of your games, Library grid, Downloads; any Linux game controller, keyboard or mouse. Quiet, warm sounds as you move around and press into things (a soft low "bop", two mellow rising notes — no shrill tones since 0.6.6), and a muffled tap for the in-app browser's pointer (Settings → Advanced settings → Couch mode, with their own volume; the intro has its own volume too). The big ✕ leaves it — and first closes, completely, a game started from it. |
 | **Wishlist** | Its own tab: add any game through Steam's store search (even unreleased ones) or with ♡ on a game page; the app keeps looking for it on every source and notifies you when one has it. |
 | **Game updates** | Knows which version is installed (from the archive name) and checks the game's page every few hours; *Update* downloads the new release over the installed game — saves, settings, fixes and the Proton prefix stay. Optional: updates download and install by themselves. |
 | **Save backups** | Saves in each game's Proton prefix are zipped after every session and before updates, uninstalls and prefix rebuilds (caches/logs left out); restore with undo; backups survive a reinstall — and, with a synced folder (Syncthing, Nextcloud, Drive), move between your PCs. |
 | **Storage** | Disk use per game (files, prefix, downloads, saves), free space per drive, and one-click cleanup of archives, leftovers, cache and unused prefixes. |
 | **App updates** | Checks a GitHub releases page once a day; downloads are verified against GitHub's SHA-256 and the app swaps itself in on restart (previous version kept until the new one runs). |
-| **Settings** | *Find a setting* search box; folders, queue, torrent network & bandwidth, extraction, sources on/off, cache TTL & clearing, logs, accent colour / contrast / card size / reduced motion, notifications, database backup & restore. |
+| **Settings** | A short page with what most people ever change: where games are saved, downloads at once, speed, updates, save backups, colour, notifications, app version. **Advanced settings** opens everything else, one topic at a time (downloads, torrents, sources, Steam and Proton, saves, fixing games, look, couch mode, database and logs), and *Find a setting* looks through all of it. Couch mode's Settings has the same short list and *Advanced settings*. |
 | **Runs on Linux?** | Every card, couch tile and game page shows how well the game runs under Proton — "Linux 92%" = 92 % of ProtonDB players' reports say it works (offline index; game pages add ProtonDB's own tier). |
 | **Organise** | Favourites (always on top), collections, hiding, and the order of the Library (recently played, A–Z, recently added, most played) — on the desktop and in couch mode. |
-| **Quick menu** | With *Our overlay instead of Steam's* on (Settings → Library & launching, and couch mode's Settings → Playing — off by default; off, Steam's overlay is the one over games and the quick menu does not show at all): hold the PS / Xbox / Steam button while playing (couch mode open; a Steam Controller: *press* its Steam button — holding it is Steam's own chord, where the right pad moves the mouse and the triggers click) — or press **Shift+Tab** on the keyboard (KDE Plasma; only while one of the app's games has the focus, so Shift+Tab stays everyone's elsewhere, and Shift+Tab closes it again). Steam's overlay stays loaded in the game — its FPS counter and pop-ups keep working — but neither the button nor Shift+Tab opens it: KWin takes Shift+Tab before the game (and Steam's overlay in it) sees it, and the app keeps Steam's overlay from opening on the Steam button through its connection to the Steam client: a panel slides in over the game — back to the game, **switch game** (the one you were playing is *suspended*: frozen, using no processor or graphics time, and it continues exactly where you left it), go to couch mode (suspending the game), the game's own volume, its settings, quit (press twice). Suspended games show in couch mode and the menu; A continues them. Only games the app runs — directly or through Steam for its overlay; a game started in Steam itself is never touched. Over a game started from the desktop window the menu works the same, but couch mode never takes over by itself: quitting the game there (or the game ending) goes back to the desktop window, *Game settings* shows couch mode's settings screen only until you go back to the game, and only *Go to couch mode* opens couch mode. Leaving couch mode or quitting the app lets every suspended game run again. |
-| **Screens & controllers** | Couch mode reads each monitor's real resolution from the desktop (KDE's kscreen-doctor, GNOME's Mutter, xrandr) — a 4K monitor at 150 % is 3840 × 2160, not the 5120 × 2880 Qt can report. On Wayland a full-screen window's size is the compositor's answer: couch mode never leaves full screen to "fix" it (that shrank it to 800 × 500 on some desktops); on Wayland *Borderless* is full screen (the same picture — and the only window the compositor always sizes to the monitor), and the desktop window comes back from couch mode the size it was (some KDE versions handed it couch mode's full-screen size) — KWin is asked to size it, and the log records the compositor and every size it sent for the first seconds ("couch display trace"). Interface size up to 200 % fits every page (on a 1440-high window 200 % is about 180 %, the most that fits). "Keep above" is for couch mode only and is released from every window when it closes. A Steam Deck / Steam Controller shows its own buttons (LB/RB on the original controller, L1/R1 on the Deck and the new one), also when Steam hands it to the app as keyboard and mouse: which key is which button is read from the Desktop Configuration Steam itself loaded (named in Steam's controller log — Steam's defaults, or the user's own), so every button means what its prompt says, and prompts for buttons Steam turns into mouse clicks are left out. The Steam button is read from Steam's log too: outside a game a tap goes Home and Big Picture is put away at once. Over a game the button is Steam's alone unless *Our overlay instead of Steam's* is on (Steam's overlay — friends, invites, the game's own *Invite* buttons; the app does nothing then, and no quick menu shows). With **Our overlay instead of Steam's** (Settings → Library & launching, and couch mode's Settings → Playing) games start without Steam's overlay and the button — tap or hold — always opens the quick menu, which sits in the middle between you and Steam: your Steam chats are in it (unread counts, the conversation, replies typed on the on-screen keyboard), **Invite** is one press (Steam's own *Invite to Game* — lobby or connect string; invites that keep coming to the same friend wait out a cool-down that doubles each time, from 15 s up to 5 minutes, while an invite a minute after the last is never held up), a friend's invite shows as **Join <name>** at the top of the menu, and joining goes through Steam — no Steam window opens. Both work the way Steam's own client does (its code, read 2026-10-27): **Invite** sends the game's lobby or its connect string (the private one first) — with neither, Steam offers no invite, and the menu says so instead of sending an empty one nobody can join; **Join** is offered only for invites Steam can join (a lobby, a connect string or a Remote Play session), and with the same link Steam's chat opens. An empty invite (OnlineFix games send `[gameinvite appid="480"]` when the game published no lobby) used to show Join and start Spacewar. Joining a friend's game from the friends list also uses their game's connect string, like Steam's *Join Game*; joining a friend in the game you are playing never suspends it. The friends list then comes from the Steam client itself too — live, without a Steam Web API key: in a game first (green ring), then online (blue; away / snooze dimmer), then offline (grey), like Steam; **X / △** (or typing a name) finds a friend, B shows everyone again. It talks to the Steam client itself, like Decky Loader: off by default; the first time it is switched on, two lines say what it does, Steam's debugging interface is switched on (`<Steam>/.cef-enable-remote-debugging`) and Steam restarts once (never while a game runs); switching it off removes that again (`ezgd/platform/steambridge.py`). A game's own *Invite* button needs Steam's overlay, so it does nothing with this on. (0.5.3 left the overlay out while a Valve controller was connected — that also stopped in-game invites.) Without Steam, a thumb resting on the left trackpad no longer scrolls. The on-screen keyboard has the same shortcuts on every controller, drawn along its bottom in that controller's own buttons: **B** (○) Backspace — on an empty box it closes —, **X / Y** (□ / △) Space, **Start** (Options / Menu) Enter; a Steam controller sent as keys types with A (its Enter) instead of finishing at once, and a held button presses once (only moving and Backspace repeat). The clock shows 12-hour time. Couch mode and the desktop stay in step: settings changed on either side show on the other at once, couch mode opens on the game selected on the desktop and the desktop selects the game couch mode was on, suspended games show on the desktop (Resume / Stop, and More → Suspend there too). |
-| **Couch mode = desktop** | Everything the desktop Library does, by controller: **Finish setup** (a checklist from download to Play, one button for the next step — unpack, the repack's installer, the base game in Steam, the game's program), every fix, Run with, Steam App ID, DLL overrides, winecfg / Winetricks / reset prefix, *See what's wrong* (the debugging assistant's findings with their fixes), collections, rename, update check, repack check, add to Steam, remove from the Library, delete a save backup; and in Settings → Library: check every game for updates, Storage, clean up leftovers, import a game folder. Fix my game's test starts can be stopped (B / *Stop testing*). |
-| **Steam friends** | The quick menu's *Friends* and couch mode's *Friends* tab: who is online, away or playing, and what — live from Steam's Web API with your own key (Settings → Library & launching → Steam friends; made once at steamcommunity.com/dev/apikey, kept on this computer and sent only to api.steampowered.com, never logged). Without a key, or with a private friends list, the friends Steam keeps on this computer are shown; with *Our overlay instead of Steam's* on, the list comes live from the Steam client itself (see *Screens & controllers*). A friend: **Chat** (Steam's chat window comes up), **Invite to <your game>** (while Steam shows you in a game — or, without a key, while one of the app's games is played: Steam has no link or API that sends an invite, so it opens Steam's chat with them and says to choose *Invite to Game* in the menu by their name; the game is named as in your Library, not Steam's "Spacewar" for OnlineFix games), **Join their game** (when they are in a joinable lobby or server — Steam starts it), **Play** the game they play (through Steam) and their **Steam profile**. |
+| **Quick menu** | With *Our overlay instead of Steam's* on (Settings → Advanced settings → Playing, and couch mode's Advanced settings → Playing — off by default; off, Steam's overlay is the one over games and the quick menu does not show at all): hold the PS / Xbox / Steam button while playing (couch mode open; a Steam Controller: *press* its Steam button — holding it is Steam's own chord, where the right pad moves the mouse and the triggers click) — or press **Shift+Tab** on the keyboard (KDE Plasma; only while one of the app's games has the focus, so Shift+Tab stays everyone's elsewhere, and Shift+Tab closes it again). Steam's overlay stays loaded in the game — its FPS counter and pop-ups keep working — but neither the button nor Shift+Tab opens it: KWin takes Shift+Tab before the game (and Steam's overlay in it) sees it, and the app keeps Steam's overlay from opening on the Steam button through its connection to the Steam client: a panel slides in over the game — back to the game, **switch game** (the one you were playing is *suspended*: frozen, using no processor or graphics time, and it continues exactly where you left it), go to couch mode (suspending the game), the game's own volume, its settings, quit (press twice). Suspended games show in couch mode and the menu; A continues them. Only games the app runs — directly or through Steam for its overlay; a game started in Steam itself is never touched. Over a game started from the desktop window the menu works the same, but couch mode never takes over by itself: quitting the game there (or the game ending) goes back to the desktop window, *Game settings* shows couch mode's settings screen only until you go back to the game, and only *Go to couch mode* opens couch mode. Leaving couch mode or quitting the app lets every suspended game run again. |
+| **Screens & controllers** | Couch mode reads each monitor's real resolution from the desktop (KDE's kscreen-doctor, GNOME's Mutter, xrandr) — a 4K monitor at 150 % is 3840 × 2160, not the 5120 × 2880 Qt can report. On Wayland a full-screen window's size is the compositor's answer: couch mode never leaves full screen to "fix" it (that shrank it to 800 × 500 on some desktops); on Wayland *Borderless* is full screen (the same picture — and the only window the compositor always sizes to the monitor), and the desktop window comes back from couch mode the size it was (some KDE versions handed it couch mode's full-screen size) — KWin is asked to size it, and the log records the compositor and every size it sent for the first seconds ("couch display trace"). Interface size up to 200 % fits every page (on a 1440-high window 200 % is about 180 %, the most that fits). "Keep above" is for couch mode only and is released from every window when it closes. A Steam Deck / Steam Controller shows its own buttons (LB/RB on the original controller, L1/R1 on the Deck and the new one), also when Steam hands it to the app as keyboard and mouse: which key is which button is read from the Desktop Configuration Steam itself loaded (named in Steam's controller log — Steam's defaults, or the user's own), so every button means what its prompt says, and prompts for buttons Steam turns into mouse clicks are left out. The Steam button is read from Steam's log too: outside a game a tap goes Home and Big Picture is put away at once. Over a game the button is Steam's alone unless *Our overlay instead of Steam's* is on (Steam's overlay — friends, invites, the game's own *Invite* buttons; the app does nothing then, and no quick menu shows). With **Our overlay instead of Steam's** (Settings → Advanced settings → Playing, and couch mode's Advanced settings → Playing) games start without Steam's overlay and the button — tap or hold — always opens the quick menu, which sits in the middle between you and Steam: your Steam chats are in it (unread counts, the conversation, replies typed on the on-screen keyboard), **Invite** is one press (Steam's own *Invite to Game* — lobby or connect string; invites that keep coming to the same friend wait out a cool-down that doubles each time, from 15 s up to 5 minutes, while an invite a minute after the last is never held up), a friend's invite shows as **Join <name>** at the top of the menu, and joining goes through Steam — no Steam window opens. Both work the way Steam's own client does (its code, read 2026-10-27): **Invite** sends the game's lobby or its connect string (the private one first) — with neither, Steam offers no invite, and the menu says so instead of sending an empty one nobody can join; **Join** is offered only for invites Steam can join (a lobby, a connect string or a Remote Play session), and with the same link Steam's chat opens. An empty invite (OnlineFix games send `[gameinvite appid="480"]` when the game published no lobby) used to show Join and start Spacewar. Joining a friend's game from the friends list also uses their game's connect string, like Steam's *Join Game*; joining a friend in the game you are playing never suspends it. The friends list then comes from the Steam client itself too — live, without a Steam Web API key: in a game first (green ring), then online (blue; away / snooze dimmer), then offline (grey), like Steam; **X / △** (or typing a name) finds a friend, B shows everyone again. It talks to the Steam client itself, like Decky Loader: off by default; the first time it is switched on, two lines say what it does, Steam's debugging interface is switched on (`<Steam>/.cef-enable-remote-debugging`) and Steam restarts once (never while a game runs); switching it off removes that again (`ezgd/platform/steambridge.py`). A game's own *Invite* button needs Steam's overlay, so it does nothing with this on. (0.5.3 left the overlay out while a Valve controller was connected — that also stopped in-game invites.) Without Steam, a thumb resting on the left trackpad no longer scrolls. The on-screen keyboard has the same shortcuts on every controller, drawn along its bottom in that controller's own buttons: **B** (○) Backspace — on an empty box it closes —, **X / Y** (□ / △) Space, **Start** (Options / Menu) Enter; a Steam controller sent as keys types with A (its Enter) instead of finishing at once, and a held button presses once (only moving and Backspace repeat). The clock shows 12-hour time. Couch mode and the desktop stay in step: settings changed on either side show on the other at once, couch mode opens on the game selected on the desktop and the desktop selects the game couch mode was on, suspended games show on the desktop (Resume / Stop, and More → Suspend there too). |
+| **Couch mode = desktop** | Everything the desktop Library does, by controller: **Finish setup** (a checklist from download to Play, one button for the next step — unpack, the repack's installer, the base game in Steam, the game's program), every fix, Run with, Steam App ID, DLL overrides, winecfg / Winetricks / reset prefix, *See what's wrong* (the debugging assistant's findings with their fixes), collections, rename, update check, repack check, add to Steam, remove from the Library, delete a save backup; and in Settings → Advanced settings → Library: check every game for updates, Storage, clean up leftovers, import a game folder. Fix my game's test starts can be stopped (B / *Stop testing*). |
+| **Steam friends** | The quick menu's *Friends* and couch mode's *Friends* tab: who is online, away or playing, and what — live from Steam's Web API with your own key (Settings → Advanced settings → Playing → Steam friends; made once at steamcommunity.com/dev/apikey, kept on this computer and sent only to api.steampowered.com, never logged). Without a key, or with a private friends list, the friends Steam keeps on this computer are shown; with *Our overlay instead of Steam's* on, the list comes live from the Steam client itself (see *Screens & controllers*). A friend: **Chat** (Steam's chat window comes up), **Invite to <your game>** (while Steam shows you in a game — or, without a key, while one of the app's games is played: Steam has no link or API that sends an invite, so it opens Steam's chat with them and says to choose *Invite to Game* in the menu by their name; the game is named as in your Library, not Steam's "Spacewar" for OnlineFix games), **Join their game** (when they are in a joinable lobby or server — Steam starts it), **Play** the game they play (through Steam) and their **Steam profile**. |
 | **Game settings (couch)** | Manage → Game settings, or from the quick menu: Proton version, Steam overlay, launch options (on-screen keyboard with symbols and capitals), FPS limit (DirectX games), MangoHud, GameMode — from the game's next start. |
-| **GPU acceleration** | One switch (Settings → Interface, and couch mode's Settings → App), *recommended*, off by default. Couch mode is then drawn by the graphics card (OpenGL, the same picture; ~4× faster frames at 4K) from the next time it opens; after a restart the in-app browser decodes video on it and draws pages on it wherever Chromium trusts the driver (its own blocklist decides — forcing it past that froze a friend's browser) (desktop windows are not composed through OpenGL: on Wayland that drew menus garbled). Off, the processor does everything — one switch (the separate "frames through the graphics card" switch is part of it now). If OpenGL does not start, couch mode reopens drawn by the CPU and says so; if a start with it never reaches the window, the next start leaves it out. |
+| **GPU acceleration** | One switch (Settings → Advanced settings → Look & window, and couch mode's Advanced settings → App), *recommended*, off by default. Couch mode is then drawn by the graphics card (OpenGL, the same picture; ~4× faster frames at 4K) from the next time it opens; after a restart the in-app browser decodes video on it and draws pages on it wherever Chromium trusts the driver (its own blocklist decides — forcing it past that froze a friend's browser) (desktop windows are not composed through OpenGL: on Wayland that drew menus garbled). Off, the processor does everything — one switch (the separate "frames through the graphics card" switch is part of it now). If OpenGL does not start, couch mode reopens drawn by the CPU and says so; if a start with it never reaches the window, the next start leaves it out. |
 | **Quick ways in** | Drop a `.torrent`, a magnet / download link, a game folder or an archive on the window; a magnet link on the clipboard is offered as a download; tray menu, progress on the taskbar icon, *Keep downloading in the tray* when closing; the app reopens where you left it (page, All Games filters, selected game). **Pin to the taskbar**: the app writes its own launcher (`~/.local/share/applications/ezgd.desktop`, pointing at wherever the app is, rewritten at every start) with the icon the window shows, in your accent colour — the pinned icon looks the same open or closed (a launcher from install.sh or a package is left alone). |
 
 ## Source integration notes (verified)
@@ -109,7 +109,7 @@ The parsers are tested against trimmed copies of the real pages
   games never appear; the Picks carousels don't, so unknown carousel games are checked in the
   background (1 request/s, cached) and removed when closed. Opening one anyway shows the site's
   notice and no download options. A reopened guide reappears automatically. Toggle:
-  *Settings → Sources → Hide games whose guide the source has closed*.
+  *Settings → Advanced settings → Game sources → Hide games that were closed by the site*.
 * **Source is always visible:** cards carry full “OnlineFix” / “SteamRIP” / “Cracked-Games” badges,
   and the game page, download confirmation, download row and library entry all name the site.
 * OnlineFix torrents include an optional *Fix Repair* archive; it is not
@@ -158,7 +158,7 @@ The parsers are tested against trimmed copies of the real pages
 * Listings carry no dates, so the default *Best match* order takes turns between
   sources instead of sorting undated games last.
 * Games the site marks **18+ / NSFW** are hidden by default
-  (*Settings → Sources → Hide games the source marks 18+*).
+  (*Settings → Advanced settings → Game sources → Hide 18+ games*).
 
 ### Pixeldrain
 `/api/file/<id>/info` exposes size, SHA-256, `can_download` and an `availability`
@@ -247,7 +247,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m ezgd
 ```
 For RAR archives install **7-Zip** or **WinRAR** (detected automatically in
-`Program Files`) or set the tool path in *Settings → Extraction*.
+`Program Files`) or set the tool path in *Settings → Advanced settings → Downloads → RAR program*.
 Data lives in `%APPDATA%\EZGameDownloader`, cache/logs in `%LOCALAPPDATA%\EZGameDownloader`.
 
 ## Building distributable packages
@@ -325,7 +325,7 @@ app is closed** (you are warned when quitting); torrent and Pixeldrain downloads
 
 ### Ad blocker (in-app browser)
 
-On by default (switch in the browser window and in *Settings → Sources*):
+On by default (switch in the browser window and in *Settings → Advanced settings → Game sources*):
 
 * **Ad, pop-up, tracker and malware servers are blocked** — 72,500 domains from
   [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (unified adware + malware list, MIT licence,
@@ -350,7 +350,7 @@ On by default (switch in the browser window and in *Settings → Sources*):
 * **Kept up to date automatically**: once a day the app asks GitHub whether StevenBlack has published a newer
   list (and each filter list's server whether it changed) (a conditional request — nothing is downloaded when it has not changed; the list is updated about
   weekly). A download only replaces the current list if it parses into a complete list (≥ 30,000 domains);
-  otherwise it is ignored and the working list stays. *Settings → Sources* shows the domain count, list date and
+  otherwise it is ignored and the working list stays. *Settings → Advanced settings → Game sources* shows the domain count, list date and
   last check, with *Update now* and an auto-update switch. Every build also bundles the newest list
   (`packaging/update_adblock.py`, run by the build scripts), so fresh installs start current.
 * The sources and file hosts the app works with, and the Cloudflare / hCaptcha / reCAPTCHA checks, are never
@@ -359,7 +359,7 @@ On by default (switch in the browser window and in *Settings → Sources*):
 
 ### Steam overlay
 
-**Full overlay (default)** — *Settings → Library & launching → Full Steam overlay*: Steam only gives its complete
+**Full overlay (default)** — *Settings → Advanced settings → Playing → Full Steam overlay*: Steam only gives its complete
 overlay (Shift+Tab any time: friends, chat, browser, screenshots, FPS counter, Steam Input — in those games
 Shift+Tab stays Steam's; the quick menu exists only with *Our overlay instead of Steam's*) to games it starts
 itself and knows. So every game gets a non-Steam shortcut in Steam that runs this app in play mode
@@ -460,7 +460,7 @@ activation for controller: 0 app: …" — Steam writes a shortcut's id there as
 game's log (`ezgd:steam-input …`). GE-Proton and Proton-CachyOS ignore Steam's virtual pad with *Without Steam Input*,
 *Controllers through SDL* or *Native Wayland* (their `winebus`: "ignoring steam input virtual controller"); with a
 Valve controller connected the app says so when such a game starts, and *Fix my game* no longer suggests the first two
-for controller problems. Off: *Settings → Library & launching* (`ezgd/platform/steaminput.py`).
+for controller problems. Off: *Settings → Advanced settings → Playing* (`ezgd/platform/steaminput.py`).
 
 What Steam does with a forced layout was measured on Steam itself (2026-10-27, reading `controller.txt` and
 `controller_ui.txt`, which logs the reason for every choice: "OnFocusWindowChanged … URL Forcing … 480"):
@@ -520,8 +520,8 @@ ran next to the app and did both.
 while you play with one (Steam only prevents it for games it starts). While one of the app's games runs — not while it
 is suspended from the quick menu, not for hidden test starts — and while couch mode is open, the app holds an idle
 inhibitor (`systemd-inhibit --what=idle`, listed by KDE as "EZ Game Downloader: <game> is running"); it ends with the
-game, and the system drops it if the app quits or crashes (`ezgd/platform/awake.py`). Off: *Settings → Library &
-launching*.
+game, and the system drops it if the app quits or crashes (`ezgd/platform/awake.py`). Off: *Settings → Advanced
+settings → Playing*.
 
 ### Uninstall
 
@@ -544,7 +544,7 @@ unticked; **anything else you keep there (an engine, tools) is never listed**.
 ### Couch mode (TV / controller)
 
 Press **Couch mode** (bottom of the sidebar) or **F11**. A 2-second intro plays first — the logo lands, with a short
-sound — while couch mode loads behind it; any button, key or click skips it (*Settings → App*: intro on/off, sound
+sound — while couch mode loads behind it; any button, key or click skips it (*Settings → Advanced settings → Couch mode*: intro on/off, sound
 on/off). It takes over the screen like SteamOS's game mode: the
 focused game's artwork fills the background, with its playtime, a big **Play** and a shelf of your games
 (most recently played first). **LB/RB** (or Page Up/Down) switch between *Home*, *Library* (every game, A–Z) and
@@ -557,7 +557,7 @@ focused game's artwork fills the background, with its playtime, a big **Play** a
 * **Store:** grids show 50 games and add the next 50 when you press down at the bottom — what is on screen never
   re-sorts while results arrive. It shows only games that work with a controller — Steam's *Full* or *Partial Controller Support*
   (the Steam App ID comes from the site, ProtonDB's title list or Steam's search; answers are cached). Games
-  Steam does not know are hidden too. *Settings → Store* switches it off.
+  Steam does not know are hidden too. *Couch mode's Settings → Advanced settings → Store* switches it off.
 * **Playing:** A starts the game the way Play does (the same confirmation, Proton setup and fixes). Couch mode
   steps aside while you play and comes back when the game ends ("Welcome back"). It never restarts Steam.
 * **Quit from the controller:** with *Our overlay* on, hold the PS / Xbox / Steam button while playing to open the
@@ -617,7 +617,7 @@ source has it you get a notification, and *Get it* opens its download options. C
 
 ### Download hours and playing
 
-*Settings → Downloads*: **Download hours** (e.g. 01:00–08:00) — outside them downloads wait in the queue and continue
+*Settings → Advanced settings → Downloads*: **Download hours** (e.g. 01:00–08:00) — outside them downloads wait in the queue and continue
 by themselves when the hours start (downloads you paused stay paused; the sidebar says "Downloads wait until 01:00").
 **While a game runs** caps torrent and direct downloads at a speed you choose, so online games do not lag; the normal
 limits come back when the game ends. **Start with the computer** puts the app in the tray at sign-in (XDG autostart
@@ -630,13 +630,13 @@ fits but installing it would not.
 ### Game updates
 
 Each game remembers the release it was installed from (`How.to.Fish.v1.0.10-OFME.rar` → 1.0.10, else the version
-the page listed). Every few hours the app re-reads the installed games' pages (Settings → Library to switch it
+the page listed). Every few hours the app re-reads the installed games' pages (Settings → Advanced settings → Updates & saves to switch it
 off; SteamRIP only on *Check for updates*) and tells you when a newer version is out. **Update to …** marks the
 game as updating and opens its page: the next download or import of that game goes **over the installed game**
 (the same folder, the same Library entry) — its saves are backed up first; its settings, fixes, playtime and
 Proton prefix stay. *Cancel update* undoes the mark.
 
-**Install game updates automatically** (*Settings → Library*, off by default): a new version found by the check is
+**Install game updates automatically** (*Settings → Advanced settings → Updates & saves*, off by default): a new version found by the check is
 downloaded by itself from the game's page (in the app — torrent first, it resumes) and installed over the game the
 same way. A game that is running, a page with only browser downloads or a multi-part set is left to you (you get the
 usual "update available" message); each version is tried once.
@@ -648,12 +648,12 @@ Windows games keep their saves in their Proton prefix (`AppData`, `Documents`, `
 caches, logs, crash dumps and Windows' own folders — **after every play session** (sessions over a minute), and
 **before an update, an uninstall, a prefix rebuild, a fix that changes the prefix and every restore**. Unchanged
 saves are not zipped again; each game keeps its newest **3** backups — a new one deletes the oldest (never the one
-being restored). *Settings → Library → Keep more than 3 save backups per game* (also in couch mode's Settings → Playing)
+being restored). *Settings → Advanced settings → Updates & saves → Keep more than 3 backups per game* (also in couch mode's Advanced settings → Playing)
 keeps the newest 10 automatic and 10 safety backups (20 manual) instead. Backups are kept per game *title* — so a
 reinstall finds them. Library → a game → **Saves**: *Back up now*, *Restore…* (your current saves
 are backed up first), delete, open the folder. Backups live in the app's data folder (`save-backups/`).
 
-**Synced save folder** (*Settings → Library*): choose a folder that Syncthing, Nextcloud, Google Drive … keeps in
+**Synced save folder** (*Settings → Advanced settings → Updates & saves*): choose a folder that Syncthing, Nextcloud, Google Drive … keeps in
 sync, and backups are written to `EZ Game saves/<game>` there — another PC with the same folder and this app lists
 and restores them. Backups made before are copied in; if the folder is not there (an unplugged drive), backups stay
 on this PC.
@@ -667,8 +667,9 @@ kept when a prefix was rebuilt). Nothing is deleted without asking.
 
 ### App updates (GitHub releases)
 
-Settings → **App updates**: enter the GitHub repository that publishes the app's releases (`owner/name`). The app
-checks once a day (or *Check now*), *Download update* fetches the release's
+*Settings → App version* has one button for the next step: check, download, restart. (The same, and the GitHub
+repository the releases come from, is in *Advanced settings → App & maintenance*.) The app checks once a day;
+*Download update* fetches the release's
 `EZGameDownloader-linux-x86_64.tar.gz` and checks it against the SHA-256 GitHub publishes for every uploaded file
 (or a `SHA256SUMS` file) — without a checksum nothing is installed — unpacks it next to the app and runs its
 `--version` to make sure it starts. **Restart and update** quits the app; a small script swaps the folders and
@@ -689,7 +690,7 @@ Publishing a release: bump `__version__` in `ezgd/__init__.py`, then
 
 ### Your own sites
 
-*Settings → Sources → Add a site…* adds a game download site like SteamRIP. Supported are WordPress sites with
+*Settings → Advanced settings → Game sources → Add a site…* adds a game download site like SteamRIP. Supported are WordPress sites with
 the public posts API (`/wp-json/wp/v2/posts`) — the same interface SteamRIP is read through — so listing,
 search and game pages work reliably; magnet and `.torrent` links download in the app, file-host links use the
 in-app browser. Before adding, the app checks the site and refuses it, **with the reason in red**, when:
@@ -941,7 +942,7 @@ A fix that needed several changes is **trimmed**: each change is left out once, 
 it. Every investigation is written to `reports/investigation-<game>-<time>.txt` (the Diagnose window's *Open the
 report*), so the reasoning can be read later.
 
-**Test starts out of sight** (KDE Plasma, `ezgd/platform/hidden.py`; *Settings → Library*): a KWin script loaded
+**Test starts out of sight** (KDE Plasma, `ezgd/platform/hidden.py`; *Settings → Advanced settings → Fixing games*): a KWin script loaded
 before a test takes every Proton window that appears (`steam_app_<id>`, `steam_proton`) — transparent first, off the
 taskbar, Alt+Tab and pager, out of full screen — and moves it beyond every monitor, where it is opaque again so the
 game keeps drawing at full speed (Expedition 33 reached its menu as fast as when shown). If the game moves itself back,
@@ -1071,9 +1072,9 @@ the way its instructions say, with a backup of every replaced file; for OnlineFi
 published *Fix Repair* can be downloaded (in-app) and applied.
 
 **GE-Proton on demand**: the newest GE-Proton from its official GitHub releases (SHA-512 verified, safely
-unpacked into `compatibilitytools.d`) — offered by *Fix my game* and in *Settings → Library*.
+unpacked into `compatibilitytools.d`) — offered by *Fix my game* and in *Settings → Advanced settings → Playing*.
 
-**ProtonDB players' fixes**: ProtonDB's open report data (≈70 MB, ODbL, refreshed monthly; *Settings → Library*)
+**ProtonDB players' fixes**: ProtonDB's open report data (≈70 MB, ODbL, refreshed monthly; *Settings → Advanced settings → Fixing games*)
 is indexed per Steam App ID (≈390 000 reports, 34 000 games, < 1 MB index). The launch options players used when
 they got a game working become "Players' fix" candidates — **only** options made of `NAME=value` settings, known
 wrappers, `%command%` and game arguments; anything with shell syntax is dropped; overlays/logging/frame caps are
@@ -1127,7 +1128,7 @@ MangoHud (offered once installed).
 
 Open a game in **Library** and press **Play**. The ⚙ button opens Steam-style **Properties**.
 
-**EZ-Proton** is an optional x86-64 Linux runner. In **Settings → Library & launching**, click
+**EZ-Proton** is an optional x86-64 Linux runner. In **Settings → Advanced settings → Playing**, click
 **Install EZ-Proton**. Choose it under **Properties → Compatibility → Proton version** for the game
 you want to try. Switch that field back to the previous version to undo the selection. Steam may
 need a restart to show the new tool in its own list.
@@ -1279,7 +1280,7 @@ started. Not every Windows game works under Proton (anti-cheat, some launchers).
   release is the biggest risk, as with any launcher; download from sources you trust. *Our overlay* switches on
   Steam's debugging port (127.0.0.1:8080; web pages cannot use it — Steam checks the Host header and the session
   address is secret — but any program on the computer, including a game, could control Steam through it): switch it
-  off when you do not use it (Settings → Library & launching), then restart Steam.
+  off when you do not use it (Settings → Advanced settings → Playing), then restart Steam.
 * **Database**: WAL mode, transactions for every write, integrity check on start
   (a damaged file is moved aside and a fresh one created — a locked file, a full disk or a read error is not damage:
   the app says so and changes nothing, and play mode never moves the file), backup before every
@@ -1330,11 +1331,11 @@ See **TEST_REPORT.md** for the results of the last run.
 | *Source unavailable* banner | The site is down or blocked on your network; cached results are shown. *Retry* later. A site whose address could not be found or that refused the connection is tried twice more first (after 1 s and 3 s; 0.6.8) — a moment's DNS hiccup no longer needs *Try again* — and the message says so in words ("… could not be found", "could not connect to …"). |
 | *Layout changed* | The site's HTML changed. Use *Report a problem* (saves a local report in the data folder) and update the app. |
 | `CERTIFICATE_VERIFY_FAILED` for a source | Your system clock may be wrong, or a network middlebox intercepts TLS. The app never disables verification. |
-| Torrent stays at *Fetching metadata* / *Stalled* | Nobody is sharing it right now, or your firewall blocks the listen port (Settings → Torrents; try enabling UPnP or forwarding the port). |
+| Torrent stays at *Fetching metadata* / *Stalled* | Nobody is sharing it right now, or your firewall blocks the listen port (Settings → Advanced settings → Torrents; try enabling UPnP or forwarding the port). |
 | “Access denied (HTTP 403)” / “web page instead of a file” | The link expired or needs the browser; open it from the game page and use the final link. |
 | RAR extraction: “needs UnRAR or 7-Zip” | Install `unrar` / `7zip` (Linux) or 7-Zip / WinRAR (Windows), or set the tool path. |
 | Windows game won't start on Linux | Install Proton (Steam → Tools) or GE-Proton, choose it in the game's *Proton version*; some games simply do not work under Proton (anti-cheat, launchers). |
-| Database problems | Settings → Database → *Restore from backup…* (automatic backups are taken before migrations and at exit). |
+| Database problems | Settings → Advanced settings → App & maintenance → *Restore from backup…* (automatic backups are taken before migrations and at exit). |
 | Debugging | Settings → *Log level: Debug*, then *Open log folder*; *Recent errors…* lists the stored error summaries. |
 | Lag, a frozen window, the controller | Send `~/.local/state/EZGameDownloader/logs/ezgd.log` (Windows: `%LOCALAPPDATA%\EZGameDownloader\logs\ezgd.log`). Without changing any setting it records: every **UI stall** over a quarter of a second ("UI stall of … ms on the downloads page — stuck in: …", the page or couch tab and the line it was stuck in), every visit to the **Downloads** page / couch tab (how many downloads, how long until drawn), couch mode's frame times, every **controller layout** Steam chose while a game ran and why ("Steam switched the controller to the … layout"), Shift+Tab and quick-menu joins and invites. |
 

@@ -154,6 +154,10 @@ class SafeHttpClient:
             follow_redirects=False, trust_env=False,
         )
 
+    def set_timeout(self, seconds: float) -> None:
+        """The network timeout of every request from now on (Settings → Network timeout)."""
+        self._client.timeout = httpx.Timeout(seconds, connect=min(15.0, seconds))
+
     async def aclose(self) -> None:
         await self._client.aclose()
 

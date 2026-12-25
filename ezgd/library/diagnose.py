@@ -2336,7 +2336,7 @@ def diagnose(entry: LibraryEntry, prefix_dir: Path, log_path: Path, *, protons: 
         if top and any(p.startswith("GE-Proton") for p in top[:2]) and not any("ge" in getattr(p, "name", "").lower()
                                                                               for p in protons):
             facts.append("Most players who fixed it used GE-Proton (" + ", ".join(top[:2]) + ") — install it from "
-                         "Settings → Library")
+                         "Settings → Advanced settings → Playing")
     try:
         for g in fixgen.generate(c, [f.to_dict() for f in uniq], symptom, learned):
             d = g.to_dict()

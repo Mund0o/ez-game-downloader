@@ -438,7 +438,7 @@ class MainWindow(QMainWindow):
         if query is not None:
             page.set_query(query)
         if key == "settings":
-            page.load(self.settings)                 # instant, then refreshed from the core
+            page.load(self.settings, info=False)     # instant, then refreshed from the core
             self.bridge.call(self.bridge.core.get_settings(), page.load, owner=page)
         if key == "library":
             self._reload_library()
@@ -579,14 +579,21 @@ class MainWindow(QMainWindow):
             self.navigate(next(k for k, b in self.nav_buttons.items() if b.isChecked()))
             self.toasts.show("Theme updated", "Some colours update fully after a restart.")
         self._apply_settings_to_pages()
-        self.pages["settings"].load(s, info=False)        # a change made in couch mode shows here too
+        # a change made in couch mode shows here too
+        self.pages["settings"].load(s, info=changed_key in ("steam_root", "protons"))
         if self.couch is not None:
             self.couch.settings_changed(changed_key)      # … and one made here, in couch mode
         if changed_key == "own_overlay":
             self._watch_quick_button()                    # the guide button / Shift+Tab: the quick menu's, or Steam's
         if changed_key in ("sources_enabled", "hide_withdrawn_games", "hide_adult_games"):
+            self.pages["home"].load()                     # (every list of games, not only All Games)
+            if self.pages["picks"]._loaded_once:
+                self.pages["picks"].load()
             self.pages["games"].reload()
-            self.pages["home"].load_sources()
+        elif changed_key in ("steam_root", "protons"):
+            self.pages["library"].load_environment()
+        elif changed_key == "browser_adblock":
+            _browser.set_adblock(bool(s.get("browser_adblock", True)))
 
     def _apply_settings_to_pages(self) -> None:
         s = self.settings

@@ -161,7 +161,7 @@ async def friend_ids(client, key: str, steamid: str) -> list[str] | None:
     if status == 401:
         return None
     if status == 403:
-        raise FriendsError("Steam did not accept the Web API key. Check it in Settings → Steam friends.")
+        raise FriendsError("Steam did not accept the Web API key. Check it in Settings → Advanced settings → Playing.")
     if status != 200:
         raise FriendsError(f"Steam's friends list answered HTTP {status}.")
     friends = (data.get("friendslist") or {}).get("friends") or []
@@ -174,7 +174,7 @@ async def summaries(client, key: str, ids: list[str]) -> dict[str, dict]:
         part = ",".join(ids[i:i + BATCH])
         status, data = await _get(client, f"{API}/GetPlayerSummaries/v2/?key={key}&steamids={part}")
         if status == 403:
-            raise FriendsError("Steam did not accept the Web API key. Check it in Settings → Steam friends.")
+            raise FriendsError("Steam did not accept the Web API key. Check it in Settings → Advanced settings → Playing.")
         if status != 200:
             raise FriendsError(f"Steam's player data answered HTTP {status}.")
         for p in (data.get("response") or {}).get("players") or []:
@@ -245,7 +245,7 @@ async def load(client, steam_root: Path | None, key: str) -> dict:
     key = (key or "").strip()
     if not key:
         out.update(friends=[f.as_dict() for f in order(list(known.values()))],
-                   error="Add your Steam Web API key (Settings → Steam friends) to see who is online.")
+                   error="Add your Steam Web API key (Settings → Advanced settings → Playing) to see who is online.")
         return out
     try:
         ids = await friend_ids(client, key, me)

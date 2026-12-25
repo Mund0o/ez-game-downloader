@@ -132,6 +132,19 @@ ADBLOCK = AdBlockState()
 _INTERCEPTOR = None
 
 
+def set_adblock(on: bool) -> None:
+    """The ad blocker was switched in Settings: browser windows that are open follow (their switch too)."""
+    if ADBLOCK.enabled == on:
+        return
+    ADBLOCK.enabled = on
+    from PySide6.QtWidgets import QApplication
+    for w in QApplication.topLevelWidgets():
+        if isinstance(w, BrowserDownloadDialog) and not w.disposed:
+            w.shield.blockSignals(True)
+            w.shield.setChecked(on)
+            w.shield.blockSignals(False)
+
+
 def profile():
     """One in-memory profile per app run: a check passed once is not repeated for every download."""
     global _PROFILE, _PAGES, _INTERCEPTOR

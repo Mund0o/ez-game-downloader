@@ -1,22 +1,56 @@
-"""Settings: every option is saved immediately and applied live."""
+"""Settings: a short page of what most people ever change, and everything else behind "Advanced settings" (one topic
+at a time). Find a setting looks through all of it. Every change is saved immediately and applied live."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-                               QInputDialog, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider, QSpinBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+                               QInputDialog, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider,
+                               QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 from ezgd.platform import IS_WINDOWS
 from ezgd.core.fsutil import format_bytes
 from ezgd.core.settings import ACCENTS
 from ezgd.platform import ez_proton
 from ezgd.ui import theme
-from ezgd.ui.dialogs.download_options import folder_row
 from ezgd.ui.dialogs.misc import EventsDialog, open_folder
-from ezgd.ui.widgets.common import button, card, label, relative_time, spin_box
+from ezgd.ui.icons import icon
+from ezgd.ui.widgets.common import being_typed, button, label, relative_time
+from ezgd.ui.widgets.setting_rows import (SPEEDS, Choice, NoWheel, Number, Section, SettingRow, Switch,
+                                          speed_text)
+
+PLACES = [("downloads", "Downloads", "download"), ("torrents", "Torrents", "magnet"),
+          ("sources", "Game sources", "search"), ("playing", "Playing", "gamepad"),
+          ("saves", "Updates & saves", "save"), ("fixing", "Fixing games", "wrench"),
+          ("look", "Look & window", "star"), ("couch", "Couch mode", "tv"), ("app", "App & maintenance", "settings")]
+# a setting that does nothing while another one is off (or not at a value): greyed out then
+NEEDS = {
+    "download_from": ("download_hours", bool),
+    "download_dir": ("downloads_in_game_folder", lambda v: not v),
+    "browser_adblock_auto_update": ("browser_adblock", bool),
+    "auto_update_games": ("check_game_updates", bool),
+    "check_new_games": ("hidden_tests", bool),
+    "couch_resolution": ("couch_window", lambda v: v == "custom"),
+    "couch_intro_sound": ("couch_intro", bool),
+    "couch_intro_volume": ("couch_intro", bool),
+    "couch_sounds_volume": ("couch_sounds", bool),
+}
+
+
+def _row(*widgets, stretch: bool = True) -> QWidget:
+    """Widgets side by side."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(8)
+    for x in widgets:
+        lay.addWidget(x, 1 if isinstance(x, (QLineEdit, QLabel)) else 0)
+    if stretch and not any(isinstance(x, (QLineEdit, QLabel)) for x in widgets):
+        lay.addStretch(1)
+    return w
 
 
 class SettingsPage(QWidget):
@@ -25,102 +59,153 @@ class SettingsPage(QWidget):
         self.actions = actions
         self.bridge = actions.bridge
         self.paths = paths
-        self.widgets: dict[str, QWidget] = {}
+        self.widgets: dict[str, QWidget] = {}            # every setting's control on the Advanced pages
+        self.simple: dict[str, QWidget] = {}             # the ones on the short page
+        self.rows: dict[str, SettingRow] = {}
+        self._shown: dict = {}                           # the values shown now (loaded, or just saved)
         self._loading = False
+        self._no_wheel = NoWheel(self)
+        self.advanced = False
+        self.place = PLACES[0][0]
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        body = QWidget()
-        self.lay = QVBoxLayout(body)
-        self.lay.setContentsMargins(28, 6, 28, 28)
-        self.lay.setSpacing(16)
-        self.lay.addWidget(label("Settings", "title"))
-        self.lay.addWidget(label("Changes are saved immediately.", "muted"))
+        outer.setSpacing(10)
+        head = QWidget()
+        hl = QVBoxLayout(head)
+        hl.setContentsMargins(28, 6, 28, 0)
+        hl.setSpacing(8)
+        top = QHBoxLayout()
+        self.back_btn = button("‹  Back to simple settings", on_click=self.show_simple)
+        self.open_btn = button("Advanced settings  ›", on_click=self.show_advanced)
+        self.title = label("Settings", "title")
+        top.addWidget(self.title)
+        top.addStretch(1)
+        top.addWidget(self.back_btn)
+        top.addWidget(self.open_btn)
+        hl.addLayout(top)
         self.find = QLineEdit()
         self.find.setObjectName("search")
-        self.find.setPlaceholderText("Find a setting… (e.g. proton, speed, couch, password)")
+        self.find.setPlaceholderText("Find a setting… (e.g. speed, folder, couch, proton)")
         self.find.setClearButtonEnabled(True)
         self.find.textChanged.connect(self._filter)
-        from ezgd.ui.icons import icon
         find_icon = QLabel(self.find)
         find_icon.setPixmap(icon("search", theme.CURRENT.muted, 18).pixmap(18, 18))
         find_icon.move(12, 12)
-        self.lay.addWidget(self.find)
+        hl.addWidget(self.find)
+        outer.addWidget(head)
+        self.views = QStackedWidget()
+        outer.addWidget(self.views, 1)
+        self._sections: list[Section] = []
+        self.simple_view, self.simple_lay = self._scroll()
+        self.views.addWidget(self.simple_view)
+        adv = QWidget()
+        al = QHBoxLayout(adv)
+        al.setContentsMargins(28, 0, 0, 0)
+        al.setSpacing(0)
+        self.nav = QWidget()
+        self.nav.setFixedWidth(178)
+        nl = QVBoxLayout(self.nav)
+        nl.setContentsMargins(0, 4, 0, 0)
+        nl.setSpacing(3)
+        self.nav_group = QButtonGroup(self)
+        self.nav_buttons: dict[str, QPushButton] = {}
+        for key, text, ic in PLACES:
+            b = QPushButton("  " + text.replace("&", "&&"))
+            b.setObjectName("settingsNav")
+            b.setCheckable(True)
+            b.setIcon(icon(ic, theme.CURRENT.muted))
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self.show_advanced(k))
+            self.nav_group.addButton(b)
+            self.nav_buttons[key] = b
+            nl.addWidget(b)
+        nl.addStretch(1)
+        al.addWidget(self.nav)
+        self.advanced_view, self.lay = self._scroll(left=18)
+        al.addWidget(self.advanced_view, 1)
+        self.views.addWidget(adv)
         self.no_match = label("No setting matches that.", "muted")
         self.no_match.hide()
         self.lay.addWidget(self.no_match)
-        self._sections: list[tuple[QWidget, str, QFormLayout]] = []
+        self._app_update: dict = {}
+        self._build_simple()
+        self.simple_lay.addStretch(1)
         self._build()
         self.lay.addStretch(1)
-        scroll.setWidget(body)
-        outer.addWidget(scroll)
-
-    # -------------------------------------------------------------- helpers
-    def _section(self, title: str, subtitle: str = "") -> QFormLayout:
-        c, cl = card(margins=(18, 16, 18, 16))
-        cl.addWidget(label(title, "h2"))
-        if subtitle:
-            cl.addWidget(label(subtitle, "small", wrap=True))
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(10)
-        form.setLabelAlignment(Qt.AlignRight)
-        cl.addLayout(form)
-        self.lay.addWidget(c)
-        self._sections.append((c, f"{title} {subtitle}".casefold(), form))
-        return form
+        self._ask_core()
+        self.show_simple()
 
     @staticmethod
-    def _words(w) -> str:
-        """Everything a row says: labels, check boxes, buttons, choices and tooltips (for Find a setting)."""
-        parts = []
-        for x in [w] + w.findChildren(QWidget):
-            for attr in ("text", "placeholderText", "toolTip"):
-                fn = getattr(x, attr, None)
-                if callable(fn):
-                    try:
-                        parts.append(str(fn()))
-                    except TypeError:
-                        pass
-            if isinstance(x, QComboBox):
-                parts += [x.itemText(i) for i in range(x.count())]
-        return " ".join(parts).casefold()
+    def _scroll(left: int = 28) -> tuple[QScrollArea, QVBoxLayout]:
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        side = QHBoxLayout(body)                         # (rows stay readable on a wide window)
+        side.setContentsMargins(left, 4, 28, 28)
+        col = QWidget()
+        col.setMaximumWidth(860)
+        lay = QVBoxLayout(col)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
+        side.addWidget(col, 1)
+        side.addStretch(0)
+        area.setWidget(body)
+        return area, lay
 
-    def _filter(self, text: str) -> None:
-        words = text.casefold().split()
-        any_shown = False
-        for card_w, head, form in self._sections:
-            whole = all(wd in head for wd in words)
-            shown = 0
-            for row in range(form.rowCount()):
-                if not words or whole:
-                    ok = True
-                else:
-                    said = ""
-                    for role in (QFormLayout.LabelRole, QFormLayout.FieldRole, QFormLayout.SpanningRole):
-                        item = form.itemAt(row, role)
-                        if item is None:
-                            continue
-                        if item.widget() is not None:
-                            said += " " + self._words(item.widget())
-                        elif item.layout() is not None:
-                            lay = item.layout()
-                            for k in range(lay.count()):
-                                if lay.itemAt(k).widget() is not None:
-                                    said += " " + self._words(lay.itemAt(k).widget())
-                    ok = all(wd in said for wd in words)
-                form.setRowVisible(row, ok)
-                shown += ok
-            card_w.setVisible(shown > 0 or whole)
-            any_shown |= shown > 0 or whole
-        self.no_match.setVisible(bool(words) and not any_shown)
+    # -------------------------------------------------------- simple / advanced
+    def show_simple(self) -> None:
+        self.advanced = False
+        self._show_view()
 
+    def show_advanced(self, place: str | None = None) -> None:
+        self.advanced = True
+        self.place = place or self.place
+        self._show_view()
+        self.advanced_view.verticalScrollBar().setValue(0)
+
+    def _show_view(self) -> None:
+        """The short page, one Advanced topic, or — while something is typed in Find — every setting that matches."""
+        words = self.find.text().casefold().split()
+        self.views.setCurrentIndex(1 if words or self.advanced else 0)
+        self.nav.setVisible(not words)
+        self.back_btn.setVisible(self.advanced and not words)
+        self.open_btn.setVisible(not self.advanced and not words)
+        self.title.setText("Search results" if words else "Advanced settings" if self.advanced else "Settings")
+        self.nav_buttons[self.place].setChecked(True)
+        found = False
+        names = {k: t for k, t, _i in PLACES}
+        for s in self._sections:
+            ok = s.narrow(words)
+            s.setVisible(ok if words else s.place == names[self.place])
+            s.place_label.setVisible(bool(words))
+            found |= ok
+        self.no_match.setVisible(bool(words) and not found)
+
+    def _filter(self, _text: str) -> None:
+        self._show_view()
+        self.advanced_view.verticalScrollBar().setValue(0)
+
+    # -------------------------------------------------------------- saving
     def _save(self, key: str, value) -> None:
         if self._loading:
             return
-        self.bridge.call(self.bridge.core.set_setting(key, value), None,
-                         lambda e: self.actions.fail(f"Invalid value for {key}", e))
+        self._shown[key] = value
+        self.bridge.call(self.bridge.core.set_setting(key, value), None, lambda e: self._refused(key, e))
+
+    def _save_new(self, key: str, value) -> bool:
+        """Save a typed value — only when it is another one (leaving the box is not a change)."""
+        if self._loading or self._shown.get(key) == value:
+            return False
+        self._save(key, value)
+        return True
+
+    def _refused(self, key: str, err) -> None:
+        """The value was not taken: say why, and show what is really set again."""
+        row = self.rows.get(key)
+        name = row.title.text() if row is not None else key
+        self.actions.fail(f"“{name}” was not changed", err)
+        self.bridge.call(self.bridge.core.get_settings(), lambda s: self.load(s, info=False, typed=True), owner=self)
 
     def _own_overlay_toggled(self, on: bool) -> None:
         """Our overlay: the first time it is switched on, say in two lines what it does, then set the Steam client
@@ -158,591 +243,603 @@ class SettingsPage(QWidget):
             go() if r == QMessageBox.Ok else undo()
         self.bridge.call(self.bridge.core.steam_bridge_status(), checked, undo, owner=self)
 
-    def _check(self, form, key: str, text: str, tip: str = "") -> QCheckBox:
-        w = QCheckBox(text)
-        if tip:
-            w.setToolTip(tip)
-        w.toggled.connect(lambda v: self._save(key, v))
-        form.addRow("", w)
-        self.widgets[key] = w
+    # ---------------------------------------------------------- building rows
+    def _section(self, place: str, title: str, text: str = "") -> Section:
+        s = Section(title, text, dict((k, t) for k, t, _i in PLACES)[place])
+        self.lay.addWidget(s)
+        self._sections.append(s)
+        return s
+
+    def _simple_section(self, title: str) -> Section:
+        s = Section(title)
+        self.simple_lay.addWidget(s)
+        return s
+
+    def _calm(self, w: QWidget) -> QWidget:
+        w.installEventFilter(self._no_wheel)
         return w
 
-    def _spin(self, form, key: str, text: str, lo: int, hi: int, suffix: str = "", special: str = "",
-              step: int = 1) -> QSpinBox:
-        w = spin_box()
+    def _put(self, s: Section, key: str, title: str, text: str, w: QWidget, tip: str = "", wide: bool = False,
+             holder: QWidget | None = None, extra: str = "", simple: bool = False) -> SettingRow:
+        row = s.add(SettingRow(title, text, holder or w, tip, wide, extra))
+        w.setAccessibleName(title)
+        if simple:
+            self.simple[key] = w
+        else:
+            self.widgets[key] = w
+            self.rows[key] = row
+        return row
+
+    def _check(self, s: Section, key: str, title: str, text: str = "", tip: str = "", simple: bool = False,
+               extra: str = "") -> QCheckBox:
+        w = Switch(title)
+        w.toggled.connect(lambda v: self._save(key, v))
+        self._put(s, key, title, text, w, tip, simple=simple, extra=extra)
+        return w
+
+    def _spin(self, s: Section, key: str, title: str, lo: int, hi: int, text: str = "", suffix: str = "",
+              special: str = "", step: int = 1, tip: str = "") -> QSpinBox:
+        w = self._calm(Number())
         w.setRange(lo, hi)
         w.setSingleStep(step)
         if suffix:
             w.setSuffix(suffix)
         if special:
             w.setSpecialValueText(special)
-        w.editingFinished.connect(lambda: self._save(key, w.value()))
-        w.setMaximumWidth(220)
-        form.addRow(text, w)
-        self.widgets[key] = w
+        w.valueChanged.connect(lambda v: self._save_new(key, v))      # (typed, or one press on an arrow)
+        w.setFixedWidth(170)
+        self._put(s, key, title, text, w, tip)
         return w
 
-    def _folder(self, form, key: str, text: str) -> QLineEdit:
+    def _browse(self, w: QLineEdit, title: str, save) -> None:
+        d = QFileDialog.getExistingDirectory(self, title, w.text() or str(Path.home()))
+        if d:
+            w.setText(d)
+            save()
+
+    def _folder(self, s: Section, key: str, title: str, text: str = "", hint: str = "", simple: bool = False,
+                tip: str = "") -> QLineEdit:
         w = QLineEdit()
-        w.editingFinished.connect(lambda: self._save(key, w.text().strip()))
-        w.textChanged.connect(lambda t: self._save(key, t.strip()) if not w.hasFocus() else None)
-        form.addRow(text, folder_row(w, self, text))
-        self.widgets[key] = w
+        w.setPlaceholderText(hint)
+
+        def save() -> None:
+            self._save_new(key, w.text().strip())
+        w.editingFinished.connect(save)
+        self._put(s, key, title, text, w, tip, wide=True, simple=simple,
+                  holder=_row(w, button("Browse…", "folder", on_click=lambda: self._browse(w, title, save))))
         return w
 
-    def _volume(self, form, key: str, text: str, sample: bool) -> QSlider:
+    def _volume(self, s: Section, key: str, title: str, sample: bool) -> QSlider:
         """A 0–100 % slider; ``sample``: play a couch sound at the new volume when it is let go."""
-        w = QSlider(Qt.Horizontal)
+        w = self._calm(QSlider(Qt.Horizontal))
         w.setRange(0, 100)
         w.setSingleStep(1)
         w.setPageStep(5)
-        w.setMaximumWidth(260)
-        value = QLabel()
-        value.setMinimumWidth(48)
+        w.setFixedSize(200, 22)
+        value = label("0 %", "muted")
+        value.setFixedWidth(48)
         w.valueChanged.connect(lambda v: value.setText(f"{v} %"))
 
         def save() -> None:
-            self._save(key, w.value())
-            if sample and not self._loading:
+            if self._save_new(key, w.value()) and sample:
                 from ezgd.ui import couch_sounds
                 couch_sounds.preview(w.value())
         w.sliderReleased.connect(save)
         w.valueChanged.connect(lambda _v: None if w.isSliderDown() else save())     # keys / clicks on the track
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(w)
-        row.addWidget(value)
-        row.addStretch(1)
-        box = QWidget()
-        box.setLayout(row)
-        row.setContentsMargins(0, 0, 0, 0)
-        form.addRow(text, box)
-        self.widgets[key] = w
+        self._put(s, key, title, "", w, holder=_row(w, value))
         return w
 
-    def _combo(self, form, key: str, text: str, items: list[tuple[str, str]]) -> QComboBox:
-        w = QComboBox()
-        for value, title in items:
-            w.addItem(title, value)
-        w.currentIndexChanged.connect(lambda _i: self._save(key, w.currentData()))
-        w.setMaximumWidth(260)
-        form.addRow(text, w)
-        self.widgets[key] = w
+    def _choice(self, items: list[tuple], on_pick, other=str) -> QComboBox:
+        """A list of (value, text). ``other``: how a value that is not in the list is written when it is set."""
+        w = self._calm(Choice())
+        for value, text in items:
+            w.addItem(text, value)
+        w.other = other
+        w.currentIndexChanged.connect(lambda _i: None if self._loading else on_pick(w.currentData()))
+        w.setMinimumWidth(170)
+        w.setMaximumWidth(280)
         return w
 
-    # ---------------------------------------------------------------- build
-    def _cleanup(self) -> None:
-        from PySide6.QtWidgets import QMessageBox
-        from ezgd.core.fsutil import format_bytes
-        core = self.actions.bridge.core
+    def _combo(self, s: Section, key: str, title: str, items: list[tuple], text: str = "", other=str,
+               simple: bool = False, tip: str = "") -> QComboBox:
+        w = self._choice(items, lambda v: self._save(key, v), other)
+        self._put(s, key, title, text, w, tip, simple=simple)
+        return w
 
-        def got(r: dict) -> None:
-            if not r["items"]:
-                self.actions.toasts.show("Nothing to clean up", "No archives of extracted games are left in the "
-                                         "app's folders.", "success")
-                return
-            names = "\n".join(f"• {i['game']}: {Path(i['archive']).name}"
-                              + (f" (+{len(i['files']) - 1} parts)" if len(i["files"]) > 1 else "")
-                              + f" — {format_bytes(i['size'])}" for i in r["items"][:15])
-            more = f"\n… and {len(r['items']) - 15} more" if len(r["items"]) > 15 else ""
-            if QMessageBox.question(self, "Delete archives",
-                                    f"These archives were extracted successfully; the games do not need them any "
-                                    f"more:\n\n{names}{more}\n\nDelete them and free "
-                                    f"{format_bytes(r['size'])}?") != QMessageBox.Yes:
-                return
-            self.actions.bridge.call(core.delete_leftover_archives(),
-                                     lambda d: self.actions.toasts.show(
-                                         "Archives deleted", f"{d['files']} file(s), {format_bytes(d['freed'])} "
-                                         "freed.", "success"),
-                                     lambda e: self.actions.fail("Could not delete the archives", e), owner=self)
-        self.actions.bridge.call(core.leftover_archives(), got,
-                                 lambda e: self.actions.fail("Could not list the archives", e), owner=self)
+    def _line(self, s: Section, *widgets, extra: str = "") -> SettingRow:
+        """A row without a name: an information text and / or buttons."""
+        return s.add(SettingRow(control=_row(*widgets), wide=True, extra=extra))
 
-    def _build(self) -> None:
-        f = self._section("System check", "External tools for extracting archives, running Windows games and "
-                                          "launch-option helpers.")
-        self.system_label = label("Checking…", "small", wrap=True)
-        f.addRow(self.system_label)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(button("Open system check…", "check", on_click=self._system_check))
-        row.addStretch(1)
-        w = QWidget()
-        w.setLayout(row)
-        f.addRow(w)
-
-        f = self._section("Storage", "Where downloads are saved and games are extracted.")
-        self._folder(f, "install_dir", "Games folder")
-        one = self._check(f, "downloads_in_game_folder", "Use one folder: download each game into its own folder "
-                          "here and extract it there",
-                          "A download goes into <Games folder>/<game>/ and is extracted into the same folder. With "
-                          "“Delete the archive after a successful extraction” on, only the game is left. The separate "
-                          "download folder below is then not used.")
-        dl = self._folder(f, "download_dir", "Download folder")
-        one.toggled.connect(lambda v: dl.parentWidget().setEnabled(not v))
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        self.cleanup_btn = button("Delete archives of installed games…", "close",
-                                  tooltip="Archives of games that were extracted successfully but are still on disk "
-                                          "(from before “delete the archive” was on)", on_click=self._cleanup)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self.cleanup_btn)
-        row.addStretch(1)
-        w = QWidget()
-        w.setLayout(row)
-        f.addRow("", w)
-
-        f = self._section("Downloads")
-        self._spin(f, "max_concurrent_downloads", "Simultaneous downloads", 1, 16)
-        self._spin(f, "http_speed_limit_kbps", "HTTP speed limit", 0, 1_000_000, " KiB/s", "unlimited", 256)
-        self._spin(f, "http_max_retries", "Retries per download", 0, 20)
-        self._spin(f, "http_timeout_seconds", "Network timeout", 5, 300, " s")
-        hours = QCheckBox("Only download during these hours")
-        hours.setToolTip("Outside these hours downloads wait in the queue and continue by themselves when the hours "
-                         "start (e.g. at night). Downloads you paused yourself stay paused.")
-        hours.toggled.connect(lambda v: self._save("download_hours", v))
-        self.widgets["download_hours"] = hours
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
-        row.addWidget(hours)
-        times = [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]
-        for key, text in (("download_from", "from"), ("download_to", "to")):
-            c = QComboBox()
-            for t in times:
-                c.addItem(t, t)
-            c.currentIndexChanged.connect(lambda _i, c=c, key=key: self._save(key, c.currentData()))
-            self.widgets[key] = c
-            row.addWidget(label(text, "muted"))
-            row.addWidget(c)
-        row.addStretch(1)
-        f.addRow("Download hours", row)
-        self._spin(f, "play_speed_limit_kbps", "While a game runs", 0, 1_000_000, " KiB/s", "no change", 256) \
-            .setToolTip("Downloads (torrents and direct) go at most this fast while you play, so online games do "
-                        "not lag; your normal limits come back when the game ends.")
-
-        f = self._section("Torrents", "The built-in BitTorrent engine (libtorrent). No external client is needed. "
-                                      "Actual speed depends on how many peers share a torrent.")
-        self._spin(f, "torrent_listen_port", "Listen port", 0, 65535, special="random")
-        self._spin(f, "torrent_max_connections", "Max connections", 10, 5000)
-        self._spin(f, "torrent_download_limit_kbps", "Download limit", 0, 1_000_000, " KiB/s", "unlimited", 256)
-        self._spin(f, "torrent_upload_limit_kbps", "Upload limit", 0, 1_000_000, " KiB/s", "unlimited", 64)
-        self._spin(f, "torrent_stall_minutes", "Report stalled after", 1, 240, " min")
-        self._check(f, "torrent_enable_dht", "Use DHT (find peers without trackers)")
-        self._check(f, "torrent_enable_lsd", "Local peer discovery")
-        self._check(f, "torrent_enable_upnp", "Automatic port forwarding (UPnP / NAT-PMP)")
-        self._check(f, "torrent_seed_after_complete", "Keep seeding after a torrent completes")
-
-        f = self._section("Extraction", "Archives are extracted safely into a staging folder; nothing is executed.")
-        self._check(f, "auto_extract", "Extract archives automatically after downloading")
-        self._check(f, "extract_into_install_dir", "Extract into the installation folder (otherwise next to the archive)")
-        self._check(f, "delete_archive_after_extract", "Delete the archive after a successful extraction",
-                    "Applies to every download — torrents, in-app browser downloads and imported files. Only the "
-                    "archive that was extracted (all of its parts) is deleted, and only once the whole archive "
-                    "was unpacked without errors.")
-        tool = QLineEdit()
-        tool.setPlaceholderText("auto-detect unrar / 7z")
-        tool.editingFinished.connect(lambda: self._save("unrar_tool", tool.text().strip()))
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(tool, 1)
-        row.addWidget(button("Browse…", "folder", on_click=lambda: self._pick_tool(tool)))
-        w = QWidget()
-        w.setLayout(row)
-        f.addRow("RAR tool", w)
-        self.widgets["unrar_tool"] = tool
-
-        f = self._section("Sources", "Disable a source to hide it from search and listings.")
-        self.source_checks: dict[str, QCheckBox] = {}
-        for sid, name in (("onlinefix", "OnlineFix (online-fix.me)"), ("steamrip", "SteamRIP (steamrip.com)"),
-                          ("crackedgames", "Cracked-Games (cracked-games.org)"),
-                          ("fitgirl", "FitGirl Repacks (fitgirl-repacks.site)"),
-                          ("ankergames", "AnkerGames (ankergames.net)")):
-            c = QCheckBox(name)
-            c.toggled.connect(self._sources_changed)
-            self.source_checks[sid] = c
-            f.addRow("", c)
-        self.custom_holder = QVBoxLayout()
-        self.custom_holder.setSpacing(4)
-        cw = QWidget()
-        cw.setLayout(self.custom_holder)
-        f.addRow("Your sites", cw)
-        add_row = QHBoxLayout()
-        add_row.setContentsMargins(0, 0, 0, 0)
-        add_row.addWidget(button("Add a site…", "plus", on_click=self._add_site))
-        add_row.addWidget(label("Add game download sites like SteamRIP (WordPress sites with a public posts API).",
-                                "small", wrap=True), 1)
-        aw2 = QWidget()
-        aw2.setLayout(add_row)
-        f.addRow("", aw2)
-        self.bridge.call(self.bridge.core.get_sources(), self.load_custom_sources, owner=self)
-        self._check(f, "hide_withdrawn_games", "Hide games whose guide the source has closed",
-                    "OnlineFix marks some games “Руководство закрыто” (guide closed) and points to another "
-                    "release; those are not shown or offered for download.")
-        self._check(f, "browser_adblock", "In-app browser: block ads, pop-ups and pop-unders",
-                    "Blocks ad, pop-up and tracker sites (StevenBlack hosts list, MIT licence) and new windows a page "
-                    "opens when you click on something else. The switch is also in the browser window.")
-        self._check(f, "browser_adblock_auto_update", "Keep the ad blocklist up to date automatically",
-                    "Checks GitHub for a newer StevenBlack list once a day (only downloads when it changed). A "
-                    "download that does not look like a complete list is ignored.")
-        arow = QHBoxLayout()
-        arow.setContentsMargins(0, 0, 0, 0)
-        self.adblock_info = label("", "small", wrap=True)
-        arow.addWidget(self.adblock_info, 1)
-        self.adblock_btn = button("Update now", "refresh", "ghost", on_click=self._update_adblock)
-        arow.addWidget(self.adblock_btn)
-        aw = QWidget()
-        aw.setLayout(arow)
-        f.addRow("", aw)
-        self.bridge.call(self.bridge.core.get_adblock_status(), self._adblock_status, owner=self)
-        self._check(f, "hide_adult_games", "Hide games the source marks 18+",
-                    "cracked-games.org labels adult games “18+ / NSFW” and blurs them; the app hides them "
-                    "unless you untick this.")
-        self._spin(f, "cache_ttl_minutes", "Reuse listings for", 1, 10080, " min")
-
-        f = self._section("Library & launching")
-        self._check(f, "confirm_before_launch", "Always confirm before launching a game")
-        self._check(f, "check_game_updates", "Check installed games for new versions (every few hours)",
-                    "Re-reads each installed game's page on its source and tells you when a newer version is out. "
-                    "Sites that ask tools not to crawl them (SteamRIP) are only checked when you press “Check for "
-                    "updates” in the Library.")
-        self._check(f, "auto_update_games", "Install game updates automatically",
-                    "When a newer version is out, it downloads by itself (in the app, torrent first) and is installed "
-                    "over the game — saves are backed up first. Games that are running, or whose page only has "
-                    "browser downloads, are left to you.")
-        if not IS_WINDOWS:
-            self._check(f, "auto_backup_saves", "Back up saves automatically (after playing, before updates and "
-                                                "uninstalls)",
-                        "Zips each game's saves from its Proton prefix (caches and logs left out). Backups are kept per "
-                        "game title in the app's data folder, so a reinstall finds them again.")
-            self._check(f, "keep_more_save_backups", "Keep more than 3 save backups per game",
-                        "Off: each game keeps its newest 3 backups — when a new one is made, the oldest is deleted. On: "
-                        "10 automatic, 10 safety (before updates, uninstalls, restores) and 20 you made yourself. Only "
-                        "this computer's backups are ever deleted.")
-            sync = self._folder(f, "save_sync_dir", "Synced save folder")
-            sync.setPlaceholderText("optional — a Syncthing / Nextcloud / Google Drive folder: your saves on every PC")
-            sync.setToolTip("Save backups are written into “EZ Game saves” in this folder, so another computer with the "
-                            "same folder (and this app) can restore them. Backups made before stay here too. Leave it "
-                            "empty to keep backups on this computer only.")
-            self._check(f, "steam_input_layout", "Controllers act as a gamepad in games, not as Steam's desktop mouse",
-                        "While Steam runs it drives the controller with its desktop layout (the stick moves the mouse) "
-                        "until it knows a game is running — and it never knows about a game this app starts that does "
-                        "not talk to Steam (emulators like Bloodborne's, most repacks), while OnlineFix games get "
-                        "Spacewar's layout, which sends nothing to them. With a Steam Controller or Steam Deck the app "
-                        "asks Steam for the game's own layout in Steam (its gamepad template, or the one you chose for "
-                        "the game there) while it runs, and hands the choice back when it ends; other controllers are "
-                        "read by the game itself, and Steam's desktop layout is kept out of the game.")
-        self._check(f, "keep_awake", "Keep the screen on while a game runs (and in couch mode)",
-                    "A controller does not count as activity to the desktop, so a game played with one dimmed and "
-                    "locked after a few minutes. The app holds the screen on while one of its games runs (not while "
-                    "it is paused from the quick menu) and while couch mode is open.")
-        if not IS_WINDOWS:
-            self._check(f, "hidden_tests", "Test starts out of sight (KDE Plasma)",
-                        "The debugging assistant's test starts run off-screen and muted: you can keep using the computer. "
-                        "Their pictures are read to tell a menu from a black or frozen screen. On other desktops tests "
-                        "are shown.")
-            self._check(f, "check_new_games", "Check each new game before its first start (out of sight)",
-                        "After a game is installed it is started once, hidden, while no game is running; if it fails, "
-                        "the assistant fixes it before you press Play. Needs test starts out of sight.")
-        self._check(f, "crash_reports", "Keep what happened when a game crashes or freezes while played",
-                    "Crash dumps, the game's log and what its threads were doing — so a crash 20 minutes in can be "
-                    "fixed (a test start only lasts 45 seconds). Stored per game in the app's data folder.")
-        self._check(f, "share_knowledge", "Share what fixed which crash with everyone who uses the app",
-                    "When a game is fixed, what fixed it is sent anonymously — the kind of failure (no game title), the "
-                    "setting that fixed it and the GPU vendor; nothing else about you or this computer. Each report is "
-                    "sealed with a new random key only the app's server can open, and what everyone shares comes "
-                    "back signed by the server: the assistant tries those fixes first. A shared fix can only switch "
-                    "known settings — never run anything.")
-        if not IS_WINDOWS:
-            from ezgd.library import script_repair
-            if script_repair.SUPER_DEEP_READY or self.actions.settings.get("brain_enabled"):
-                from ezgd.ui.widgets.super_deep import BrainPanel
-                f.addRow("Super Deep", BrainPanel(self.bridge))
-            if script_repair.SUPER_DEEP_READY:
-                self._check(f, "brain_code_repairs", "Let The Brain test and apply small Python repairs",
-                            "Experimental on Linux. Reproduce the error in an offline copy, test a numeric guard or "
-                            "asset path change, then back up the original before applying a verified edit.")
-                self._check(f, "brain_research", "Check official documentation in the background",
-                            "Super Deep can read matching Python or Microsoft reference pages. The site sees your "
-                            "IP address and the page requested. No game names, scripts or logs are sent.")
-                self._check(f, "share_super_deep_outcomes", "Include confirmed Super Deep results",
-                            "When sharing is on, send a success or failure and a hash of the game build, "
-                            "GPU vendor, symptom and tested setup. The server counts one vote per network.")
-        self.share_info = label("", "small", wrap=True)
-        f.addRow("", self.share_info)
-        self.bridge.call(self.bridge.core.crowd_status(), self._crowd_status, owner=self)
-        own = QCheckBox("Our overlay instead of Steam's: the quick menu over games, with chat, invites and joining")
-        own.setToolTip("On: the PS / Xbox / Steam button (tap or hold) or Shift+Tab opens the app's quick menu over "
-                       "the game instead of Steam's overlay — switch or suspend games, volume, quit, your Steam chats, "
-                       "one-click invites to your game, joining theirs — through the Steam client itself, without "
-                       "Steam's windows. Steam's overlay stays in the game for its FPS counter and pop-ups, but those "
-                       "buttons never open it. Off: Steam's overlay as usual, and no quick menu at all.")
-        own.toggled.connect(self._own_overlay_toggled)
-        f.addRow("", own)
-        self.widgets["own_overlay"] = own
-        if not IS_WINDOWS:
-            self._check(f, "steam_overlay", "Steam overlay in games while Steam is running (friends list)",
-                        "Loads Steam's overlay into games started here, without changing anything in Steam. Steam only "
-                        "shows the friends list there, and Shift+Tab may not open it again once closed.")
-            self._check(f, "launch_through_steam", "Full Steam overlay: add games to Steam and start them through it",
-                        "Your games are added to Steam as non-Steam games that start through this app "
-                        "(same Proton setup and fixes), so Steam gives them the whole overlay and Steam Input. Steam has "
-                        "to restart once for that (the app asks first); the change is verified and backed up, and put "
-                        "back automatically if Steam does not start normally. OnlineFix games do not see Steam's game "
-                        "ids (they trigger OnlineFix's activation message). With our overlay on, games are still added "
-                        "to Steam, but Play starts them here (the quick menu opens instead of Steam's overlay).")
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.addWidget(button("Remove the app's games from Steam…", "trash", "ghost",
-                                 tooltip="Takes out every game this app added to Steam (restarts Steam if it is open)",
-                                 on_click=self._remove_steam_shortcuts))
-            row.addStretch(1)
-            w = QWidget()
-            w.setLayout(row)
-            f.addRow("", w)
-        steam_root = QLineEdit()
-        steam_root.setPlaceholderText("auto-detect")
-        steam_root.editingFinished.connect(lambda: self._save("steam_root", steam_root.text().strip()))
-        f.addRow("Steam folder", folder_row(steam_root, self, "Steam folder"))
-        self.widgets["steam_root"] = steam_root
-        self._steam_friends_row(f)
-        self.env_label = label("", "small", wrap=True)
-        f.addRow("", self.env_label)
-        if not IS_WINDOWS:
-            self.ez_busy = False
-            if ez_proton.supported():
-                ez_row = QHBoxLayout()
-                ez_row.setContentsMargins(0, 0, 0, 0)
-                ez_row.addWidget(label(f"{ez_proton.NAME} · Based on {ez_proton.BASE} with controller and logging "
-                                       f"fixes. Choose it per game in Properties. Download is {format_bytes(ez_proton.SIZE)}.",
-                                       "small", wrap=True), 1)
-                self.ez_btn = button("Install EZ-Proton", "download", "ghost", on_click=self._install_ez)
-                ez_row.addWidget(self.ez_btn)
-                ez_row.addWidget(button("Import fixes…", "folder", "ghost", on_click=self._import_ez))
-                f.addRow("EZ-Proton", ez_row)
-            grow = QHBoxLayout()
-            grow.setContentsMargins(0, 0, 0, 0)
-            self.ge_info = label("Checking for GE-Proton updates…", "small", wrap=True)
-            grow.addWidget(self.ge_info, 1)
-            self.ge_btn = button("Install latest GE-Proton", "download", "ghost", on_click=self._install_ge)
-            self.ge_btn.setEnabled(False)
-            grow.addWidget(self.ge_btn)
-            gw = QWidget()
-            gw.setLayout(grow)
-            f.addRow("GE-Proton", gw)
-            self.bridge.call(self.bridge.core.ge_proton_status(), self._ge_status, owner=self)
-            self._check(f, "protondb_fixes", "Debugging assistant: use fixes ProtonDB players reported (≈70 MB, monthly)",
-                        "Downloads ProtonDB's open report data (ODbL) and lets the assistant try the launch options and "
-                        "Proton versions players used to get each game working. Only safe launch options are used.")
-            prow = QHBoxLayout()
-            prow.setContentsMargins(0, 0, 0, 0)
-            self.pdb_info = label("", "small", wrap=True)
-            prow.addWidget(self.pdb_info, 1)
-            self.pdb_btn = button("Update now", "refresh", "ghost", on_click=self._update_pdb)
-            prow.addWidget(self.pdb_btn)
-            pw2 = QWidget()
-            pw2.setLayout(prow)
-            f.addRow("", pw2)
-            self.bridge.call(self.bridge.core.protondb_status(), self._pdb_status, owner=self)
-
-        f = self._section("Interface")
-        accents = QHBoxLayout()
-        accents.setContentsMargins(0, 0, 0, 0)
-        self.accent_group = QButtonGroup(self)
+    def _accents(self, group: QButtonGroup) -> QWidget:
+        dots = []
         for key, color in ACCENTS.items():
             b = QPushButton()
             b.setCheckable(True)
             b.setFixedSize(30, 30)
             b.setToolTip(key.title())
+            b.setAccessibleName(key.title())
             b.setStyleSheet(f"QPushButton {{ background: {color}; border-radius: 15px; border: 2px solid transparent; }}"
-                            f"QPushButton:checked {{ border: 3px solid white; }}")
+                            f"QPushButton:checked {{ border: 3px solid white; }}"
+                            f"QPushButton:focus {{ border: 2px solid {theme.CURRENT.text}; }}")
             b.clicked.connect(lambda _=False, k=key: self._save("theme_accent", k))
             b.setProperty("accent", key)
-            self.accent_group.addButton(b)
-            accents.addWidget(b)
-        accents.addStretch(1)
-        aw = QWidget()
-        aw.setLayout(accents)
-        f.addRow("Accent colour", aw)
-        self._combo(f, "theme_contrast", "Background", [("dark", "Dark"), ("midnight", "Midnight (darker)")])
-        self._combo(f, "card_size", "Game cards", [("compact", "Compact"), ("comfortable", "Comfortable"),
-                                                   ("large", "Large")])
-        self._check(f, "gpu_acceleration", "GPU acceleration (recommended) — couch mode uses it the next time it "
-                                           "opens, the in-app browser after a restart",
-                    "Couch mode is drawn by the graphics card (OpenGL) instead of the processor: smoother, especially "
-                    "at 4K. The in-app browser draws pages and decodes video on it. Off: the processor does all of "
-                    "it. If the graphics driver has a problem with it, the app falls back to the processor by "
-                    "itself.")
-        if not IS_WINDOWS:
-            self._check(f, "mangohud_live", "MangoHud ready in every game — switch it on or off over a running game "
-                                            "(quick menu, Game settings)",
-                        "Games start with MangoHud loaded but hidden (when MangoHud is installed), so it can be shown "
-                        "at once instead of after a restart. Untick if a game has trouble with MangoHud.")
-        self._check(f, "reduce_motion", "Reduce animations")
-        self._check(f, "notifications_enabled", "Show desktop notifications when downloads finish or fail")
-        self._check(f, "start_with_session", "Start with the computer (in the tray)",
-                    "The app starts when you sign in, as an icon in the tray: downloads finish and the wishlist and "
-                    "game updates are checked without opening the window.")
+            group.addButton(b)
+            dots.append(b)
+        return _row(*dots, stretch=False)
 
-        f = self._section("Couch mode display", "Couch mode fills the screen the app is on by itself. If it does not "
-                                                "fit your setup, choose the screen, a borderless window or the exact "
-                                                "size here (also in couch mode: Settings → Couch mode display).")
-        from PySide6.QtGui import QGuiApplication
+    # ------------------------------------------------------------ the short page
+    def _build_simple(self) -> None:
+        s = self._simple_section("Downloads")
+        self._folder(s, "install_dir", "Where games are saved", " ", simple=True)
+        self.folder_info = s.rows[-1]
+        self._combo(s, "max_concurrent_downloads", "Downloads at the same time",
+                    [(1, "One at a time")] + [(n, f"{n} at once") for n in range(2, 9)],
+                    "The others wait for their turn.", lambda v: f"{v} at once", simple=True)
+        self.speed = self._choice([(k, speed_text(k)) for k in SPEEDS], self._speed_picked, speed_text)
+        s.add(SettingRow("Download speed", "Set a limit if downloads slow down the rest of your internet.", self.speed))
+        self._check(s, "delete_archive_after_extract", "Delete the download once the game is unpacked",
+                    "Saves space. Your game is not affected.", simple=True)
+        s = self._simple_section("Games")
+        self.updates = self._choice([("auto", "Install them for me"), ("tell", "Just tell me"), ("off", "Don't check")],
+                                    self._updates_picked)
+        s.add(SettingRow("When a game has an update", "Your saves are backed up first." if not IS_WINDOWS else "",
+                         self.updates))
+        if not IS_WINDOWS:
+            self._check(s, "auto_backup_saves", "Back up my saves", "After playing, and before a game is updated or "
+                        "removed.", simple=True)
+        self._check(s, "confirm_before_launch", "Ask before starting a game", simple=True)
+        s = self._simple_section("App")
+        self.accent_group_simple = QButtonGroup(self)
+        s.add(SettingRow("Colour", "", self._accents(self.accent_group_simple)))
+        self._check(s, "notifications_enabled", "Desktop notifications", "When a download finishes or needs you.",
+                    simple=True)
+        self._check(s, "start_with_session", "Start with the computer", "Runs quietly in the tray and finishes your "
+                    "downloads.", simple=True)
+        self.version_btn = button("Check for updates", "refresh", on_click=self._version_clicked)
+        self.version_row = s.add(SettingRow("App version", "", self.version_btn))
+        s = self._simple_section("Something not working?")
+        self.system_row = s.add(SettingRow("System check", "Checking…",
+                                           button("Open…", "check", on_click=self._system_check)))
+        self.more_btn = QPushButton("Advanced settings   ›\nTorrents, game sources, Steam and Proton, couch mode and "
+                                    "everything else")
+        self.more_btn.setObjectName("settingsMore")
+        self.more_btn.setCursor(Qt.PointingHandCursor)
+        self.more_btn.clicked.connect(lambda _=False: self.show_advanced())
+        self.simple_lay.addWidget(self.more_btn)
+
+    def _speed_picked(self, kbps) -> None:
+        """One limit for everything: direct downloads and torrents."""
+        if kbps is not None:
+            self._save("http_speed_limit_kbps", kbps)
+            self._save("torrent_download_limit_kbps", kbps)
+
+    def _updates_picked(self, how: str) -> None:
+        self._save("auto_update_games", how == "auto")
+        self._save("check_game_updates", how != "off")
+
+    def _version_clicked(self) -> None:
+        st, latest = self._app_update, self._app_update.get("latest") or {}
+        if st.get("staged") and st.get("can_install"):
+            self._install_app_update()
+        elif latest.get("newer") and st.get("can_install"):
+            self._download_app_update()
+        elif latest.get("newer") and latest.get("page"):
+            self._open_release_page()
+        else:
+            self._check_app_update()
+
+    # ---------------------------------------------------------- the Advanced pages
+    def _build(self) -> None:
+        self._build_downloads()
+        self._build_torrents()
+        self._build_sources()
+        self._build_playing()
+        self._build_saves()
+        self._build_fixing()
+        self._build_look()
+        self._build_couch()
+        self._build_app()
+
+    def _build_downloads(self) -> None:
+        s = self._section("downloads", "Folders")
+        self._folder(s, "install_dir", "Games folder", "Every game gets its own folder in here.")
+        self._check(s, "downloads_in_game_folder", "Download into the game's own folder",
+                    "The download and the unpacked game share one folder. Off: downloads go to the folder below.")
+        self._folder(s, "download_dir", "Separate download folder", "Used when the setting above is off.")
+        self.cleanup_btn = button("Look for them…", "trash", on_click=self._cleanup)
+        s.add(SettingRow("Left-over archives", "Downloads of games that are already unpacked but still on the disk.",
+                         self.cleanup_btn, extra="delete archives clean up space"))
+        s = self._section("downloads", "Queue and speed")
+        self._spin(s, "max_concurrent_downloads", "Downloads at the same time", 1, 16,
+                   "The in-app browser's downloads count too. The others wait for their turn.",
+                   tip="Simultaneous downloads")
+        self._spin(s, "http_speed_limit_kbps", "Speed limit for direct downloads", 0, 10_000_000,
+                   "Shared by all of them. Torrents have their own limit.", " KiB/s", "unlimited", 256)
+        self._spin(s, "play_speed_limit_kbps", "Speed limit while a game runs", 0, 10_000_000,
+                   "Keeps online games from lagging. Your normal limits come back when the game ends.", " KiB/s",
+                   "no change", 256)
+        self._check(s, "download_hours", "Only download at certain hours",
+                    "Outside them downloads wait and continue by themselves. Ones you paused stay paused.",
+                    extra="schedule night")
+        times = [(f"{h:02d}:{m:02d}",) * 2 for h in range(24) for m in (0, 30)]
+        a, b = (self._choice(times, lambda v, k=k: self._save(k, v)) for k in ("download_from", "download_to"))
+        for w in (a, b):
+            w.setMinimumWidth(90)
+        self._put(s, "download_from", "Download hours", "May go past midnight, for example 22:00 to 07:00.", a,
+                  holder=_row(a, label("to", "muted"), b))
+        self.widgets["download_to"] = b
+        b.setAccessibleName("Download hours end")
+        self._spin(s, "http_max_retries", "Retries", 0, 20, "How often a broken download is tried again.")
+        self._spin(s, "http_timeout_seconds", "Network timeout", 5, 300, "How long to wait for a site that does not "
+                   "answer.", " s")
+        s = self._section("downloads", "Extraction", "Archives are unpacked safely; nothing in them is run.")
+        self._check(s, "auto_extract", "Unpack games when the download finishes")
+        self._check(s, "extract_into_install_dir", "Unpack into the games folder", "Off: next to the archive.")
+        self._check(s, "delete_archive_after_extract", "Delete the archive afterwards",
+                    "Only when all of it was unpacked without errors.")
+        tool = QLineEdit()
+        tool.setPlaceholderText("found automatically")
+        tool.editingFinished.connect(lambda: self._save_new("unrar_tool", tool.text().strip()))
+        self._put(s, "unrar_tool", "RAR program", "Only needed if unrar or 7-Zip is not found by itself.", tool,
+                  wide=True, holder=_row(tool, button("Browse…", "folder", on_click=lambda: self._pick_tool(tool))))
+
+    def _build_torrents(self) -> None:
+        s = self._section("torrents", "Speed", "Torrents are downloaded by the app itself. How fast they are depends "
+                                               "on how many people share them.")
+        self._spin(s, "torrent_download_limit_kbps", "Download limit", 0, 10_000_000, "", " KiB/s", "unlimited", 256)
+        self._spin(s, "torrent_upload_limit_kbps", "Upload limit", 0, 10_000_000, "", " KiB/s", "unlimited", 64)
+        self._check(s, "torrent_seed_after_complete", "Keep sharing after a torrent is finished", extra="seed seeding")
+        s = self._section("torrents", "Connections")
+        self._spin(s, "torrent_listen_port", "Port", 0, 65535, special="random", tip="Listen port")
+        self._spin(s, "torrent_max_connections", "Most connections at once", 10, 5000)
+        self._check(s, "torrent_enable_upnp", "Open the port on the router automatically", "UPnP / NAT-PMP")
+        self._check(s, "torrent_enable_dht", "Find people without a tracker", "DHT")
+        self._check(s, "torrent_enable_lsd", "Find people on the local network", "Local peer discovery")
+        self._spin(s, "torrent_stall_minutes", "Report a stuck torrent after", 1, 240, "", " min")
+
+    def _build_sources(self) -> None:
+        s = self._section("sources", "Sources", "Switch a site off to leave it out of search and lists.")
+        self.source_checks: dict[str, QCheckBox] = {}
+        for sid, name, site in (("onlinefix", "OnlineFix", "online-fix.me"), ("steamrip", "SteamRIP", "steamrip.com"),
+                                ("crackedgames", "Cracked-Games", "cracked-games.org"),
+                                ("fitgirl", "FitGirl Repacks", "fitgirl-repacks.site"),
+                                ("ankergames", "AnkerGames", "ankergames.net")):
+            c = Switch(name)
+            c.toggled.connect(self._sources_changed)
+            self.source_checks[sid] = c
+            s.add(SettingRow(name, site, c))
+        self.custom_holder = QVBoxLayout()
+        self.custom_holder.setSpacing(4)
+        cw = QWidget()
+        cw.setLayout(self.custom_holder)
+        s.add(SettingRow("Your own sites", "WordPress game sites with a public list of posts, like SteamRIP.", cw,
+                         wide=True))
+        self._line(s, button("Add a site…", "plus", on_click=self._add_site))
+        s = self._section("sources", "What is shown")
+        self._check(s, "hide_adult_games", "Hide 18+ games", "Games the site itself marks as adult.", extra="nsfw")
+        self._check(s, "hide_withdrawn_games", "Hide games that were closed by the site",
+                    "OnlineFix closes a guide when another release replaces it.", extra="withdrawn guide")
+        self._spin(s, "cache_ttl_minutes", "Load lists again after", 1, 10080, "Until then the last list is shown "
+                   "again.", " min", tip="Reuse listings for")
+        s = self._section("sources", "In-app browser")
+        self._check(s, "browser_adblock", "Block ads and pop-ups", "The browser window has this switch too.",
+                    extra="adblock blocker")
+        self._check(s, "browser_adblock_auto_update", "Keep the block list up to date", "Looks for a newer one once a "
+                    "day.")
+        self.adblock_info = label("", "small", wrap=True)
+        self.adblock_btn = button("Update now", "refresh", "ghost", on_click=self._update_adblock)
+        self._line(s, self.adblock_info, self.adblock_btn)
+
+    def _build_playing(self) -> None:
+        s = self._section("playing", "While you play")
+        self._check(s, "confirm_before_launch", "Ask before starting a game")
+        self._check(s, "keep_awake", "Keep the screen on", "While a game runs, and in couch mode. A controller does "
+                    "not count as activity to the desktop.")
+        if not IS_WINDOWS:
+            self._check(s, "steam_input_layout", "Controllers act as a gamepad in games",
+                        "Off: Steam may leave them in its desktop mode, where the stick moves the mouse.",
+                        "With a Steam Controller or Steam Deck the app asks Steam for the game's own layout while it "
+                        "runs and gives the choice back when it ends. Other controllers are read by the game itself.")
+            self._check(s, "mangohud_live", "MangoHud ready in every game",
+                        "Loaded but hidden, so it can be shown at once. Switch off if a game has trouble with it.",
+                        extra="fps counter")
+        s = self._section("playing", "Steam")
+        own = Switch("Our overlay instead of Steam's")
+        own.toggled.connect(self._own_overlay_toggled)
+        self._put(s, "own_overlay", "Our overlay instead of Steam's",
+                  "The PS / Xbox / Steam button or Shift+Tab opens the app's quick menu over the game: chat, invites, "
+                  "volume, switch games. Steam restarts once when you switch it on.", own, extra="quick menu friends")
+        if not IS_WINDOWS:
+            self._check(s, "launch_through_steam", "Full Steam overlay",
+                        "Adds your games to Steam and starts them through it. Steam restarts once; the app asks first.",
+                        "The change to Steam is backed up, checked, and put back if Steam does not start normally.")
+            self._check(s, "steam_overlay", "Simple Steam overlay", "Friends list only. Changes nothing in Steam.")
+            s.add(SettingRow("Remove the app's games from Steam", "Your other Steam games are not touched.",
+                             button("Remove…", "trash", on_click=self._remove_steam_shortcuts)))
+        self._folder(s, "steam_root", "Steam folder", "", "found automatically")
+        self.env_label = label("", "small", wrap=True)
+        self._line(s, self.env_label)
+        self._steam_friends_row(s)
+        if IS_WINDOWS:
+            return
+        s = self._section("playing", "Proton", "Runs Windows games on Linux. Choose a version per game in its "
+                                               "Properties.")
+        self.ez_busy = False
+        if ez_proton.supported():
+            self.ez_btn = button("Install EZ-Proton", "download", on_click=self._install_ez)
+            s.add(SettingRow("EZ-Proton", f"{ez_proton.NAME}, based on {ez_proton.BASE} with controller and logging "
+                             f"fixes. {format_bytes(ez_proton.SIZE)}.",
+                             _row(self.ez_btn, button("Import fixes…", "folder", "ghost", on_click=self._import_ez),
+                                  stretch=False)))
+        self.ge_info = SettingRow("GE-Proton", "Checking for updates…")
+        self.ge_btn = button("Install latest GE-Proton", "download", on_click=self._install_ge)
+        self.ge_btn.setEnabled(False)
+        self.ge_info.layout().addWidget(self.ge_btn, 0, Qt.AlignRight | Qt.AlignVCenter)
+        s.add(self.ge_info)
+
+    def _build_saves(self) -> None:
+        s = self._section("saves", "Game updates")
+        self._check(s, "check_game_updates", "Look for new versions of my games", "Every few hours. SteamRIP is only "
+                    "checked when you press “Check for updates” in the Library.")
+        self._check(s, "auto_update_games", "Install them automatically", "Saves are backed up first. Games that are "
+                    "running, or need the browser to download, are left to you.")
+        if IS_WINDOWS:
+            return
+        s = self._section("saves", "Saves")
+        self._check(s, "auto_backup_saves", "Back up saves automatically", "After playing, and before updates and "
+                    "uninstalls.")
+        self._check(s, "keep_more_save_backups", "Keep more than 3 backups per game", "10 automatic, 10 safety and 20 "
+                    "you made yourself.")
+        self._folder(s, "save_sync_dir", "Synced save folder", "A Syncthing, Nextcloud or Google Drive folder: your "
+                     "saves on every PC.", "optional")
+
+    def _build_fixing(self) -> None:
+        s = self._section("fixing", "Finding problems")
+        if not IS_WINDOWS:
+            self._check(s, "hidden_tests", "Test games out of sight", "Test starts run off-screen and muted (KDE "
+                        "Plasma). On other desktops you see them.")
+            self._check(s, "check_new_games", "Try each new game before its first start", "Out of sight, while nothing "
+                        "is running. If it fails, the assistant fixes it before you press Play.")
+        self._check(s, "crash_reports", "Keep what happened when a game crashes", "So a crash 20 minutes in can be "
+                    "fixed. Stays on this computer.")
+        s = self._section("fixing", "Fixes from other players")
+        self._check(s, "share_knowledge", "Share what fixed which crash",
+                    "Anonymous: the kind of failure, the setting that fixed it and the GPU maker. In return the "
+                    "assistant tries what worked for others first.",
+                    "No game title and nothing else about you or this computer. Each report is sealed with a new key "
+                    "only the app's server can open. A shared fix can only switch known settings, never run anything.")
+        self.share_info = label("", "small", wrap=True)
+        self._line(s, self.share_info)
+        if IS_WINDOWS:
+            return
+        self._check(s, "protondb_fixes", "Use fixes ProtonDB players reported", "About 70 MB a month. Only safe launch "
+                    "options are used.")
+        self.pdb_info = label("", "small", wrap=True)
+        self.pdb_btn = button("Update now", "refresh", "ghost", on_click=self._update_pdb)
+        self._line(s, self.pdb_info, self.pdb_btn, extra="protondb")
+        from ezgd.library import script_repair
+        if not (script_repair.SUPER_DEEP_READY or self.actions.settings.get("brain_enabled")):
+            return
+        from ezgd.ui.widgets.super_deep import BrainPanel
+        s = self._section("fixing", "Super Deep")
+        s.add(SettingRow(control=BrainPanel(self.bridge), wide=True, extra="brain super deep"))
+        if script_repair.SUPER_DEEP_READY:
+            self._check(s, "brain_code_repairs", "Let The Brain test and apply small Python repairs",
+                        "Experimental. Tried in an offline copy first; the original is backed up before a change.")
+            self._check(s, "brain_research", "Check official documentation in the background",
+                        "The site sees your IP address and the page requested. No game names, scripts or logs are sent.")
+            self._check(s, "share_super_deep_outcomes", "Share confirmed Super Deep results",
+                        "When sharing is on: success or failure, a hash of the game build, GPU maker, symptom and "
+                        "tested setup.")
+
+    def _build_look(self) -> None:
+        s = self._section("look", "Look")
+        self.accent_group = QButtonGroup(self)
+        s.add(SettingRow("Colour", "", self._accents(self.accent_group), extra="accent color theme"))
+        self._combo(s, "theme_contrast", "Background", [("dark", "Dark"), ("midnight", "Midnight (darker)")])
+        self._combo(s, "card_size", "Size of game pictures", [("compact", "Small"), ("comfortable", "Medium"),
+                                                              ("large", "Large")], tip="Game cards")
+        self._check(s, "reduce_motion", "Fewer animations")
+        s = self._section("look", "Window and system")
+        self._check(s, "gpu_acceleration", "GPU acceleration", "Recommended. Couch mode uses it the next time it "
+                    "opens, the in-app browser after a restart of the app.",
+                    "The graphics card draws instead of the processor: smoother, especially at 4K. If the driver has "
+                    "a problem with it, the app goes back to the processor by itself.")
+        self._check(s, "notifications_enabled", "Desktop notifications", "When a download finishes or fails.")
+        self._check(s, "start_with_session", "Start with the computer", "As an icon in the tray.", extra="autostart")
+
+    def _build_couch(self) -> None:
+        s = self._section("couch", "Couch mode display", "Couch mode fills the screen by itself. Change this only if "
+                                                         "it does not fit.")
+        self._combo(s, "couch_screen", "Screen", self._screens(), other=lambda v: f"{v} (not connected)")
+        self._combo(s, "couch_window", "Window", [("fullscreen", "Full screen"), ("borderless", "Borderless window"),
+                                                  ("custom", "Custom size")])
+        size = lambda r: r.replace("x", " × ")                                             # noqa: E731
+        self._combo(s, "couch_resolution", "Custom size", [("", "The screen's size")] + [(r, size(r)) for r in (
+            "1280x720", "1600x900", "1920x1080", "2560x1080", "2560x1440", "3440x1440", "3840x1600", "3840x2160",
+            "5120x1440")], other=size)
+        self._combo(s, "couch_ui_scale", "Interface size", [(v, f"{v} %") for v in (75, 90, 100, 110, 125, 150, 175,
+                                                                                    200)], other=lambda v: f"{v} %")
+        self._check(s, "couch_steady_frames", "Steady frame rate", "Stops flicker on VRR / FreeSync / G-Sync screens.")
+        s = self._section("couch", "Intro and sounds")
+        self._check(s, "couch_intro", "Intro video", "2 seconds; any button skips it.")
+        self._check(s, "couch_intro_sound", "Intro sound")
+        self._volume(s, "couch_intro_volume", "Intro volume", sample=False)
+        self._check(s, "couch_sounds", "Menu sounds", "Quiet sounds as you move around and press things.")
+        self._volume(s, "couch_sounds_volume", "Menu sound volume", sample=True)
+        s = self._section("couch", "Store")
+        self._check(s, "couch_controller_only", "Only show games that work with a controller", "Full or partial "
+                    "controller support on Steam.")
+
+    @staticmethod
+    def _screens() -> list[tuple[str, str]]:
         from ezgd.ui.window_control import real_size
-        screens = [("", "The app's screen")]
+        out = [("", "The app's screen")]
         for sc in QGuiApplication.screens():
             pw, ph = real_size(sc)
-            screens.append((sc.name(), f"{sc.name()} · {pw}×{ph}"))
-        self._combo(f, "couch_screen", "Screen", screens)
-        self._combo(f, "couch_window", "Window", [("fullscreen", "Full screen"), ("borderless", "Borderless window"),
-                                                  ("custom", "Custom size")])
-        res = [("", "The screen's size")] + [(r, r.replace("x", " × ")) for r in (
-            "1280x720", "1600x900", "1920x1080", "2560x1080", "2560x1440", "3440x1440", "3840x1600", "3840x2160",
-            "5120x1440")]
-        self._combo(f, "couch_resolution", "Custom size", res)
-        self._combo(f, "couch_ui_scale", "Interface size", [(v, f"{v} %") for v in (75, 90, 100, 110, 125, 150,
-                                                                                       175, 200)])
-        self._check(f, "couch_intro", "Intro video when couch mode opens (2 seconds; any button skips it)")
-        self._check(f, "couch_intro_sound", "Intro sound")
-        self._volume(f, "couch_intro_volume", "Intro volume", sample=False)
-        self._check(f, "couch_sounds", "Sounds in couch mode (quiet: moving the selector, pressing into something, "
-                                       "clicking in the browser)")
-        self._volume(f, "couch_sounds_volume", "Sound volume", sample=True)
-        self._check(f, "couch_steady_frames", "Steady frame rate (stops flicker on VRR / FreeSync / G-Sync screens)")
-        self._check(f, "couch_controller_only", "Couch mode's Store: only games that work with a controller "
-                                                "(full or partial controller support on Steam)")
+            out.append((sc.name(), f"{sc.name()} · {pw}×{ph}"))
+        return out
 
-        f = self._section("Cache & logs")
-        self.cache_label = label("", "small")
-        f.addRow("", self.cache_label)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(button("Clear cache", "trash", on_click=self._clear_cache))
-        row.addWidget(button("Open log folder", "folder", on_click=lambda: open_folder(self.paths.logs)))
-        row.addWidget(button("Recent errors…", "warning", on_click=self._events))
-        row.addWidget(button("Crash reports…", "bug", tooltip="The last crash's error code and report, to copy and "
-                                                               "send", on_click=self._crash_reports))
-        row.addStretch(1)
-        w = QWidget()
-        w.setLayout(row)
-        f.addRow("", w)
-        self._combo(f, "log_level", "Log level", [(x, x.title()) for x in ("DEBUG", "INFO", "WARNING", "ERROR")])
-
-        f = self._section("Database", "Settings, cached catalog, download queue and library live in a SQLite "
-                                      "database. A backup is made automatically before every schema migration and "
-                                      "when the app exits.")
-        self.backup_label = label("", "small", wrap=True)
-        f.addRow("", self.backup_label)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(button("Back up now", "check", on_click=self._backup))
-        row.addWidget(button("Restore from backup…", "retry", on_click=self._restore))
-        row.addWidget(button("Open data folder", "folder", on_click=lambda: open_folder(self.paths.data)))
-        row.addStretch(1)
-        w = QWidget()
-        w.setLayout(row)
-        f.addRow("", w)
-
-        f = self._section("App updates", "New versions of EZ Game Downloader come from a GitHub releases page. "
-                                         "Downloads are checked against the SHA-256 GitHub publishes before anything "
-                                         "is installed; the previous version is kept until the new one has started.")
-        rrow = QHBoxLayout()
-        rrow.setContentsMargins(0, 0, 0, 0)
+    def _build_app(self) -> None:
+        s = self._section("app", "App updates", "New versions come from GitHub and are checked before they are "
+                                                "installed. The old one is kept until the new one has started.")
+        self._check(s, "check_app_updates", "Look for a new version once a day")
+        self.app_update_info = label("", "small", wrap=True)
+        self.app_update_bar = QProgressBar()
+        self.app_update_bar.setRange(0, 1000)
+        self.app_update_bar.hide()
+        self.app_check_btn = button("Check now", "refresh", on_click=self._check_app_update)
+        self.app_get_btn = button("Download update", "download", "primary", on_click=self._download_app_update)
+        self.app_install_btn = button("Restart and update", "update", "primary", on_click=self._install_app_update)
+        self.app_page_btn = button("Release page", "external", "ghost", on_click=self._open_release_page)
+        for b in (self.app_get_btn, self.app_install_btn, self.app_page_btn):
+            b.hide()
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(8)
+        bl.addWidget(self.app_update_info)
+        bl.addWidget(self.app_update_bar)
+        bl.addWidget(_row(self.app_check_btn, self.app_get_btn, self.app_install_btn, self.app_page_btn))
+        s.add(SettingRow(control=box, wide=True, extra="version download restart"))
         self.repo_edit = QLineEdit()
         from ezgd.core.selfupdate import DEFAULT_REPO
         self.repo_edit.setPlaceholderText(DEFAULT_REPO)
         self.repo_edit.returnPressed.connect(self._save_repo)
-        rrow.addWidget(self.repo_edit, 1)
-        rrow.addWidget(button("Save", "check", on_click=self._save_repo))
-        rw = QWidget()
-        rw.setLayout(rrow)
-        f.addRow("GitHub repository", rw)
-        self._check(f, "check_app_updates", "Look for a new version once a day")
-        self.app_update_info = label("", "small", wrap=True)
-        f.addRow("", self.app_update_info)
-        from PySide6.QtWidgets import QProgressBar
-        self.app_update_bar = QProgressBar()
-        self.app_update_bar.setRange(0, 1000)
-        self.app_update_bar.hide()
-        f.addRow("", self.app_update_bar)
-        urow = QHBoxLayout()
-        urow.setContentsMargins(0, 0, 0, 0)
-        self.app_check_btn = button("Check now", "refresh", "ghost", on_click=self._check_app_update)
-        urow.addWidget(self.app_check_btn)
-        self.app_get_btn = button("Download update", "download", "primary", on_click=self._download_app_update)
-        self.app_get_btn.hide()
-        urow.addWidget(self.app_get_btn)
-        self.app_install_btn = button("Restart and update", "update", "primary", on_click=self._install_app_update)
-        self.app_install_btn.hide()
-        urow.addWidget(self.app_install_btn)
-        self.app_page_btn = button("Release page", "external", "ghost", on_click=self._open_release_page)
-        self.app_page_btn.hide()
-        urow.addWidget(self.app_page_btn)
-        urow.addStretch(1)
-        uw = QWidget()
-        uw.setLayout(urow)
-        f.addRow("", uw)
-        self._app_update: dict = {}
-        self.bridge.call(self.bridge.core.app_update_status(), self._app_status, owner=self)
+        s.add(SettingRow("GitHub repository", "Leave this as it is unless you build the app yourself.",
+                         _row(self.repo_edit, button("Save", "check", on_click=self._save_repo)), wide=True))
 
-        f = self._section("About")
+        s = self._section("app", "System check", "Tools for unpacking archives and running Windows games.")
+        self.system_label = label("Checking…", "small", wrap=True)
+        self._line(s, self.system_label, button("Open system check…", "check", on_click=self._system_check))
+
+        s = self._section("app", "Database", "Your settings, downloads and library. Backed up by itself every time "
+                                             "the app closes.")
+        self.backup_label = label("", "small", wrap=True)
+        self._line(s, self.backup_label)
+        self._line(s, button("Back up now", "check", on_click=self._backup),
+                   button("Restore from backup…", "retry", on_click=self._restore),
+                   button("Open data folder", "folder", on_click=lambda: open_folder(self.paths.data)))
+
+        s = self._section("app", "Cache and logs")
+        self.cache_label = SettingRow("Saved pages and pictures", " ", button("Clear cache", "trash",
+                                                                              on_click=self._clear_cache))
+        s.add(self.cache_label)
+        self._line(s, button("Open log folder", "folder", on_click=lambda: open_folder(self.paths.logs)),
+                   button("Recent errors…", "warning", on_click=self._events),
+                   button("Crash reports…", "bug", tooltip="The last crash's error code and report, to copy and send",
+                          on_click=self._crash_reports))
+        self._combo(s, "log_level", "How much is written to the log", [("DEBUG", "Everything"), ("INFO", "Normal"),
+                                                                       ("WARNING", "Warnings"), ("ERROR", "Errors only")],
+                    tip="Log level")
+
+        s = self._section("app", "About")
         from ezgd import __version__
-        f.addRow("", label(f"EZ Game Downloader {__version__}. Respect copyright and the terms of the sites you use. "
-                           f"Downloaded executables are never run automatically.", "small", wrap=True))
+        self._line(s, label(f"EZ Game Downloader {__version__}. Respect copyright and the terms of the sites you use. "
+                            f"Downloaded programs are never run by themselves.", "small", wrap=True))
+
+    def _ask_core(self) -> None:
+        """What only the core knows: your own sites, and the state of the lists and versions shown here."""
+        core = self.bridge.core
+        self.bridge.call(core.get_sources(), self.load_custom_sources, owner=self)
+        self.bridge.call(core.app_update_status(), self._app_status, owner=self)
+        if not IS_WINDOWS:
+            self.bridge.call(core.ge_proton_status(), self._ge_status, owner=self)
 
     # ----------------------------------------------------------------- load
-    def load(self, s: dict, info: bool = True) -> None:
-        """Show these values (``info``: also refresh the system / cache / backup lines, which ask the core)."""
+    def _show_value(self, w: QWidget, v, typed: bool) -> None:
+        if isinstance(w, QCheckBox):
+            w.setChecked(bool(v))
+        elif isinstance(w, QSpinBox):
+            if typed or not being_typed(w):
+                w.setValue(int(v or 0))
+        elif isinstance(w, QSlider):
+            if not w.isSliderDown():
+                w.setValue(int(v or 0))
+        elif isinstance(w, QLineEdit):
+            if typed or not w.hasFocus():
+                w.setText(str(v or ""))
+        elif isinstance(w, QComboBox):
+            if w.findData(v) < 0:                        # set in couch mode or by config.toml: not one of the choices
+                w.addItem(w.other(v), v)
+            w.setCurrentIndex(w.findData(v))
+
+    def load(self, s: dict, info: bool = True, typed: bool = False) -> None:
+        """Show these values (``info``: also refresh the system / cache / backup lines, which ask the core;
+        ``typed``: also replace what is being typed)."""
+        before, self._shown = self._shown, dict(s)
         self._loading = True
         try:
-            for key, w in self.widgets.items():
-                v = s.get(key)
-                if isinstance(w, QCheckBox):
-                    w.setChecked(bool(v))
-                elif isinstance(w, (QSpinBox, QSlider)):
-                    w.setValue(int(v or 0))
-                elif isinstance(w, QLineEdit):
-                    if not w.hasFocus():
-                        w.setText(str(v or ""))
-                elif isinstance(w, QComboBox):
-                    w.setCurrentIndex(max(0, w.findData(v)))
+            if info:
+                c = self.widgets["couch_screen"]         # (a monitor may have been plugged in)
+                c.clear()
+                for value, text in self._screens():
+                    c.addItem(text, value)
+            for widgets in (self.widgets, self.simple):
+                for key, w in widgets.items():
+                    if key in s:
+                        self._show_value(w, s[key], typed)
+            for key, (other, on) in NEEDS.items():
+                if key in self.rows and other in s:
+                    self.rows[key].setEnabled(on(s[other]))
             for sid, c in self.source_checks.items():
                 c.setChecked(bool(s.get("sources_enabled", {}).get(sid, True)))
-            for b in self.accent_group.buttons():
-                b.setChecked(b.property("accent") == s.get("theme_accent"))
+            for g in (self.accent_group, self.accent_group_simple):
+                for b in g.buttons():
+                    b.setChecked(b.property("accent") == s.get("theme_accent"))
+            self._show_simple_values(s)
         finally:
             self._loading = False
+        if info or before.get("install_dir") != s.get("install_dir"):
+            self.bridge.call(self.bridge.core.folder_status(str(s.get("install_dir") or "")), self._folder_info,
+                             lambda _e: None, owner=self)
+        if info or before.get("share_knowledge") != s.get("share_knowledge"):
+            self.bridge.call(self.bridge.core.crowd_status(), self._crowd_status, owner=self)
         if info:
             self.refresh_info()
 
+    def _show_simple_values(self, s: dict) -> None:
+        direct, torrent = int(s.get("http_speed_limit_kbps") or 0), int(s.get("torrent_download_limit_kbps") or 0)
+        mixed = self.speed.findText("Different limits (Advanced)")
+        if direct != torrent:
+            if mixed < 0:
+                self.speed.addItem("Different limits (Advanced)", None)
+                mixed = self.speed.count() - 1
+            self.speed.setCurrentIndex(mixed)
+        else:
+            if mixed >= 0:
+                self.speed.removeItem(mixed)
+            self._show_value(self.speed, direct, False)
+        self._show_value(self.updates, "off" if not s.get("check_game_updates") else
+                         "auto" if s.get("auto_update_games") else "tell", False)
+
+    def _folder_info(self, st: dict) -> None:
+        self.folder_info.set_text(f"{format_bytes(st['free'])} free." if st.get("ok") else
+                                  "⚠ Games cannot be saved here. Choose another folder.")
+
     # ----------------------------------------------------------- Steam friends
-    def _steam_friends_row(self, f: QFormLayout) -> None:
+    def _steam_friends_row(self, s: Section) -> None:
         """The user's own Steam Web API key: friends' live status in the quick menu and couch mode's Friends tab."""
         from ezgd.platform.steamfriends import KEY_PAGE
+        from ezgd.ui.dialogs.misc import open_url
         key = QLineEdit()
         key.setEchoMode(QLineEdit.Password)
         key.setPlaceholderText("Your Steam Web API key")
-        key.editingFinished.connect(lambda: (self._save("steam_web_api_key", key.text().strip()),
-                                             self._check_friends()))
-        self.widgets["steam_web_api_key"] = key
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(key, 1)
-        from ezgd.ui.dialogs.misc import open_url
-        row.addWidget(button("Get a key", "external", "ghost", tooltip=KEY_PAGE, on_click=lambda: open_url(KEY_PAGE)))
-        row.addWidget(button("Check", "refresh", "ghost", on_click=self._check_friends))
-        w = QWidget()
-        w.setLayout(row)
-        f.addRow("Steam friends", w)
-        self.friends_info = label("Who is online and what they play — in the quick menu and couch mode's Friends tab. "
-                                  "Steam gives every account one key: sign in at steamcommunity.com/dev/apikey, enter "
-                                  "any domain name (e.g. localhost) and paste the key here. It stays on this computer "
-                                  "and is only sent to Steam.", "small", wrap=True)
-        f.addRow("", self.friends_info)
+        key.editingFinished.connect(lambda: self._check_friends()
+                                    if self._save_new("steam_web_api_key", key.text().strip()) else None)
+        self._put(s, "steam_web_api_key", "Steam friends", "Shows who is online and what they play. Get your key from "
+                  "Steam (any domain name, e.g. localhost) and paste it here. It is only sent to Steam.", key,
+                  wide=True, holder=_row(key, button("Get a key", "external", "ghost", tooltip=KEY_PAGE,
+                                                     on_click=lambda: open_url(KEY_PAGE)),
+                                         button("Check", "refresh", "ghost", on_click=self._check_friends)))
+        self.friends_info = label("", "small", wrap=True)
+        self.rows["steam_web_api_key"].layout().addWidget(self.friends_info)
+        self.friends_info.hide()
 
     def _check_friends(self) -> None:
         if self._loading:
             return
+        self.friends_info.show()
         self.friends_info.setText("Asking Steam…")
 
         def got(d: dict) -> None:
@@ -785,7 +882,6 @@ class SettingsPage(QWidget):
             else:
                 lines.append("That is the newest version.")
             if st.get("last_check"):
-                from ezgd.ui.widgets.common import relative_time
                 lines.append(f"Checked {relative_time(st['last_check'])}.")
         if not st.get("packaged"):
             lines.append("This copy runs from source code, so it cannot replace itself — use git, or a packaged "
@@ -795,10 +891,32 @@ class SettingsPage(QWidget):
         elif not st.get("can_install"):
             lines.append("Download the update from the release page.")
         self.app_update_info.setText(" ".join(lines))
+        self._version_status(st)
         newer = bool(latest.get("newer"))
         self.app_get_btn.setVisible(newer and bool(st.get("can_install")) and not st.get("staged"))
         self.app_install_btn.setVisible(bool(st.get("staged")) and bool(st.get("can_install")))
         self.app_page_btn.setVisible(bool(latest.get("page")))
+
+    def _version_status(self, st: dict) -> None:
+        """The short page's one line and one button: whatever comes next."""
+        latest = st.get("latest") or {}
+        text, ic, note = "Check for updates", "refresh", f"You have version {st.get('current')}."
+        if latest.get("newer"):
+            note = f"Version {latest['version']} is out. You have {st.get('current')}."
+            if st.get("staged") and st.get("can_install"):
+                text, ic, note = "Restart and update", "update", f"Version {latest['version']} is ready to install."
+            elif st.get("can_install"):
+                text, ic = "Download update", "download"
+            elif latest.get("page"):
+                text, ic = "Get it", "external"
+        elif latest and not latest.get("no_release"):
+            note = f"You have version {st.get('current')}, the newest one."
+        self.version_row.set_text(note)
+        self.version_btn.setText(text)
+        self.version_btn.setProperty("variant", "primary" if latest.get("newer") else None)
+        self.version_btn.setIcon(icon(ic, "#ffffff" if latest.get("newer") else theme.CURRENT.text))
+        self.version_btn.style().unpolish(self.version_btn)
+        self.version_btn.style().polish(self.version_btn)
 
     def app_update_event(self, name: str, payload) -> None:
         if name == "app_update":
@@ -811,6 +929,7 @@ class SettingsPage(QWidget):
             self.app_update_bar.setValue(int(1000 * payload["received"] / total) if total else 0)
             self.app_update_info.setText(f"Downloading the update… {format_bytes(payload['received'])}"
                                          + (f" of {format_bytes(total)}" if total else ""))
+            self.version_row.set_text(self.app_update_info.text())
         elif st == "unpacking":
             self.app_update_bar.setValue(1000)
             self.app_update_info.setText("Checking the new version (SHA-256 verified) and unpacking it…")
@@ -820,9 +939,11 @@ class SettingsPage(QWidget):
 
     def _check_app_update(self) -> None:
         self.app_check_btn.setEnabled(False)
+        self.version_btn.setEnabled(False)
 
         def done(info: dict) -> None:
             self.app_check_btn.setEnabled(True)
+            self.version_btn.setEnabled(True)
             self.actions.toasts.show("App update", f"Version {info['version']} is available." if info["newer"] else
                                      f"You have the newest version ({info['current']})."
                                      + (" No newer version has been published yet." if info.get("no_release") else ""),
@@ -831,20 +952,24 @@ class SettingsPage(QWidget):
 
         def failed(e) -> None:
             self.app_check_btn.setEnabled(True)
+            self.version_btn.setEnabled(True)
             self.actions.fail("Could not check for an app update", e)
         self.bridge.call(self.bridge.core.check_app_update(True), done, failed, owner=self)
 
     def _download_app_update(self) -> None:
         self.app_get_btn.setEnabled(False)
+        self.version_btn.setEnabled(False)
 
         def done(info: dict) -> None:
             self.app_get_btn.setEnabled(True)
+            self.version_btn.setEnabled(True)
             self.actions.toasts.show("Update ready", f"Version {info['version']} is downloaded and verified. Press "
                                      "“Restart and update”.", "success")
             self.bridge.call(self.bridge.core.app_update_status(), self._app_status, owner=self)
 
         def failed(e) -> None:
             self.app_get_btn.setEnabled(True)
+            self.version_btn.setEnabled(True)
             self.app_update_bar.hide()
             self.actions.fail("Could not download the update", e)
         self.bridge.call(self.bridge.core.download_app_update(), done, failed, owner=self)
@@ -896,15 +1021,14 @@ class SettingsPage(QWidget):
     def _ge_status(self, st: dict) -> None:
         have = st.get("newest_installed")
         if st.get("newer_available"):
-            from ezgd.core.fsutil import format_bytes
-            self.ge_info.setText(f"{st['latest']} is available ({format_bytes(st['size'])})"
+            self.ge_info.set_text(f"{st['latest']} is available ({format_bytes(st['size'])})"
                                  + (f"; you have {have}." if have else "; none installed yet."))
             self.ge_btn.setEnabled(True)
             self.ge_btn.setText(f"Install {st['latest']}")
         elif st.get("latest"):
-            self.ge_info.setText(f"Up to date: {have or st['latest']}.")
+            self.ge_info.set_text(f"Up to date: {have or st['latest']}.")
         else:
-            self.ge_info.setText("Could not check GitHub for GE-Proton (offline?).")
+            self.ge_info.set_text("Could not check GitHub for GE-Proton (offline?).")
 
     def ez_proton_progress(self, progress) -> None:
         if self.ez_busy:
@@ -1003,15 +1127,19 @@ class SettingsPage(QWidget):
         if bundled:                      # (not "installed": the app's own copy does it — UnRAR is not on the system)
             text += f" {', '.join(bundled)}: the app's own 7-Zip (nothing installed)."
         self.system_label.setText(text)
+        self.system_row.set_text(text)
 
     def refresh_info(self) -> None:
         self.bridge.call(self.bridge.core.system_status(), self._system, owner=self)
         self.bridge.call(self.bridge.core.cache_stats(), self._cache_stats, owner=self)
         self.bridge.call(self.bridge.core.list_backups(), self._backups, owner=self)
         self.bridge.call(self.bridge.core.library_environment(), self._env, owner=self)
+        self.bridge.call(self.bridge.core.get_adblock_status(), self._adblock_status, owner=self)
+        if not IS_WINDOWS:
+            self.bridge.call(self.bridge.core.protondb_status(), self._pdb_status, owner=self)
 
     def _cache_stats(self, st: dict) -> None:
-        self.cache_label.setText(f"{st['games']} cached games · page cache {format_bytes(st['http_cache_bytes'])} · "
+        self.cache_label.set_text(f"{st['games']} cached games · page cache {format_bytes(st['http_cache_bytes'])} · "
                                  f"covers {format_bytes(st['cover_bytes'])}")
 
     def _backups(self, backups: list[dict]) -> None:
@@ -1048,17 +1176,18 @@ class SettingsPage(QWidget):
         for s in custom:
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
-            c = QCheckBox(f"{s['name']} ({s['homepage'].split('://', 1)[-1]})")
+            c = Switch(s["name"])
             c.setChecked(bool(enabled.get(s["id"], True)))
             c.toggled.connect(self._sources_changed)
             self.source_checks[s["id"]] = c
-            row.addWidget(c, 1)
+            row.addWidget(label(f"{s['name']} ({s['homepage'].split('://', 1)[-1]})"), 1)
             d = s.get("details") or {}
             if d.get("posts_checked"):
                 row.addWidget(label(f"{d.get('posts_with_downloads')}/{d.get('posts_checked')} posts with downloads "
                                     "when added", "small"))
             row.addWidget(button("Remove", "trash", "ghost", on_click=lambda sid=s["id"], n=s["name"]:
                                  self._remove_site(sid, n)))
+            row.addWidget(c)
             w = QWidget()
             w.setLayout(row)
             self.custom_holder.addWidget(w)
@@ -1078,16 +1207,43 @@ class SettingsPage(QWidget):
                          lambda e: self.actions.fail("Could not remove the site", e), owner=self)
 
     # -------------------------------------------------------------- actions
+    def _cleanup(self) -> None:
+        core = self.actions.bridge.core
+
+        def got(r: dict) -> None:
+            if not r["items"]:
+                self.actions.toasts.show("Nothing to clean up", "No archives of extracted games are left in the "
+                                         "app's folders.", "success")
+                return
+            names = "\n".join(f"• {i['game']}: {Path(i['archive']).name}"
+                              + (f" (+{len(i['files']) - 1} parts)" if len(i["files"]) > 1 else "")
+                              + f" — {format_bytes(i['size'])}" for i in r["items"][:15])
+            more = f"\n… and {len(r['items']) - 15} more" if len(r["items"]) > 15 else ""
+            if QMessageBox.question(self, "Delete archives",
+                                    f"These archives were extracted successfully; the games do not need them any "
+                                    f"more:\n\n{names}{more}\n\nDelete them and free "
+                                    f"{format_bytes(r['size'])}?") != QMessageBox.Yes:
+                return
+            self.actions.bridge.call(core.delete_leftover_archives(),
+                                     lambda d: self.actions.toasts.show(
+                                         "Archives deleted", f"{d['files']} file(s), {format_bytes(d['freed'])} "
+                                         "freed.", "success"),
+                                     lambda e: self.actions.fail("Could not delete the archives", e), owner=self)
+        self.actions.bridge.call(core.leftover_archives(), got,
+                                 lambda e: self.actions.fail("Could not list the archives", e), owner=self)
+
     def _sources_changed(self, _v: bool) -> None:
         if self._loading:
             return
-        self._save("sources_enabled", {sid: c.isChecked() for sid, c in self.source_checks.items()})
+        # (over what is set: a site that is not listed here yet keeps its own switch)
+        self._save("sources_enabled", {**(self._shown.get("sources_enabled") or {}),
+                                       **{sid: c.isChecked() for sid, c in self.source_checks.items()}})
 
     def _pick_tool(self, edit: QLineEdit) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Choose unrar or 7z executable", str(Path.home()))
         if f:
             edit.setText(f)
-            self._save("unrar_tool", f)
+            self._save_new("unrar_tool", f)
 
     def _remove_steam_shortcuts(self) -> None:
         r = QMessageBox.question(self, "Remove from Steam",

@@ -92,6 +92,12 @@ QLabel[role="title"] {{ font-size: 20pt; font-weight: 700; }}
 QLabel[role="h2"] {{ font-size: 13pt; font-weight: 650; }}
 QLabel[role="muted"] {{ color: {p.muted}; }}
 QLabel[role="small"] {{ color: {p.muted}; font-size: 8.5pt; }}
+QLabel[role="setting"] {{ font-size: 10.5pt; font-weight: 600; }}
+QLabel[role="setting"]:disabled, QLabel[role="small"]:disabled {{ color: {_shift(p.muted, 0.6)}; }}
+QFrame#settingSection {{ background: transparent; }}
+QFrame#settingRow {{ background: transparent; border: none; border-top: 1px solid {p.border}; }}
+QFrame#settingRow[first="true"] {{ border-top: none; }}
+QFrame#settingRow .QWidget {{ background: transparent; }}
 QLabel[role="logo"] {{ font-size: 15pt; font-weight: 800; color: {p.text}; }}
 QLabel[role="chip"] {{ border-radius: 9px; padding: 2px 8px; font-size: 8.5pt; font-weight: 600; }}
 QFrame#card, QFrame[card="true"] {{ background: {p.bg2}; border: 1px solid {p.border}; border-radius: 12px; }}
@@ -130,6 +136,13 @@ QPushButton#nav {{ text-align: left; padding: 10px 14px; border: none; border-ra
     color: {p.muted}; font-size: 10.5pt; font-weight: 600; }}
 QPushButton#nav:hover {{ background: {p.bg3}; color: {p.text}; }}
 QPushButton#nav:checked {{ background: {_shift(p.accent, 0.40)}; color: white; }}
+QPushButton#settingsNav {{ text-align: left; padding: 9px 12px; border: none; border-radius: 9px;
+    background: transparent; color: {p.muted}; font-weight: 600; }}
+QPushButton#settingsNav:hover, QPushButton#settingsNav:focus {{ background: {p.bg3}; color: {p.text}; }}
+QPushButton#settingsNav:checked {{ background: {p.bg3}; color: {p.text}; border-left: 3px solid {p.accent}; }}
+QPushButton#settingsMore {{ text-align: left; padding: 16px 20px; border-radius: 12px; background: {p.bg2};
+    border: 1px solid {p.border}; font-size: 11pt; font-weight: 650; }}
+QPushButton#settingsMore:hover, QPushButton#settingsMore:focus {{ border-color: {p.accent}; background: {p.bg3}; }}
 QPushButton#couch {{ text-align: left; padding: 11px 14px; border-radius: 12px; color: white; font-size: 10.5pt;
     font-weight: 800; border: 1px solid {p.accent};
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {p.accent}, stop:1 {_shift(p.accent, 0.55)}); }}
@@ -141,12 +154,18 @@ QToolButton::menu-indicator {{ image: none; }}
 QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{ background: {p.bg2}; border: 1px solid {p.border};
     border-radius: 9px; padding: 7px 10px; selection-background-color: {p.accent}; }}
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{ border-color: {p.accent}; }}
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{ color: {_shift(p.muted, 0.6)}; }}
 QLineEdit#search {{ font-size: 11pt; padding: 10px 14px 10px 36px; border-radius: 12px; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{ background: {p.bg2}; border: 1px solid {p.border}; selection-background-color: {p.accent}; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 16px; border: none; }}
 QSpinBox {{ padding-top: 5px; padding-bottom: 5px; }}
 QAbstractSpinBox QLineEdit {{ background: transparent; border: none; padding: 0; margin: 0; }}
+QSlider {{ background: transparent; }}
+QSlider::groove:horizontal {{ height: 4px; border-radius: 2px; background: {p.bg3}; }}
+QSlider::sub-page:horizontal {{ height: 4px; border-radius: 2px; background: {p.accent}; }}
+QSlider::handle:horizontal {{ width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: {p.text}; }}
+QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled {{ background: {p.border}; }}
 QCheckBox {{ spacing: 8px; background: transparent; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {p.border}; background: {p.bg2}; }}
 QCheckBox::indicator:checked {{ background: {p.accent}; border-color: {p.accent}; }}

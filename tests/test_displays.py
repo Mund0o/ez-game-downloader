@@ -103,7 +103,7 @@ def test_a_setting_changed_in_couch_mode_shows_on_the_desktop(ui, qtbot):
     couch = _open_couch(win, qtbot)
     couch._switch_tab(T_SETTINGS, force=True)
     page = couch.current_page()
-    page._build()
+    page.show(True)
     page.focus = next(k for k, it in enumerate(page.items) if it.label.startswith("Sounds ("))
     couch.zone = "main"
     couch.command("a")                                             # switched off in couch mode …

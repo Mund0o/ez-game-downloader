@@ -772,6 +772,7 @@ def test_couch_display_settings_ask_and_go_back(ui, qtbot):
     couch = _open_couch(win, qtbot)
     couch._switch_tab(T_SETTINGS)
     page = couch.pages[T_SETTINGS]
+    page.show(True)
     k = next(i for i, it in enumerate(page.items) if it.label == "Window")
     page.focus = k
     couch.command("right")                                     # Full screen → Borderless window

@@ -72,7 +72,7 @@ def test_manage_game_settings_and_library_tools(ui, qtbot, tmp_path):
     (tmp_path / "games" / "Loose Game").mkdir(parents=True)
     couch._switch_tab(C.T_SETTINGS, force=True)
     sp = couch.current_page()
-    sp._build()
+    sp.show(True)
     assert {"Check every game for updates", "Storage", "Clean up leftovers", "Import a game"} <= \
         {it.label for it in sp.items}
     sp._import()

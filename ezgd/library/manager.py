@@ -521,6 +521,10 @@ class LibraryManager:
                 + dxlayers.variants(self.paths.data / "proton-variants")     # (with another DXVK / VKD3D)
         return self._protons
 
+    def forget_protons(self) -> None:
+        """Another Steam folder was chosen: look for its Proton versions the next time they are needed."""
+        self._protons = None
+
     def environment(self) -> dict:
         root = self.steam_root()
         protons = []
@@ -3146,7 +3150,7 @@ class LibraryManager:
     SYNC_SUBDIR = "EZ Game saves"
 
     def _sync_folder(self, e: LibraryEntry) -> Path | None:
-        """The game's backups in the synced folder (Settings → Library), if one is set and reachable."""
+        """The game's backups in the synced folder (Settings → Advanced settings → Updates & saves), if one is set and reachable."""
         base = (getattr(self.settings.settings, "save_sync_dir", "") or "").strip()
         if not base or not Path(base).is_dir():         # not set, or the drive / share is not there right now
             return None
@@ -3571,7 +3575,7 @@ class LibraryManager:
         return (f"{proton.name} does not include Wine's .NET parts (fusion.dll), so the .NET Framework cannot be "
                 "installed with it. " + (f"{other.name} has them: switch this game to {other.name} (Properties → "
                                          "Proton version) and install again." if other else
-                                         "Install GE-Proton (Settings → Library), use it for this game and install "
+                                         "Install GE-Proton (Settings → Advanced settings → Playing), use it for this game and install "
                                          "again."))
 
     _WT_REASONS = [
@@ -3936,7 +3940,7 @@ class LibraryManager:
             time.sleep(2)                               # only touch its files while it is closed
         if steam.is_steam_running():
             self.emit("notify", ("Steam needs a check", "Steam did not run normally after the games were added. "
-                                 "Close Steam, then use Settings → Remove the app's games from Steam."))
+                                 "Close Steam, then use Settings → Advanced settings → Playing → Remove the app's games from Steam."))
             return
         self._put_back(files, before)
         self.settings.set("launch_through_steam", False)
@@ -3951,7 +3955,7 @@ class LibraryManager:
             return None
         if steam.is_steam_running():
             return ("Steam has games added by an older version of this app that can make Steam's Library crash. "
-                    "Use Settings → Remove the app's games from Steam (it closes Steam first).")
+                    "Use Settings → Advanced settings → Playing → Remove the app's games from Steam (it closes Steam first).")
         try:
             n = steam.repair_risky_app_shortcuts(root)
         except steam.SteamFileError as exc:

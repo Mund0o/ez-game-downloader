@@ -16,7 +16,7 @@ from ezgd.core.fsutil import format_bytes, format_eta, format_speed
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_folder, open_url
 from ezgd.ui.icons import icon
-from ezgd.ui.widgets.common import EmptyState, FlowLayout, button, chip, label, set_chip, source_chip, spin_box, tool
+from ezgd.ui.widgets.common import EmptyState, FlowLayout, being_typed, button, chip, label, set_chip, source_chip, spin_box, tool
 
 log = logging.getLogger(__name__)
 
@@ -295,6 +295,7 @@ class DownloadsPage(QWidget):
         self.concurrency = spin_box()
         self.concurrency.setRange(1, 16)
         self.concurrency.setFixedWidth(70)
+        self.concurrency.setKeyboardTracking(False)      # typing "12" is not "1" (that would stop the others) first
         self.concurrency.setToolTip("Maximum number of downloads running at the same time, the in-app browser's "
                                     "included. The others wait for their turn.")
         self.concurrency.valueChanged.connect(lambda v: self._set("max_concurrent_downloads", v))
@@ -302,13 +303,14 @@ class DownloadsPage(QWidget):
         sl.addSpacing(8)
         sl.addWidget(label("Speed limit", "muted"))
         self.limit = spin_box()
-        self.limit.setRange(0, 1_000_000)
+        self.limit.setRange(0, 10_000_000)
         self.limit.setSpecialValueText("unlimited")
         self.limit.setSuffix(" KiB/s")
         self.limit.setSingleStep(256)
         self.limit.setFixedWidth(140)
         self.limit.setToolTip("Shared bandwidth limit for direct downloads (torrent limits are in Settings)")
-        self.limit.editingFinished.connect(lambda: self._set("http_speed_limit_kbps", self.limit.value()))
+        self.limit.setKeyboardTracking(False)
+        self.limit.valueChanged.connect(lambda v: self._set("http_speed_limit_kbps", v))      # (its arrows too)
         sl.addWidget(self.limit)
         bar.addWidget(speed)
         lay.addLayout(bar)
@@ -391,6 +393,8 @@ class DownloadsPage(QWidget):
     # -------------------------------------------------------------- settings
     def load_settings(self, s: dict) -> None:
         for w, key in ((self.concurrency, "max_concurrent_downloads"), (self.limit, "http_speed_limit_kbps")):
+            if being_typed(w):
+                continue
             w.blockSignals(True)
             w.setValue(int(s.get(key, 0)))
             w.blockSignals(False)

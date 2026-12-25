@@ -376,7 +376,7 @@ def _list_rar(path: Path, password: str | None, tool: str | None) -> list[Member
     if not found:
         raise MissingToolError("Extracting RAR archives needs UnRAR or 7-Zip. Install one "
                                "(Linux: package 'unrar' or '7zip'; Windows: 7-Zip or WinRAR) "
-                               "or set its path in Settings → Extraction.")
+                               "or set its path in Settings → Advanced settings → Downloads.")
     kind, exe = found
     pw = password or "-"
     if kind == "unrar":
@@ -739,7 +739,7 @@ def _extract_rar(archive: Path, staging: Path, password: str | None, prog: _Prog
                  names: list[str] | None = None) -> None:
     found = find_rar_tool(tool)
     if not found:
-        raise MissingToolError("Extracting RAR archives needs UnRAR or 7-Zip (see Settings → Extraction).")
+        raise MissingToolError("Extracting RAR archives needs UnRAR or 7-Zip (see Settings → Advanced settings → Downloads).")
     kind, exe = found
     pw = password or "-"
     if kind == "unrar":

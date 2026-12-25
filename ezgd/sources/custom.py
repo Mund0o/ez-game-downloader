@@ -98,7 +98,7 @@ def refused_platform(host: str) -> str | None:
     host = host.lower().removeprefix("www.")
     for p in _parents(host):
         if p in _BUILT_IN:
-            return f"{_BUILT_IN[p]} is already built into the app — turn it on in Settings → Sources."
+            return f"{_BUILT_IN[p]} is already built into the app — turn it on in Settings → Advanced settings → Game sources."
         if p in _OFFICIAL_STORES:
             return (f"{_OFFICIAL_STORES[p]} is an official store: buy and download its games in its own app or site. "
                     "Only game download sites like SteamRIP can be added.")

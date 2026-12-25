@@ -143,12 +143,12 @@ def test_find_a_setting(ui, qtbot):  # noqa: F811
     win.navigate("settings")
     page = win.pages["settings"]
     page.find.setText("proton")
-    shown = [c for c, _h, _f in page._sections if c.isVisibleTo(page)]
+    shown = [s for s in page._sections if s.isVisibleTo(page)]
     assert shown and len(shown) < len(page._sections)
     page.find.setText("qqqzzzx")
-    assert not any(c.isVisibleTo(page) for c, _h, _f in page._sections) and page.no_match.isVisibleTo(page)
+    assert not any(s.isVisibleTo(page) for s in page._sections) and page.no_match.isVisibleTo(page)
     page.find.clear()
-    assert all(c.isVisibleTo(page) for c, _h, _f in page._sections) and not page.no_match.isVisibleTo(page)
+    assert page.simple_view.isVisibleTo(page) and not page.no_match.isVisibleTo(page)      # the short page again
 
 
 def test_closing_the_window_ends_the_app_whatever_couch_mode_left(ui, qtbot, monkeypatch):  # noqa: F811

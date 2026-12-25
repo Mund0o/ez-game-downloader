@@ -1505,7 +1505,7 @@ class LibraryPage(QWidget):
         c, cl = card(margins=(16, 14, 16, 14), spacing=8)
         auto = self.actions.settings.get("auto_backup_saves", True)
         tip = (("Backed up automatically after every session, and before updates, uninstalls and prefix rebuilds."
-                if auto else "Automatic backups are off (Settings → Library).")
+                if auto else "Automatic backups are off (Settings → Back up my saves).")
                + " Backups are kept per game title so a reinstall finds them again.")
         c.setToolTip(tip)
 

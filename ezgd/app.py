@@ -71,7 +71,7 @@ def _handle_db_problems(core, QMessageBox) -> bool:
         QMessageBox.warning(None, APP_DISPLAY_NAME,
                             "The database file was damaged and could not be opened. It was moved to:\n"
                             f"{core.db.recovered_from}\n\nA new database was created. You can restore an earlier "
-                            "backup in Settings → Database.")
+                            "backup in Settings → Advanced settings → App & maintenance.")
     return True
 
 
@@ -185,7 +185,7 @@ def _run(args, paths, log_file, previous_crash) -> int:
     elif gpu_start == "skipped":
         QTimer.singleShot(1500, lambda: win.actions.toasts.show(
             "Started without GPU acceleration", "The last start with it did not finish. It is tried again next "
-            "time; switch it off in Settings → Interface if this repeats.", "warning"))
+            "time; switch it off in Settings → Advanced settings → Look & window if this repeats.", "warning"))
     from ezgd.core import instance
 
     def bring_to_front() -> None:
