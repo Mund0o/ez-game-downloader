@@ -306,7 +306,8 @@ part**: do the “I'm not a robot” check if one appears and click the site's o
 game's page (a dialog that waits for you), the browser is the window on top and takes every click and its ✕ — before
 0.6.5 Qt blocked it behind that page: clicks and ✕ did nothing while the page kept drawing ("half frozen"). The
 window then closes by itself and the game's page has the focus again (0.6.5 left KWin activating the main window,
-raised above the page that was blocking it: nothing took a click and the app had to be killed); the transfer continues in the background under **Downloads → In-app browser downloads**
+raised above the page that was blocking it: nothing took a click and the app had to be killed); the transfer continues in the background under **Downloads → In-app browser downloads** (if the app closes after a download
+  finished but before the game is in your Library, the next start adds it)
 (progress, speed, time left, pause / resume / cancel) and, when it finishes, is **added to your Library
 automatically** (SHA-256 checked when the site publishes one, extracted with the password, launch files
 detected). The file is saved in the game's own folder, like every download, and **deleted once the game is

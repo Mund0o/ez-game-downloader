@@ -266,6 +266,9 @@ class AppCore:
         self._cpu_hist: dict[int, list] = {}           # running games' processor time (the freeze watch)
         self._net_ports: dict[int, set] = {}           # the ports running games listen on (ezgd.library.netprobe)
         self.post.recover()
+        from ezgd.library.pending_imports import PendingImports
+        self.pending_imports = PendingImports(self.paths.data / "pending_imports.json")
+        self._left_over = self.pending_imports.rows()       # (taken now: this run's own downloads are not left over)
         self._recover_script_tests()
         self.downloads = DownloadManager(self.download_repo, self.settings, self.http_engine, self.torrents,
                                          self.emit, client=self.client, on_completed=self._after_download,
@@ -292,6 +295,7 @@ class AppCore:
             log.exception("could not work out installed versions")
         from ezgd.sources import parsing
         self._bg_tasks = [asyncio.create_task(parsing.warm_up()), asyncio.create_task(self._resume_installs()),
+                          asyncio.create_task(self.resume_browser_imports()),
                           asyncio.create_task(self._game_updates_loop()),
                           asyncio.create_task(self._wishlist_loop()),
                           asyncio.create_task(self._app_update_loop()),
@@ -991,6 +995,68 @@ class AppCore:
         error unless ``verify`` is False (the user chose to import it anyway).
         """
         return await self.import_downloaded_files(game_id, [path], verify=verify, extract=extract)
+
+    async def import_browser_download(self, game_id: str, path: str, entry_id: int | None = None) -> dict:
+        """A file the in-app browser finished (noted in ``pending_imports``): into the Library — or, with ``entry_id``,
+        extracted into that game (a fix downloaded after it); a .torrent is started. Crossed out once dealt with, also
+        when it failed (the user is told then); left noted when the app closes meanwhile, for the next start."""
+        try:
+            if Path(path).suffix.lower() == ".torrent":
+                r = await self.add_browser_torrent(game_id, path)
+            elif entry_id is not None:
+                e = self.library.get(entry_id)
+                await self.extract_entry(entry_id, path, delete_archive=True)
+                r = {"entry_id": entry_id, "title": e.title, "verified": None, "extracting": False}
+            else:
+                # the archive is only the way in: deleted once the game is extracted from it
+                r = await self.import_downloaded_files(game_id, [path], delete_after=True)
+        except Exception:
+            if not self.library.closing:
+                self.pending_imports.done(path)
+            raise
+        if not self.library.closing:
+            self.pending_imports.done(path)
+        return r
+
+    RESUME_IMPORTS_AFTER = 3.0                 # s after the start (the window is up first)
+
+    async def resume_browser_imports(self) -> None:
+        """Downloads that finished in the in-app browser but were not in the Library when the app closed."""
+        rows, self._left_over = self._left_over, []
+        if rows:
+            await asyncio.sleep(self.RESUME_IMPORTS_AFTER)
+        for r in rows:
+            path, name = r["path"], Path(r["path"]).name
+            if not Path(path).is_file():              # deleted, or a .torrent that was already started
+                self.pending_imports.done(path)
+                continue
+            entry_id = r["entry_id"]
+            if entry_id is not None and self.library_repo.get(entry_id) is None:
+                entry_id = None                       # that game is no longer in the Library: a new entry
+            known = next((e for e in self.library.all() if e.game_id == r["game_id"] and e.download_path == path
+                          and e.added_at >= r["at"] and volume_of(Path(path)) is None), None)
+            target = entry_id if entry_id is not None else known.id if known is not None else None
+            if target is not None and any(x["archive_path"] == path and x["created_at"] >= r["at"]
+                                          for x in self.extraction_repo.for_library(target)):
+                self.pending_imports.done(path)       # its extraction had begun: _resume_installs finishes that
+                continue
+            if self.pending_imports.tried(path) > self.pending_imports.TRIES:
+                self.pending_imports.done(path)
+                log.warning("%s was taken up %d times without getting into the Library — left alone", path,
+                            self.pending_imports.TRIES)
+                self.emit("notify", ("Finished download not added", f"{name} could not be added to your Library. It "
+                                     f"is still in {Path(path).parent} — use “Import downloaded file…” on the game's "
+                                     "page."))
+                continue
+            log.info("taking up a finished download the app was closed on: %s", path)
+            self.emit("notify", ("Finished download found", f"{name}: the app was closed before it was in your "
+                                                            "Library — adding it now."))
+            try:
+                await self.import_browser_download(r["game_id"], path, target)
+            except Exception as exc:
+                log.warning("adding %s failed: %s", path, exc)
+                if not self.library.closing:
+                    self.emit("notify", ("Adding a download failed", f"{name}: {exc}"))
 
     async def import_downloaded_files(self, game_id: str, paths: list[str], *, verify: bool = True,
                                       extract: bool = True, delete_after: bool = False) -> dict:

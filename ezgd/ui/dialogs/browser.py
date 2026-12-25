@@ -645,13 +645,11 @@ class BrowserDownloads(QObject):
             self.actions.fail("Could not add to the Library", err)
             self.changed.emit()
         from ezgd.installation.volumes import volume_of
-        entry_id = self._entries.get(game.id)
-        if entry_id is not None and not any(volume_of(x.path) for x in files):   # e.g. the fix, later
-            coro = self._extract_into(entry_id, [str(x.path) for x in files])
-        else:
-            # the archives are only the way in: deleted once the game is extracted from them
-            coro = core.import_downloaded_files(game.id, [str(x.path) for x in files], delete_after=True)
-        self.actions.bridge.call(coro, ok, failed)
+        # (one file per finished download; noted first, so an app that closes meanwhile takes it up on the next start)
+        for x in files:
+            entry_id = None if volume_of(x.path) else self._entries.get(game.id)      # e.g. the fix, later
+            core.pending_imports.add(x.path, game.id, entry_id)
+            self.actions.bridge.call(core.import_browser_download(game.id, str(x.path), entry_id), ok, failed)
 
     def _start_torrent(self, game, x: BrowserDownload) -> None:
         x.library = "starting the torrent"
@@ -669,14 +667,9 @@ class BrowserDownloads(QObject):
             x.library = f"failed: {err}"
             self.actions.fail("Could not start the torrent", err)
             self.changed.emit()
-        self.actions.bridge.call(self.actions.core.add_browser_torrent(game.id, str(x.path)), ok, failed)
-
-    async def _extract_into(self, entry_id: int, paths: list[str]) -> dict:
         core = self.actions.core
-        e = core.library.get(entry_id)
-        for p in paths:
-            await core.extract_entry(entry_id, p, delete_archive=True)
-        return {"entry_id": entry_id, "title": e.title, "verified": None, "extracting": False}
+        core.pending_imports.add(x.path, game.id)
+        self.actions.bridge.call(core.import_browser_download(game.id, str(x.path)), ok, failed)
 
     # commands from the Downloads page
     def _running(self, did: int):
@@ -1358,7 +1351,9 @@ def _retire(page, view=None, stop: bool = True) -> None:
     if stop:
         try:
             page.triggerAction(QWebEnginePage.Stop)
-            page.scripts().clear()
+            # its scripts stay: page.scripts().clear() drops the page's entry in Qt's script table, and the next frame
+            # made for it (about:blank after a process-isolated site) looks that entry up unchecked — SIGSEGV in
+            # UserResourceControllerHost::…::RenderFrameCreated as a download finished (EZGD-SEGV-29A1AB)
             page.setUrl(QUrl("about:blank"))
         except RuntimeError:
             pass

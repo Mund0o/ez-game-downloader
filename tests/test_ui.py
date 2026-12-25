@@ -656,6 +656,41 @@ def test_closing_the_browser_while_its_page_starts_downloads_never_crashes_the_a
     qtbot.waitUntil(lambda: not any(shiboken6.isValid(w) for w in windows), timeout=10000)
 
 
+def test_a_finished_download_from_an_isolated_site_does_not_crash_the_app(ui, qtbot, server, monkeypatch):
+    """EZGD-SEGV-29A1AB (2026-12-24): a 67.7 GB download finished, its hidden browser window was put away and the app
+    died before the file reached the Library. The page's own scripts were cleared before it went to about:blank; on a
+    process-isolated site (COOP) that makes a new frame, and Qt looked the cleared scripts up unchecked."""
+    import io
+    import zipfile
+    from ezgd.ui.dialogs import browser
+    if not browser.AVAILABLE:
+        pytest.skip("Qt WebEngine not installed")
+    win, core, _ = ui
+    monkeypatch.setattr(browser.filterlists, "cosmetic", lambda url: ([".ad"], set(), False))   # a script of its own
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Game/Game.exe", b"MZ" + b"\0" * 100)
+    server.add("/file/Isolated.zip", data=buf.getvalue(), content_type="application/zip",
+               headers={"Content-Disposition": 'attachment; filename="Isolated.zip"'})
+    server.add("/d/isolated", data=b'<html><body><a id="dl" href="/file/Isolated.zip">Download</a></body></html>',
+               content_type="text/html", headers={"Cross-Origin-Opener-Policy": "same-origin",
+                                                  "Cross-Origin-Embedder-Policy": "require-corp"})
+    g = Game("steamrip", "87", "Isolated Game", "https://steamrip.com/isolated-game/")
+    core.games.save(g)
+    dlg = browser.open_browser_download(win.actions, g, server.url("/d/isolated"), "TestHost", win)
+    page = dlg.page
+    with qtbot.waitSignal(page.loadFinished, timeout=15000):
+        pass
+    assert page.scripts().count() == 1
+    dlg.hide()                                       # (as it does 0.6 s after a download starts)
+    page.runJavaScript("document.getElementById('dl').click();")
+    manager = browser.existing_manager(win.actions)
+    qtbot.waitUntil(lambda: any(d.library == "added" for d in manager.items.values()), timeout=20000)
+    assert page.retired and page in browser._RETIRED
+    assert core.pending_imports.rows() == []         # in the Library: nothing left for the next start
+    qtbot.waitUntil(lambda: page.url().toString() == "about:blank", timeout=10000)
+
+
 def test_in_app_browser_follows_clicks_into_other_sites(ui, qtbot, server):
     """SteamRIP-style pages open the host in a new tab on another site: the user's click must work (that was
     blocked as a pop-up); script pop-ups stay blocked; program downloads (ads) are refused."""
