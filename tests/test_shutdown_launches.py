@@ -22,11 +22,11 @@ async def test_nothing_starts_once_the_app_is_closing(core, tmp_path, monkeypatc
     assert len(spawned) == 1
 
     async def long_job():
-        core._stops_with_the_app()                    # as fix_my_game / run_trials do
+        core.fixing._stops_with_the_app()                    # as fix_my_game / run_trials do
         await asyncio.sleep(60)
     job = asyncio.create_task(long_job())
     await asyncio.sleep(0)
-    ev = core._trial_cancel = threading.Event()
+    ev = core.fixing._trial_cancel = threading.Event()
     await core.shutdown()
     await asyncio.sleep(0)
     assert job.cancelled() and ev.is_set() and core.library.closing

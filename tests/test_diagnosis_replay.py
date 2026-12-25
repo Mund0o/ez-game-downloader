@@ -126,19 +126,19 @@ async def test_persistent_undo(core, tmp_path):
     core.library.update(e.id, launch_args="-windowed")
     entry = core.library.get(e.id)
     before["after"] = repairs.launch_settings(entry)
-    repair_state.save_undo(core._state_file(e.id, "undo"), entry, before,
+    repair_state.save_undo(core.fixing._state_file(e.id, "undo"), entry, before,
                            {root / name: (b"old", b"new") for name in ("a.ini", "b.ini")})
-    core._config_undo.clear()
-    msg = await core.undo_last_repair(e.id)
+    core.fixing._config_undo.clear()
+    msg = await core.fixing.undo_last_repair(e.id)
     assert "b.ini" in msg and (root / "b.ini").read_bytes() == b"player"
     assert (root / "a.ini").read_bytes() == b"old"
     assert not core.library.get(e.id).launch_args
-    assert not core._state_file(e.id, "undo").exists()
+    assert not core.fixing._state_file(e.id, "undo").exists()
 
 
 async def test_twenty_minutes_after_entering_gameplay(core, tmp_path, monkeypatch):
     e, _ = install(core, tmp_path, {})
-    repair_state.write(core._state_file(e.id, "watch"), dict(attempt="a", symptom="", at=time.time()))
+    repair_state.write(core.fixing._state_file(e.id, "watch"), dict(attempt="a", symptom="", at=time.time()))
     elapsed = 60
     monkeypatch.setattr(core.library, "running_ids", lambda: [e.id])
     monkeypatch.setattr(core.library, "is_suspended", lambda _: False)
@@ -156,7 +156,7 @@ async def test_twenty_minutes_after_entering_gameplay(core, tmp_path, monkeypatc
     elapsed += 1
     await core.play._sample_play_checks()
     assert not core.play._play_checks
-    assert repair_state.read(core._state_file(e.id, "played"))["seconds"] == 1200
+    assert repair_state.read(core.fixing._state_file(e.id, "played"))["seconds"] == 1200
     await core.play._sample_play_checks()
     assert not core.play._play_checks
 
@@ -190,11 +190,11 @@ async def test_restart_validates_current_build(core, tmp_path, monkeypatch):
         calls.append(kwargs)
         return {"status": "seen"}
 
-    monkeypatch.setattr(core, "fix_my_game", resume)
-    await core._resume_diagnosis()
+    monkeypatch.setattr(core.fixing, "fix_my_game", resume)
+    await core.fixing._resume_diagnosis()
     assert calls == [dict(mode="quick", resume=saved)]
     core.library.update(e.id, launch_args="--changed")
-    await core._resume_diagnosis()
+    await core.fixing._resume_diagnosis()
     assert len(calls) == 1
 
 
@@ -210,10 +210,10 @@ async def test_quick_budget(core, tmp_path, monkeypatch):
         return dict(cand, outcome="crashed", seconds=2, detail="synthetic crash")
 
     candidates = [dict(label=str(n), overrides={"launch_args": str(n)}) for n in range(10)]
-    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    monkeypatch.setattr(core.fixing, "diagnose_game", diagnosis)
     monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **kw: candidates)
     monkeypatch.setattr(core.library, "run_trial", fail)
-    result = await core.fix_my_game(e.id, mode="quick")
+    result = await core.fixing.fix_my_game(e.id, mode="quick")
     assert result["status"] == "not_fixed" and len(trials) == 4
     assert all(t["seconds"] == 30 for t in trials)
     assert not (core.paths.data / "diagnosis" / "interrupted.json").exists()
@@ -230,24 +230,24 @@ async def test_real_history_profile_and_feedback(core, tmp_path, monkeypatch):
         return dict(cand, outcome="ran" if ok else "crashed", picture="menu" if ok else None,
                     detail="replay", seconds=4, probe={"ok": ok, "cause": "ok" if ok else "lost-handle"})
 
-    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    monkeypatch.setattr(core.fixing, "diagnose_game", diagnosis)
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **kw: [
         {"label": "current", "overrides": {}}, {"label": "fix", "overrides": {"launch_args": "-windowed"}}])
-    result = await core.fix_my_game(e.id, "controller")
+    result = await core.fixing.fix_my_game(e.id, "controller")
     assert result["status"] == "trying"
-    path = core._state_file(e.id, "profiles")
+    path = core.fixing._state_file(e.id, "profiles")
     assert not path.exists()
-    await core.record_outcome(e.id, True, attempt=result["attempt"])
-    assert "Player feedback · worked" in core.repair_history(e.id)["recent"][-1]["report"]
+    await core.fixing.record_outcome(e.id, True, attempt=result["attempt"])
+    assert "Player feedback · worked" in core.fixing.repair_history(e.id)["recent"][-1]["report"]
     core.library.update(e.id, launch_args="--new")
     monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **kw: [{"label": "current", "overrides": {}}])
-    trials = await core.run_trials(e.id, [], symptom="controller")
+    trials = await core.fixing.run_trials(e.id, [], symptom="controller")
     assert trials[1]["overrides"]["launch_args"] == "-windowed"
     assert trials[1]["confirmed"]
     from pathlib import Path
     Path(e.executable).write_bytes(b"new build")
-    trials = await core.run_trials(e.id, [], symptom="controller")
+    trials = await core.fixing.run_trials(e.id, [], symptom="controller")
     assert len(trials) == 1
 
 
@@ -259,18 +259,18 @@ async def test_recent_failures_retry_last_then_reset(core, tmp_path, monkeypatch
     candidates = [{"label": str(i), "overrides": v} for i, v in enumerate(({}, failed, other))]
 
     async def fake(entry_id, symptom, test, background):
-        order.extend(r["overrides"] for r in await core._run_candidates(entry_id, candidates, adaptive=False))
+        order.extend(r["overrides"] for r in await core.fixing._run_candidates(entry_id, candidates, adaptive=False))
         return dict(status="not_fixed", kept=None, applied=[])
 
-    monkeypatch.setattr(core, "_fix_my_game", fake)
+    monkeypatch.setattr(core.fixing, "_fix_my_game", fake)
     monkeypatch.setattr(core.library, "run_trial", lambda eid, cand, n, cancel:
                         dict(cand, outcome="crashed", seconds=1, detail="test"))
-    repair_state.write(core._attempts_path(), [dict(id="last", entry=e.id, at=time.time(), status="not_fixed",
+    repair_state.write(core.fixing._attempts_path(), [dict(id="last", entry=e.id, at=time.time(), status="not_fixed",
                        context=repair_state.context(e, ""), failed=[repair_state.digest(failed)])])
-    await core.fix_my_game(e.id)
+    await core.fixing.fix_my_game(e.id)
     assert order == [{}, other, failed]
     order.clear()
-    await core.fix_my_game(e.id, "controller")
+    await core.fixing.fix_my_game(e.id, "controller")
     assert order == [{}, failed, other]
 
 

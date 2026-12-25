@@ -95,5 +95,5 @@ async def test_runtime_and_save_safety(core, tmp_path):
 async def test_profile_persisted_with_menu_check(core, tmp_path, monkeypatch):
     e, _ = install(core, tmp_path, {"Game/UnityPlayer.dll": b"engine"})
     fake_trials(core, monkeypatch, lambda *args: True)
-    await core.fix_my_game(e.id, mode="super_deep")
-    assert core.repair_history(e.id)["recent"][-1]["game_profile"]["engine"] == "Unity"
+    await core.fixing.fix_my_game(e.id, mode="super_deep")
+    assert core.fixing.repair_history(e.id)["recent"][-1]["game_profile"]["engine"] == "Unity"

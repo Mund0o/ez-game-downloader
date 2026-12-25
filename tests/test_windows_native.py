@@ -2,7 +2,7 @@
 
 import pytest
 
-from ezgd.core import app_core
+from ezgd.core import app_core, fixing
 from ezgd.library import diagnose, manager
 from ezgd.library.models import LibraryEntry, LibraryStatus
 from pe_builder import build_pe
@@ -11,7 +11,7 @@ from test_release_fixes import core, install, zip_bytes  # noqa: F401
 
 @pytest.fixture(autouse=True)
 def windows(monkeypatch):
-    for mod in (app_core, diagnose, manager):
+    for mod in (app_core, fixing, diagnose, manager):
         monkeypatch.setattr(mod, "IS_WINDOWS", True)
 
 
@@ -53,7 +53,7 @@ def test_imports_and_architecture(tmp_path, monkeypatch):
 def test_graphics_is_optional(tmp_path):
     result = check(tmp_path, "DXGI_ERROR_DEVICE_HUNG", files=["UnityPlayer.dll"])
     assert result["findings"][0]["fix"]["value"] == "-force-d3d11"
-    assert result["findings"][0]["confidence"] < app_core.AppCore.AUTO_FIX_CONFIDENCE
+    assert result["findings"][0]["confidence"] < fixing.Fixing.AUTO_FIX_CONFIDENCE
     assert not check(tmp_path, args="-my-option", symptom="black_screen")["findings"][0]["fix"]
     assert not check(tmp_path, "loaded VCRUNTIME140.dll")["findings"]
 
@@ -83,10 +83,10 @@ async def test_windows_repair_and_undo(core, tmp_path, monkeypatch):
     monkeypatch.setattr(core, "protondb_summary", lambda *_: pytest.fail("ProtonDB requested"))
     monkeypatch.setattr(core, "ge_proton_status", lambda: pytest.fail("GE-Proton requested"))
     monkeypatch.setattr(core.library, "_spawn", lambda *_: pytest.fail("Unexpected launch"))
-    result = await core.fix_my_game(e.id)
+    result = await core.fixing.fix_my_game(e.id)
     assert result["status"] == "changed", result
     assert not core.library.get(e.id).launch_args
-    await core.undo_fix_my_game(e.id, result["before"])
+    await core.fixing.undo_fix_my_game(e.id, result["before"])
     assert core.library.get(e.id).launch_args == "PROTON_USE_WINED3D=1 %command%"
 
 
@@ -106,7 +106,7 @@ async def test_windows_repair_files(core, tmp_path):
     data = tmp_path / "games" / "G" / "G" / "data.pak"
     assert data.is_file()
     data.unlink()
-    result = await core.fix_my_game(eid)
+    result = await core.fixing.fix_my_game(eid)
     assert result["status"] == "changed", result
     assert data.read_bytes() == b"P" * 4000
 
@@ -138,7 +138,7 @@ def test_windows_ui(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(dialog, "IS_WINDOWS", True)
     monkeypatch.setattr(dialog.DiagnoseDialog, "refresh", lambda self: None)
     bridge = SimpleNamespace(event=SimpleNamespace(connect=lambda *_: None, disconnect=lambda *_: None))
-    actions = SimpleNamespace(bridge=bridge, core=SimpleNamespace(fix_stats=lambda: {}), settings={})
+    actions = SimpleNamespace(bridge=bridge, core=SimpleNamespace(fixing=SimpleNamespace(fix_stats=lambda: {})), settings={})
     dlg = dialog.DiagnoseDialog(actions, SimpleNamespace(title="Game", id=1))
     qtbot.addWidget(dlg)
     dlg._show(check(tmp_path, "missing VCRUNTIME140.dll"))
@@ -173,6 +173,6 @@ async def test_real_windows_child_exit(core, tmp_path):
         core.library.reap()
         if not core.library.is_running(game.id):
             break
-    report = await core.diagnose_game(game.id)
+    report = await core.fixing.diagnose_game(game.id)
     assert report["run"]["exit_code"] == 7
     assert report["findings"][0]["key"] == "windows-vc"

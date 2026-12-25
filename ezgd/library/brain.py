@@ -275,11 +275,11 @@ class Brain:
             await self.cancel()
             self.note = "Installation paused. Choose Install to resume." if installing else "The Brain is off."
         else:
-            self.core._require_super_deep()
+            self.core.fixing._require_super_deep()
             if action == "install":
                 if not self.assets:
                     raise SourceError("The Brain requires 64-bit x86 Linux or Windows.")
-                if self.core._testing_task:
+                if self.core.fixing._testing_task:
                     raise SourceError("Finish the current game check before installing The Brain.")
                 try:
                     await self._run("Installing The Brain…", self._install, installing=True)

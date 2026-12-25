@@ -330,7 +330,7 @@ def test_couch_store_search_game_page_download_and_downloads_menu(ui, qtbot):
         qtbot.waitUntil(lambda: win.bridge.run_sync(core.downloads_snapshot())[0]["status"] == "paused",
                         timeout=10000)
         qtbot.waitUntil(lambda: couch.overlay is None, timeout=5000)
-        qtbot.waitUntil(lambda: couch.downloads and couch.downloads[0]["status"] == "paused", timeout=5000)
+        qtbot.waitUntil(lambda: bool(couch.downloads) and couch.downloads[0]["status"] == "paused", timeout=5000)
         couch.command("a")
         labels = [b[0] for b in couch.overlay.buttons]
     couch.overlay.focus = labels.index("Cancel download")

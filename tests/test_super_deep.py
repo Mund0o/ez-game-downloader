@@ -87,7 +87,7 @@ def fake_trials(core, monkeypatch, outcome):
 async def test_plugin_search_only_on_copy(core, tmp_path, monkeypatch):
     e, root = install(core, tmp_path, {f"Game/Mods/{name}.dll": b"mod" for name in "abcde"})
     fake_trials(core, monkeypatch, lambda d, *_: not (d / "Game/Mods/d.dll").exists())
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["analysis"]["conflict"] == ["Game/Mods/d.dll"]
     assert (root / "Game/Mods/d.dll").exists()
     assert not list((core.paths.data / "diagnosis/lab").iterdir())
@@ -138,7 +138,7 @@ async def test_recover_preferences(core, tmp_path, monkeypatch):
         return (False, "Invalid width in settings.json") if (directory / "Game/settings.json").read_bytes() == old else True
 
     calls = fake_trials(core, monkeypatch, outcome)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["status"] == "fixed" and len(calls) == 3
     assert "1280" in target.read_text() and '"volume": 12' in target.read_text()
     sr.restore(sr.backups(core.paths.data, e.id)[0], core.library.get(e.id))
@@ -204,7 +204,7 @@ async def test_engine_trial(core, tmp_path, monkeypatch):
     def outcome(directory, ov, i):
         return (True if ov.get("launch_args") == "-force-d3d11" else (False, "D3D12 failed"))
     calls = fake_trials(core, monkeypatch, outcome)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["status"] == "fixed", result.get("failures")
     assert len(calls) == 3 and core.library.get(e.id).launch_args == "-force-d3d11"
 
@@ -230,7 +230,7 @@ async def test_intermittent_requires_four_passes(core, tmp_path, monkeypatch):
     def outcome(directory, ov, n):
         return True if n == 1 or ov.get("launch_args") else (False, "D3D12 failed")
     calls = fake_trials(core, monkeypatch, outcome)
-    result = await core.fix_my_game(e.id, symptom="crash_later", mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, symptom="crash_later", mode="super_deep")
     assert result["status"] == "trying"
     assert len(calls) == 6 and calls[0] == calls[1] == {}
     assert {"passes": 4, "tests": 4} in result["analysis"]["reliability"].values()
@@ -239,12 +239,12 @@ async def test_intermittent_requires_four_passes(core, tmp_path, monkeypatch):
 async def test_update_rechecks_existing_profile(core, tmp_path, monkeypatch):
     e, root = install(core, tmp_path, {"Game/UnityPlayer.dll": b"unity"})
     calls = fake_trials(core, monkeypatch, lambda d, ov, n: True if n > 1 else (False, "D3D12 failed"))
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["status"] == "fixed" and "scope" not in result
-    await core.record_outcome(e.id, True, attempt=result["attempt"])
+    await core.fixing.record_outcome(e.id, True, attempt=result["attempt"])
     exe = root / "Game/Game.exe"
     exe.write_bytes(exe.read_bytes() + b"updated")
-    again = await core.fix_my_game(e.id, mode="super_deep")
+    again = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert again["analysis"]["profile"] == "changed build, retesting"
     assert len(calls) == 5 and calls[-2:] == [{}, {}]
 
@@ -329,13 +329,13 @@ async def test_four_stage_repair_is_all_or_nothing(core, tmp_path, monkeypatch, 
         return True
 
     fake_trials(core, monkeypatch, outcome)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     if edits == 3:
         assert result["status"] == "not_fixed"
         assert not sr.backups(core.paths.data, e.id)
     else:
         assert result["status"] == "fixed" and b"xrange" not in original.read_bytes()
-        await core.undo_fix_my_game(e.id, result["before"])
+        await core.fixing.undo_fix_my_game(e.id, result["before"])
     assert original.read_bytes() == script
 
 

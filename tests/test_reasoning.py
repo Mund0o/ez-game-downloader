@@ -191,8 +191,8 @@ def test_investigation_evidence_and_last_words(tmp_path):
     assert "own test run" in texts and "Importing dlls" in texts and "noise" not in texts
 
 
-async def test_adaptive_trials_test_what_a_failed_test_revealed():
-    from ezgd.core.app_core import AppCore
+async def test_adaptive_trials_test_what_a_failed_test_revealed(tmp_path):
+    from ezgd.core.fixing import Fixing
     tested = []
 
     def run_trial(_eid, cand, n, _cancel):
@@ -211,14 +211,11 @@ async def test_adaptive_trials_test_what_a_failed_test_revealed():
                               {"label": f["fix"]["label"] + " game DLLs", "overrides": {"compat": {"fixes": ["game_dlls"]}}}
                               for f in fs if f["fix"]["kind"] == "enable_fix"])
     import threading
-    core = SimpleNamespace(library=lib, emit=lambda *a: None, _trial_cancel=threading.Event(),
-                           _slow_setups=set(), MAX_ADAPTIVE=4)
-    for name in ("_key", "_learn_from_trial", "_test_setup", "_check_stop"):
-        setattr(core, name, getattr(AppCore, name).__get__(core))
+    fixing = Fixing(stand_in(tmp_path, library=lib))
+    fixing._trial_cancel, fixing._slow_setups = threading.Event(), set()
     repairs = []
-    res = await AppCore._run_candidates(core, 1, [{"label": "Current", "overrides": {}},
-                                                  {"label": "Use GE", "overrides": {"proton_version": "GE"}}],
-                                        repairs=repairs)
+    res = await fixing._run_candidates(1, [{"label": "Current", "overrides": {}},
+                                           {"label": "Use GE", "overrides": {"proton_version": "GE"}}], repairs=repairs)
     assert tested[:2] == ["Current", "Use the game DLLs game DLLs (found in test 1)"]   # evidence goes first
     assert res[1]["outcome"] == "ran" and repairs[0]["fix"]["value"] == "vcrun2022"
 

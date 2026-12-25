@@ -33,15 +33,15 @@ def test_quits_later_than_a_test_are_found_in_the_games_history(tmp_path):
 async def test_every_test_watches_longer_and_says_why(core, tmp_path):  # noqa: F811
     e, _root = install(core, tmp_path, {}, log=LOG)
     assert core.library.trial_watch == 0
-    with core._watching_longer(e.id):
+    with core.fixing._watching_longer(e.id):
         assert core.library.trial_watch == 240 * 1.5 + 30
-        assert "quit by themselves after 70 s, 4 min" in core._watch_note() and "6.5 min" in core._watch_note()
-        with core._watching_longer(e.id):                 # nested (Try fixes inside Fix my game): the outer wins
+        assert "quit by themselves after 70 s, 4 min" in core.fixing._watch_note() and "6.5 min" in core.fixing._watch_note()
+        with core.fixing._watching_longer(e.id):                 # nested (Try fixes inside Fix my game): the outer wins
             assert core.library.trial_watch == 390
-    assert core.library.trial_watch == 0 and core._watch_note() == ""
+    assert core.library.trial_watch == 0 and core.fixing._watch_note() == ""
     (core.paths.logs / f"game-{e.id}.log").write_text("=== 2026-10-24 10:00:00 Proton\n=== exited with code 0 after "
                                                        "600s\n")
-    with core._watching_longer(e.id):
+    with core.fixing._watching_longer(e.id):
         assert core.library.trial_watch == 0               # no quits of its own: normal tests
 
 

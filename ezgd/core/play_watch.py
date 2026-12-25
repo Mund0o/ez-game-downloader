@@ -73,12 +73,12 @@ class PlayWatch(CorePart):
     def _expect_followup(self, entry_id: int, what: str, keys: list[str] | None = None) -> None:
         d = self._followups()
         prev = d.get(str(entry_id), {})
-        attempt = getattr(self.core, "_attempt", None)
+        attempt = getattr(self.core.fixing, "_attempt", None)
         if prev.get("attempt") != attempt:
             prev = {}
         whats = [w for w in prev.get("what", []) if w != what][-4:] + [what]
         all_keys = [k for k in prev.get("keys", []) if k not in (keys or [])][-8:] + list(keys or [])
-        symptom = self.core._attempt_symptom if attempt else getattr(self.library, "trial_symptom", "")
+        symptom = self.core.fixing._attempt_symptom if attempt else getattr(self.library, "trial_symptom", "")
         d[str(entry_id)] = {"what": whats, "keys": all_keys, "at": time.time(),
                             "needs_player": symptom not in ("", "no_start"), "symptom": symptom,
                             "attempt": attempt}
@@ -106,7 +106,7 @@ class PlayWatch(CorePart):
                 continue
             watch = self._play_checks.get(eid)
             if watch is None:
-                path = self.core._state_file(eid, "watch")
+                path = self.core.fixing._state_file(eid, "watch")
                 if not path.is_file():
                     continue
                 pending = repair_state.read(path)
@@ -141,20 +141,20 @@ class PlayWatch(CorePart):
         if self._play_checks.get(entry_id) is not watch:
             return
         self._play_checks.pop(entry_id, None)
-        path = self.core._state_file(entry_id, "watch")
+        path = self.core.fixing._state_file(entry_id, "watch")
         if repair_state.read(path).get("attempt") != watch.attempt:
             return
-        repair_state.write(self.core._state_file(entry_id, "played"), result)
+        repair_state.write(self.core.fixing._state_file(entry_id, "played"), result)
         path.unlink(missing_ok=True)
         message = gameplay.describe(result)
         if watch.symptom in ("controller", "online", "load_save"):
             message += ". Confirm the result in Diagnose → Repair history."
         if result["issues"] and watch.attempt:
-            self.core._update_attempt(watch.attempt, "observed_issues", result["issues"])
+            self.core.fixing._update_attempt(watch.attempt, "observed_issues", result["issues"])
         elif (result["timer"] in ("game", "player") and result["seconds"] >= gameplay.WINDOW
               and watch.symptom in ("", "no_start", "black_screen", "loading", "freeze")
               and self._matches_repair(entry_id, watch.attempt)):
-            self.core._update_attempt(watch.attempt, "play_verified", True)
+            self.core.fixing._update_attempt(watch.attempt, "play_verified", True)
         self.emit("notify", ("Gameplay check finished", message))
         self.emit("library_changed", entry_id)
 
@@ -166,7 +166,7 @@ class PlayWatch(CorePart):
         watch = self._play_checks.get(entry_id)
         if not watch:
             # The game can close before the first reaper tick.
-            pending = repair_state.read(self.core._state_file(entry_id, "watch"))
+            pending = repair_state.read(self.core.fixing._state_file(entry_id, "watch"))
             steam_exit = False
             if pending.get("steam_verify"):
                 from ezgd.library import history
@@ -199,7 +199,7 @@ class PlayWatch(CorePart):
         self._finish_session(entry_id, code, played, d)
 
     def _matches_repair(self, entry_id, attempt):
-        recent = self.core.repair_history(entry_id)["recent"]
+        recent = self.core.fixing.repair_history(entry_id)["recent"]
         if not recent or recent[-1].get("id") != attempt:
             return False
         entry = self.library.get(entry_id)
@@ -213,10 +213,10 @@ class PlayWatch(CorePart):
     async def _rollback_failed_start(self, entry_id, attempt):
         """Roll back only our latest failed change and never overwrite newer settings."""
         try:
-            if (self.core._testing_task or self.library.is_running(entry_id)
+            if (self.core.fixing._testing_task or self.library.is_running(entry_id)
                     or not self._matches_repair(entry_id, attempt)):
                 return
-            row = self.core.repair_history(entry_id)["recent"][-1]
+            row = self.core.fixing.repair_history(entry_id)["recent"][-1]
             scripts = script_repair.backups(self.paths.data, entry_id)
             automatic_failure = row.get("automatic") is False and "player" not in row
             player_failure = row.get("player") is False and row.get("confirmed_setup") is True
@@ -225,18 +225,18 @@ class PlayWatch(CorePart):
                         automatic_failure and row.get("status") == "fixed"
                         or row.get("code_repair") and row.get("status") in ("fixed", "trying")
                         and (automatic_failure or player_failure))):
-                message = await self.core.undo_script_repair(entry_id)
+                message = await self.core.fixing.undo_script_repair(entry_id)
                 self.emit("notify", ("Failed launch · repair undone", message))
                 return
             if row.get("code_repair"):
                 return
-            backup = repair_state.read(self.core._state_file(entry_id, "undo")).get("before") or {}
+            backup = repair_state.read(self.core.fixing._state_file(entry_id, "undo")).get("before") or {}
             if (row.get("automatic") is not False or "player" in row or row.get("status") != "fixed"
                     or not backup.get("at") or row.get("started") != backup["at"]
                     or backup.get("executable") != self.library.get(entry_id).executable):
                 return
-            message = await self.core.undo_last_repair(entry_id)
-            self.core._update_attempt(attempt, "rolled_back", True)
+            message = await self.core.fixing.undo_last_repair(entry_id)
+            self.core.fixing._update_attempt(attempt, "rolled_back", True)
             self.emit("notify", ("Failed launch · repair undone", message))
             self.emit("library_changed", entry_id)
         except (OSError, SourceError, LibraryError):
@@ -252,7 +252,7 @@ class PlayWatch(CorePart):
         frozen = crashed or entry_id in self._freezes
         if code == 0 and not frozen and p.get("attempt"):
             watch = self._play_checks.get(entry_id)
-            played_check = repair_state.read(self.core._state_file(entry_id, "played"))
+            played_check = repair_state.read(self.core.fixing._state_file(entry_id, "played"))
             if (watch and watch.attempt == p["attempt"] and (watch.timer == "menu" or watch.issues)
                     or played_check.get("attempt") == p["attempt"] and played_check.get("timer") == "menu"):
                 return  # A long stay at the menu is not a verified repair.
@@ -271,10 +271,10 @@ class PlayWatch(CorePart):
         if p.get("attempt"):
             if not self._matches_repair(entry_id, p["attempt"]):
                 return
-            row = self.core.repair_history(entry_id)["recent"][-1]
+            row = self.core.fixing.repair_history(entry_id)["recent"][-1]
             if "player" in row or (code == 0 and not frozen and row.get("observed_issues")):
                 return
-            self.core._update_attempt(p["attempt"], "automatic", code == 0 and not frozen)
+            self.core.fixing._update_attempt(p["attempt"], "automatic", code == 0 and not frozen)
             rollback = code not in NORMAL_EXITS and played < 60
             if row.get("code_repair"):
                 elapsed = played
@@ -454,26 +454,26 @@ class PlayWatch(CorePart):
             return None
         self._set_check(entry_id, status="waiting", detail="checked as soon as no game is running")
         waited = 0
-        while self.library.running_ids() or self._investigating or getattr(self.core, "_testing_task", None):
+        while self.library.running_ids() or self._investigating or getattr(self.core.fixing, "_testing_task", None):
             if waited >= self.NEW_GAME_WAIT:
                 self._set_check(entry_id, status="skipped", detail="a game was running the whole time")
                 return None
             await asyncio.sleep(30)
             waited += 30
         self._investigating = True
-        self.core._trial_cancel = threading.Event()
+        self.core.fixing._trial_cancel = threading.Event()
         guard = asyncio.get_running_loop().create_task(self._stop_check_when_played())
         started = time.monotonic()
         try:
             self._set_check(entry_id, status="checking", detail="a quick look, out of sight")
             fixed = await self._quick_static_fixes(entry_id)
-            if self.core._trial_cancel.is_set():
+            if self.core.fixing._trial_cancel.is_set():
                 self._set_check(entry_id, status="waiting", detail="Paused")
                 self.core._soon(self._check_later(entry_id))
                 return None
             r = await asyncio.to_thread(self.library.run_trial, entry_id, {"label": "First check", "overrides": {}},
-                                        1, self.core._trial_cancel, hidden=True, seconds=self.QUICK_SECONDS, early=True)
-            if self.core._trial_cancel.is_set():
+                                        1, self.core.fixing._trial_cancel, hidden=True, seconds=self.QUICK_SECONDS, early=True)
+            if self.core.fixing._trial_cancel.is_set():
                 self._set_check(entry_id, status="waiting", detail="paused — a game was started")
                 self.core._soon(self._check_later(entry_id))
                 return None
@@ -519,11 +519,11 @@ class PlayWatch(CorePart):
         done = []
         for f in d["findings"]:
             fx = f.get("fix") or {}
-            if self.core._trial_cancel.is_set():
+            if self.core.fixing._trial_cancel.is_set():
                 break
             if f["confidence"] >= 0.85 and fx.get("kind") in self.QUICK_KINDS and len(done) < 2:
                 try:
-                    await self.core.apply_fix(entry_id, fx["kind"], fx["value"])
+                    await self.core.fixing.apply_fix(entry_id, fx["kind"], fx["value"])
                     done.append(fx.get("label") if fx.get("label") not in (None, "Apply") else f["title"])
                 except Exception as exc:
                     log.info("quick fix %s not set: %s", fx.get("kind"), exc)
@@ -541,9 +541,9 @@ class PlayWatch(CorePart):
             ov = sx.changes(e)
             if sx.confidence < 0.88 or not ov or ov.get("winetricks") or ov.get("registry") or ov.get("edits"):
                 continue
-            if self.core._trial_cancel.is_set():
+            if self.core.fixing._trial_cancel.is_set():
                 return None
-            await self.core.apply_trial(entry_id, ov, sx.gen_id)
+            await self.core.fixing.apply_trial(entry_id, ov, sx.gen_id)
             return sx.title, sx.why
         return None
 
@@ -560,7 +560,7 @@ class PlayWatch(CorePart):
         while True:
             await asyncio.sleep(2)
             if self.library.running_ids():
-                self.core._trial_cancel.set()
+                self.core.fixing._trial_cancel.set()
                 return
 
     async def report_freeze(self, entry_id: int) -> str:
@@ -584,7 +584,7 @@ class PlayWatch(CorePart):
         await asyncio.sleep(1.5)                                   # the exit line is written first
         try:
             e = self.library.get(entry_id)
-            d = await self.core.diagnose_game(entry_id)
+            d = await self.core.fixing.diagnose_game(entry_id)
         except Exception as exc:
             log.info("explaining the failed start of %s failed: %s", entry_id, exc)
             return
@@ -616,7 +616,7 @@ class PlayWatch(CorePart):
         if cache.get(entry_id, (None,))[0] == key:
             return cache[entry_id][1]
         try:
-            d = await self.core.diagnose_game(entry_id)
+            d = await self.core.fixing.diagnose_game(entry_id)
         except Exception as exc:
             log.info("pre-flight check of %s failed: %s", e.title, exc)
             return []

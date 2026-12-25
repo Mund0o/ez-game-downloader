@@ -50,9 +50,9 @@ async def test_protected_game_stops_before_trials(core, tmp_path, monkeypatch):
     async def diagnosis(*args, **kw):
         return dict(summary="restriction", findings=[dict(key="anticheat:unsupported",
                     title="Platform restriction", explanation="Check support.", confidence=.98)])
-    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    monkeypatch.setattr(core.fixing, "diagnose_game", diagnosis)
     for mode in ("quick", "standard", "deep", "super_deep"):
-        answer = await core.fix_my_game(entry.id, mode=mode)
+        answer = await core.fixing.fix_my_game(entry.id, mode=mode)
         assert answer["status"] == "not_fixed" and answer["protected"] and not answer["applied"]
     assert not calls
 

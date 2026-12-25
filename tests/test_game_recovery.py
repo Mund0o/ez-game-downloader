@@ -37,7 +37,7 @@ async def test_recover_missing_launch_target(core, tmp_path):
     e, root = install(core, tmp_path, {})
     target = root / "G.exe"
     Path(e.executable).rename(target)
-    result = await core.fix_my_game(e.id, test=False)
+    result = await core.fixing.fix_my_game(e.id, test=False)
     assert result["applied"] and core.library.get(e.id).executable == str(target)
 
 
@@ -69,7 +69,7 @@ async def test_prefix_recovery_preserves_original(core, tmp_path, monkeypatch, s
 
     monkeypatch.setattr(core.library, "init_prefix", initialize)
     if success:
-        await core.apply_fix(e.id, "repair_prefix", "")
+        await core.fixing.apply_fix(e.id, "repair_prefix", "")
         old = next(prefix.parent.glob(prefix.name + ".old-*"))
         assert (old / slot).read_bytes() == b"save"
         assert (prefix / "pfx/system.reg").read_text() == "ok"
@@ -120,9 +120,9 @@ async def test_recheck_after_dependency_repair(core, tmp_path, monkeypatch):
         actions.append(value)
         return "installed"
 
-    monkeypatch.setattr(core, "diagnose_game", check)
-    monkeypatch.setattr(core, "apply_fix", apply)
-    await core.fix_my_game(e.id, test=False)
+    monkeypatch.setattr(core.fixing, "diagnose_game", check)
+    monkeypatch.setattr(core.fixing, "apply_fix", apply)
+    await core.fixing.fix_my_game(e.id, test=False)
     assert actions == ["vcrun2013", "xact"]
 
 
@@ -158,10 +158,10 @@ async def test_three_changes_and_real_failure(core, tmp_path, monkeypatch):
         return dict(cand, outcome="ran" if ok else "crashed", progress=["graphics started"],
                     picture="menu" if ok else None, detail="test", seconds=5)
 
-    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    monkeypatch.setattr(core.fixing, "diagnose_game", diagnosis)
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **kw: choices.copy())
-    result = await core.fix_my_game(e.id)
+    result = await core.fixing.fix_my_game(e.id)
     assert result["status"] == "fixed" and "Menu reached twice" in result["confidence"]
     assert core.library.get(e.id).launch_args
     assert core.play._matches_repair(e.id, result["attempt"])
@@ -169,7 +169,7 @@ async def test_three_changes_and_real_failure(core, tmp_path, monkeypatch):
     import asyncio
     await asyncio.gather(*list(core._soon_tasks))
     assert not core.library.get(e.id).launch_args
-    assert core.repair_history(e.id)["recent"][-1]["rolled_back"]
+    assert core.fixing.repair_history(e.id)["recent"][-1]["rolled_back"]
 
 
 @pytest.mark.parametrize("mode,expected", [("standard", 3), ("deep", 6)])
@@ -182,11 +182,11 @@ async def test_identical_strategy_failures(core, tmp_path, monkeypatch, mode, ex
         return dict(cand, outcome="crashed", exit_code=1, detail="test", seconds=1)
 
     monkeypatch.setattr(core.library, "run_trial", fail)
-    async with core._testing(e.id):
-        core._attempt, core._mode, core._past_failures = "test", mode, set()
-        core._resume_count, core._resume_failed, core._checkpoint_enabled = 0, set(), False
-        core._repair_steps = []
-        runs = await core._run_candidates(e.id, candidates, adaptive=False)
+    async with core.fixing._testing(e.id):
+        core.fixing._attempt, core.fixing._mode, core.fixing._past_failures = "test", mode, set()
+        core.fixing._resume_count, core.fixing._resume_failed, core.fixing._checkpoint_enabled = 0, set(), False
+        core.fixing._repair_steps = []
+        runs = await core.fixing._run_candidates(e.id, candidates, adaptive=False)
         assert len(runs) == expected + 1 and runs[-1]["label"] == "other"
 
 
@@ -209,9 +209,9 @@ def test_media_evidence(tmp_path):
 async def test_repair_case_and_undo(core, tmp_path):
     log = "\n=== 2026-10-10 10:00:00 Proton\nFailed to load 'Title.png'\n=== exited with code 1 after 4s\n"
     e, root = install(core, tmp_path, {"Game/title.PNG": b"image"}, log=log)
-    result = await core.fix_my_game(e.id, test=False)
+    result = await core.fixing.fix_my_game(e.id, test=False)
     assert result["applied"] and (root / "Game/Title.png").read_bytes() == b"image"
-    await core.undo_last_repair(e.id)
+    await core.fixing.undo_last_repair(e.id)
     assert not (root / "Game/Title.png").exists()
     assert (root / "Game/title.PNG").read_bytes() == b"image"
 
@@ -263,12 +263,12 @@ async def test_log_to_script_to_asset(core, tmp_path, filename, frame):
     script = b'# private\nload("Textures/Title.png") # secret source text\n'
     e, root = install(core, tmp_path, {"Game/" + filename: script, "Game/Textures/title.PNG": b"image"})
     evidence = dict(text="crash", exit_code=1, seconds=4, extra=frame + "\nFileNotFoundError")
-    report = await core.diagnose_game(e.id, evidence=evidence)
+    report = await core.fixing.diagnose_game(e.id, evidence=evidence)
     finding = next(f for f in report["findings"] if f["key"] == "script-asset")
     assert finding["evidence"][0] == filename + ":2"
     assert "secret source text" not in str(report)
     assert filename not in repair_reports.share_text(report, {}, [])
-    await core.apply_fix(e.id, finding["fix"]["kind"], finding["fix"]["value"])
+    await core.fixing.apply_fix(e.id, finding["fix"]["kind"], finding["fix"]["value"])
     assert (root / "Game/Textures/Title.png").read_bytes() == b"image"
     assert (root / "Game" / filename).read_bytes() == script
 
@@ -281,11 +281,11 @@ async def test_current_traceback_only_and_no_arbitrary_script_edits(core, tmp_pa
                       log="\n=== 2026-10-10 10:00:00 Proton\n=== exited with code 1 after 4s\n")
     log = root / "Game/traceback.txt"
     os.utime(log, (1800000000, 1800000000))
-    d = await core.diagnose_game(e.id)
+    d = await core.fixing.diagnose_game(e.id)
     finding = next(f for f in d["findings"] if f["key"] == "script-location")
     assert not finding["fix"] and "confidential" not in str(d)
     os.utime(log, (1, 1))
-    assert not any(f["key"].startswith("script-") for f in (await core.diagnose_game(e.id))["findings"])
+    assert not any(f["key"].startswith("script-") for f in (await core.fixing.diagnose_game(e.id))["findings"])
 
 
 @pytest.mark.parametrize("ref", ["../other.py", "/other.py", "C:/other.py", "link.py", "other.exe", "long.py"])
@@ -310,10 +310,10 @@ async def test_locked_config_is_an_explicit_choice(core, tmp_path):
     e, root = install(core, tmp_path, {"Game/user.ini": b"locked"}, log=log)
     target = root / "Game/user.ini"
     target.chmod(0o444)
-    result = await core.diagnose_game(e.id)
+    result = await core.fixing.diagnose_game(e.id)
     fx = next(f["fix"] for f in result["findings"] if f["key"] == "read-only-config")
-    assert fx["kind"] not in core.AUTO_FIX_KINDS and target.stat().st_mode & 0o777 == 0o444
-    await core.apply_fix(e.id, fx["kind"], fx["value"])
+    assert fx["kind"] not in core.fixing.AUTO_FIX_KINDS and target.stat().st_mode & 0o777 == 0o444
+    await core.fixing.apply_fix(e.id, fx["kind"], fx["value"])
     assert target.stat().st_mode & 0o777 == 0o644 and target.read_bytes() == b"locked"
 
 
@@ -328,5 +328,5 @@ async def test_menu_time_never_credits_a_success(core, tmp_path, monkeypatch):
     monkeypatch.setattr(core.play, "_matches_repair", lambda *a: pytest.fail("menu credited as a real launch"))
     core.play._finish_session(e.id, 0, 1500, pending.copy())
     del core.play._play_checks[e.id]
-    repair_state.write(core._state_file(e.id, "played"), watch.result(ended=True))
+    repair_state.write(core.fixing._state_file(e.id, "played"), watch.result(ended=True))
     core.play._finish_session(e.id, 0, 1500, pending.copy())

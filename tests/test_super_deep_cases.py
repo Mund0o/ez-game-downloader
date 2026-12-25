@@ -45,7 +45,7 @@ async def test_steam_trial_uses_copy_and_requests_real_verification(core, tmp_pa
         assert trial_entry.steam_app_id == e.steam_app_id
         return trial(*args, trial_entry=trial_entry, **kw)
     monkeypatch.setattr(core.library, "run_trial", check)
-    verdict = await core.fix_my_game(e.id, mode="super_deep")
+    verdict = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert verdict["steam_verify"] and verdict["status"] == "seen"
     assert core.library.get(e.id).launch_method is LaunchMethod.STEAM
 
@@ -56,12 +56,12 @@ async def test_repeated_menu_options_require_selection(core, tmp_path, monkeypat
     calls = fake_trials(core, monkeypatch, lambda d, ov, n: ov.get("launch_args") != "-bad")
     monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **k: [
         dict(label=args, gen_id=gen, overrides={"launch_args": args}) for args in ("-bad", "-good")])
-    result = await core.fix_my_game(e.id, mode="super_deep", symptom=symptom)
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep", symptom=symptom)
     assert [item["label"] for item in result["menu_choices"]] == ["-good"]
     assert not core.library.get(e.id).launch_args
     assert calls.count({"launch_args": "-good"}) == 2
     key = result["menu_choices"][0]["key"]
-    result = await core.fix_my_game(e.id, mode="super_deep", symptom=symptom, menu_choice=key)
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep", symptom=symptom, menu_choice=key)
     assert result["status"] == "trying"
     assert core.library.get(e.id).launch_args == "-good"
 
@@ -87,7 +87,7 @@ async def test_layered_assets_and_launch_change(core, tmp_path, monkeypatch):
         [dict(label="d3d", overrides=dict(launch_args="-dx11"))], [], None))
     fake_trials(core, monkeypatch, lambda d, ov, n: (
         (d / "Game/menu.png").read_bytes() == b"new" and ov.get("launch_args") == "-dx11"))
-    verdict = await core.fix_my_game(e.id, mode="super_deep")
+    verdict = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert verdict["status"] == "fixed", verdict
     assert verdict["analysis"]["retained"] == ["assets"]
     assert (root / "Game/menu.png").read_bytes() == b"new"
@@ -113,7 +113,7 @@ async def test_exported_stub_recurs_even_at_menu(core, tmp_path, monkeypatch):
          dict(label="good", overrides=dict(launch_args="-good"))], [], None))
     fake_trials(core, monkeypatch, lambda d, ov, n: (
         bool(ov), "" if ov.get("launch_args") == "-good" else "unimplemented function foo.dll.Render"))
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["status"] == "fixed" and core.library.get(e.id).launch_args == "-good"
     assert any(t["result"] == "symptom" for t in result["analysis"]["api_trials"])
 
@@ -204,35 +204,35 @@ async def test_separate_save_copy_and_stale_candidate(core, tmp_path, monkeypatc
     core.library.backup_saves(e.id)
     slot.write_bytes(b"")
     fake_trials(core, monkeypatch, lambda *a: True)
-    verdict = await core.fix_my_game(e.id, mode="super_deep", symptom="load_save")
+    verdict = await core.fixing.fix_my_game(e.id, mode="super_deep", symptom="load_save")
     choice = verdict["analysis"]["save_copies"][0]
-    result = await core.export_save_candidate(e.id, verdict["attempt"], choice["key"])
+    result = await core.fixing.export_save_candidate(e.id, verdict["attempt"], choice["key"])
     assert result.read_bytes() == b"data" and not result.is_relative_to(users)
     assert not slot.read_bytes()
     slot.write_bytes(b"new")
     with pytest.raises(ValueError):
-        await core.export_save_candidate(e.id, verdict["attempt"], choice["key"])
+        await core.fixing.export_save_candidate(e.id, verdict["attempt"], choice["key"])
     assert slot.read_bytes() == b"new"
 
 
 async def test_follow_play_failure_on_same_build(core, tmp_path, monkeypatch):
     e, _ = install(core, tmp_path, {})
     fake_trials(core, monkeypatch, lambda *a: True)
-    first = await core.fix_my_game(e.id, mode="super_deep")
-    repair_state.write(core._state_file(e.id, "played"), dict(attempt=first["attempt"], issues=["save-load"]))
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    first = await core.fixing.fix_my_game(e.id, mode="super_deep")
+    repair_state.write(core.fixing._state_file(e.id, "played"), dict(attempt=first["attempt"], issues=["save-load"]))
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["symptom"] == "load_save"
     assert result["verify_play"] and result["status"] != "fixed"
-    other = await core.fix_my_game(e.id, mode="super_deep", symptom="mods")
+    other = await core.fixing.fix_my_game(e.id, mode="super_deep", symptom="mods")
     assert other["symptom"] == "mods"
 
 
 async def test_gate_holds_for_copy_and_retest(core, tmp_path):
     e, _ = install(core, tmp_path, {})
     with pytest.raises(SourceError):
-        await core.export_save_candidate(e.id, "x", "y")
+        await core.fixing.export_save_candidate(e.id, "x", "y")
     with pytest.raises(SourceError):
-        await core.fix_my_game(e.id, mode="super_deep", menu_choice="x")
+        await core.fixing.fix_my_game(e.id, mode="super_deep", menu_choice="x")
 
 
 def test_proton_api_denominator():
@@ -283,10 +283,10 @@ async def test_budget_progress_and_explicit_cap(core, tmp_path, monkeypatch):
         return [dict(label="candidate", overrides={"launch_args": "-candidate"})], [], None
     monkeypatch.setattr(advanced, "evidence_choices", follow)
     fake_trials(core, monkeypatch, lambda d, ov, n: (False, "second failed" if ov else "initial failed"))
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert 24 < result["analysis"]["budget"] <= 40
     repair_state.write(core.paths.data / "diagnosis" / "super-deep.json", dict(launches=5))
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["analysis"]["budget"] == 5 and result["analysis"]["tests"] <= 5
 
 
@@ -321,7 +321,7 @@ async def test_discard_unnecessary_file_restore(core, tmp_path, monkeypatch):
     monkeypatch.setattr(advanced, "evidence_choices", lambda *a: (
         [dict(label="d3d", overrides=dict(launch_args="-dx11"))], [], None))
     fake_trials(core, monkeypatch, lambda d, ov, n: ov.get("launch_args") == "-dx11")
-    verdict = await core.fix_my_game(e.id, mode="super_deep")
+    verdict = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert verdict["status"] == "fixed" and not verdict["analysis"]["retained"]
     assert (root / "Game/menu.png").read_bytes() == b"customized"
     assert core.library.get(e.id).launch_args == "-dx11"
@@ -336,7 +336,7 @@ async def test_restore_only_the_asset_needed_to_start(core, tmp_path, monkeypatc
         z.writestr("Game/custom.ogg", b"original")
     monkeypatch.setattr(core, "_extraction_records", lambda _: [dict(archive=str(archive), dest=str(root))])
     fake_trials(core, monkeypatch, lambda d, ov, n: (d / "Game/menu.png").read_bytes() == b"correct")
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["analysis"]["restored_assets"] == ["Game/menu.png"]
     assert (root / "Game/menu.png").read_bytes() == b"correct"
     assert (root / "Game/custom.ogg").read_bytes() == b"custom"

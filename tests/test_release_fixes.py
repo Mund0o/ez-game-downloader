@@ -51,19 +51,19 @@ def by_key(d):
 
 async def test_valve_api_without_steam_appid(core, tmp_path):
     e, root = install(core, tmp_path, {"Game/steam_api64.dll": VALVE_DLL, "Game/Game.exe.1234.STEAMSTART": b"x"})
-    f = by_key(await core.diagnose_game(e.id))["emu-appid-txt"]
+    f = by_key(await core.fixing.diagnose_game(e.id))["emu-appid-txt"]
     assert f["confidence"] >= 0.8 and ".STEAMSTART" in " ".join(f["evidence"])
-    msg = await core.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
+    msg = await core.fixing.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
     assert (root / "Game" / "steam_appid.txt").read_text().strip() == "1234560" and "steam_appid.txt" in msg
-    assert "emu-appid-txt" not in by_key(await core.diagnose_game(e.id))
+    assert "emu-appid-txt" not in by_key(await core.fixing.diagnose_game(e.id))
 
 
 async def test_codex_ini_and_goldberg(core, tmp_path):
     e, root = install(core, tmp_path, {"Game/steam_api64.dll": b"MZ codex", "Game/steam_emu.ini":
                                        b"[Settings]\nAppId=0\nUserName=Player\n"},
                       log="\n=== 2026-10-10 10:00:00 Proton\n[S_API FAIL] SteamAPI_Init() failed\n")
-    f = by_key(await core.diagnose_game(e.id))["emu-codex-appid"]
-    await core.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
+    f = by_key(await core.fixing.diagnose_game(e.id))["emu-codex-appid"]
+    await core.fixing.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
     ini = (root / "Game" / "steam_emu.ini").read_text()
     assert "AppId=1234560" in ini and "UserName=Player" in ini
     assert list((root / "Game").glob("steam_emu.ini.ezgd-backup-*"))
@@ -72,8 +72,8 @@ async def test_codex_ini_and_goldberg(core, tmp_path):
 async def test_goldberg_appid(core, tmp_path):
     e, root = install(core, tmp_path, {"Game/steam_api64.dll": b"MZ Goldberg emu", "Game/steam_settings/x.txt": b""})
     (core.paths.logs / f"game-{e.id}.log").write_text("\n=== 2026-10-10 10:00:00 Proton\nNo appID found\n")
-    f = by_key(await core.diagnose_game(e.id))["emu-goldberg-appid"]
-    await core.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
+    f = by_key(await core.fixing.diagnose_game(e.id))["emu-goldberg-appid"]
+    await core.fixing.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
     assert (root / "Game" / "steam_settings" / "steam_appid.txt").read_text().strip() == "1234560"
 
 
@@ -81,15 +81,15 @@ async def test_emulator_in_the_wrong_folder(core, tmp_path):
     e, root = install(core, tmp_path, {"Engine/Steam/steam_api64.dll": b"MZ codex",
                                        "Engine/Steam/steam_emu.ini": b"AppId=1234560\n"},
                       exe="Game/Binaries/Win64/Game.exe", imports=("kernel32.dll", "steam_api64.dll"))
-    f = by_key(await core.diagnose_game(e.id))["emu-location"]
-    await core.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
+    f = by_key(await core.fixing.diagnose_game(e.id))["emu-location"]
+    await core.fixing.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
     w = root / "Game" / "Binaries" / "Win64"
     assert (w / "steam_api64.dll").read_bytes() == b"MZ codex" and (w / "steam_emu.ini").exists()
 
 
 async def test_creamapi_without_original_is_honest(core, tmp_path):
     e, _ = install(core, tmp_path, {"Game/steam_api64.dll": b"MZ", "Game/cream_api.ini": b"[config]\nappid=1234560\n"})
-    f = by_key(await core.diagnose_game(e.id))["emu-cream-original"]
+    f = by_key(await core.fixing.diagnose_game(e.id))["emu-cream-original"]
     assert f["fixable"] is False and f["fix"] is None
 
 
@@ -109,20 +109,20 @@ async def test_unapplied_fix_archive(core, tmp_path):
     fix.write_bytes(zip_bytes({"Game/OnlineFix64.dll": b"new fix dll", "Game/OnlineFix.ini": b"x=1"}))
     e.download_path = str(dl / "G.part1.rar")
     core.library.repo.update(e)
-    f = by_key(await core.diagnose_game(e.id))[f"fix-archive:{fix.name}"]
-    msg = await core.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
+    f = by_key(await core.fixing.diagnose_game(e.id))[f"fix-archive:{fix.name}"]
+    msg = await core.fixing.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
     assert (root / "Game" / "OnlineFix64.dll").read_bytes() == b"new fix dll" and "replaced" in msg
     [bdir] = list(root.glob(".ezgd-backup-*"))
     assert (bdir / "Game" / "OnlineFix64.dll").read_bytes() == b"old fix"
-    assert f"fix-archive:{fix.name}" not in by_key(await core.diagnose_game(e.id))      # applied now
+    assert f"fix-archive:{fix.name}" not in by_key(await core.fixing.diagnose_game(e.id))      # applied now
 
 
 async def test_crack_folder(core, tmp_path):
     e, root = install(core, tmp_path, {"Crack/steam_api64.dll": b"MZ cracked one", "Game/steam_api64.dll": b"MZ valve",
                                        "README.txt": b"Copy the contents of the Crack folder to the install dir"})
-    f = by_key(await core.diagnose_game(e.id))["crack-folder:Crack"]
+    f = by_key(await core.fixing.diagnose_game(e.id))["crack-folder:Crack"]
     assert f["confidence"] >= 0.85
-    await core.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
+    await core.fixing.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"])
     assert (root / "Game" / "steam_api64.dll").read_bytes() == b"MZ cracked one"
     assert any((b / "steam_api64.dll").read_bytes() == b"MZ valve" for b in (root / "Game").glob(".ezgd-backup-*"))
 
@@ -135,7 +135,7 @@ async def test_onlinefix_fix_repair_offered(core, tmp_path):
                       log="\n=== 2026-10-10 10:00:00 Proton\nno appID found\n=== exited with code 1 after 4s\n")
     e.game_id = "onlinefix:7"
     core.library.repo.update(e)
-    f = by_key(await core.diagnose_game(e.id))["onlinefix-fix-repair"]
+    f = by_key(await core.fixing.diagnose_game(e.id))["onlinefix-fix-repair"]
     assert f["fix"] == {"kind": "download_fix", "value": "0", "label": "Download and apply the Fix Repair"}
 
 
@@ -153,9 +153,9 @@ async def test_integrity_through_core(core, tmp_path):
     e = core.library.get(r["entry_id"])
     core.library.set_executable(e.id, tmp_path / "games" / "G" / "G" / "Game.exe")
     (tmp_path / "games" / "G" / "G" / "data.pak").unlink()
-    f = by_key(await core.diagnose_game(e.id))["integrity"]
+    f = by_key(await core.fixing.diagnose_game(e.id))["integrity"]
     assert f["fix"]["kind"] == "repair_files" and f["title"] == "1 game file(s) are missing or damaged"
-    msg = await core.apply_fix(e.id, "repair_files", "")
+    msg = await core.fixing.apply_fix(e.id, "repair_files", "")
     assert "Restored 1 file" in msg and (tmp_path / "games" / "G" / "G" / "data.pak").read_bytes() == b"P" * 4000
 
 
@@ -187,7 +187,7 @@ async def test_fix_my_game_end_to_end(core, tmp_path, monkeypatch):
         return [{"label": "Current setup", "overrides": {}, "outcome": "crashed", "detail": "x"},
                 {"label": "Start with DirectX 11", "overrides": {"launch_args": "-dx11"}, "outcome": "ran",
                  "detail": "kept running", "gen_id": None}]
-    monkeypatch.setattr(core, "run_trials", trials)
+    monkeypatch.setattr(core.fixing, "run_trials", trials)
     checks = []
 
     def second_check(entry_id, cand, n, cancel=None):         # the winner must pass twice
@@ -196,7 +196,7 @@ async def test_fix_my_game_end_to_end(core, tmp_path, monkeypatch):
         return {"label": cand["label"], "overrides": cand["overrides"], "outcome": "ran" if ok else "crashed",
                 "detail": "ok" if ok else "x"}
     monkeypatch.setattr(core.library, "run_trial", second_check)
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     # the repaired game is tested once as it is (root cause first), then the setups; the winner passes twice
     assert checks == ["Current setup", "Start with DirectX 11 (second check)"]
     assert v["status"] == "fixed" and v["kept"] == "Start with DirectX 11"
@@ -206,19 +206,19 @@ async def test_fix_my_game_end_to_end(core, tmp_path, monkeypatch):
     assert core.library.get(e.id).launch_args == "-dx11"
     steps = [p["step"] for n, p in events if n == "fixmygame"]
     assert steps[0] == "Checking the game" and "Testing" in steps
-    await core.undo_fix_my_game(e.id, v["before"])
+    await core.fixing.undo_fix_my_game(e.id, v["before"])
     assert core.library.get(e.id).launch_args == "" and (game / "data.pak").read_bytes() == b"P" * 4000
-    st = await core.record_outcome(e.id, False)
+    st = await core.fixing.record_outcome(e.id, False)
     assert st == {"games": 1, "fixed": 0, "rate": 0}
-    st = await core.record_outcome(e.id, True)                                       # latest answer counts
+    st = await core.fixing.record_outcome(e.id, True)                                       # latest answer counts
     assert st == {"games": 1, "fixed": 1, "rate": 100}
 
     async def nothing(entry_id, findings, generated=None, **_kw):
         return [{"label": "Current setup", "overrides": {}, "outcome": "crashed", "detail": "x"}]
-    monkeypatch.setattr(core, "run_trials", nothing)
+    monkeypatch.setattr(core.fixing, "run_trials", nothing)
     monkeypatch.setattr(core.library, "run_trial", lambda eid, cand, n, cancel=None: {
         "label": cand["label"], "overrides": cand["overrides"], "outcome": "crashed", "detail": "x"})
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "not_fixed" and v["reason"]
 
 
@@ -252,7 +252,7 @@ async def test_fix_my_game_finds_a_combination(core, tmp_path, monkeypatch):
                 "seconds": 45 if both else secs, "detail": "", "frames": True if both else None}
     monkeypatch.setattr(core.library, "run_trial", run_trial)
     monkeypatch.setattr(core, "ge_proton_status", lambda: _async({"newer_available": False}))
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed" and v["kept"] == "Use GE-Proton11-7 + Start with DirectX 11"
     got = core.library.get(e.id)
     assert got.proton_version == "GE-Proton11-7" and "-dx11" in got.launch_args
@@ -276,7 +276,7 @@ async def test_fix_my_game_keeps_a_working_setup_over_an_unknown_one(core, tmp_p
                 "detail": "", "stuck": True, "frames": None if other else False}
     monkeypatch.setattr(core.library, "run_trial", run_trial)
     monkeypatch.setattr(core, "ge_proton_status", lambda: _async({"newer_available": False}))
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "not_fixed" and not core.library.get(e.id).proton_version
     assert not any("second check" in c for c in checks)
 
@@ -304,10 +304,10 @@ async def test_fix_my_game_investigates_first_when_the_logs_say_little(core, tmp
 
     async def no_trials(*a, **k):
         return [{"label": "Current setup", "overrides": {}, "outcome": "exited", "detail": "x"}]
-    monkeypatch.setattr(core, "run_trials", no_trials)
+    monkeypatch.setattr(core.fixing, "run_trials", no_trials)
     tricks = []
     monkeypatch.setattr(core.library, "run_winetricks", lambda eid, verbs, wait=False: tricks.append(verbs) or 0)
-    await core.fix_my_game(e.id)
+    await core.fixing.fix_my_game(e.id)
     steps = [p["step"] for n, p in events if n == "fixmygame"]
     assert "Investigating" in steps and started[0] == "Current setup"
     assert tricks and tricks[0] == ["vcrun2022"]             # the investigation found the cause; it was repaired
@@ -335,8 +335,8 @@ async def test_fix_my_game_fixes_the_root_cause_instead_of_cycling_setups(core, 
         raise AssertionError("the setups list must not be needed")
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "run_winetricks", lambda eid, verbs, wait=False: installed.extend(verbs) or 0)
-    monkeypatch.setattr(core, "run_trials", no_broad_tests)
-    v = await core.fix_my_game(e.id)
+    monkeypatch.setattr(core.fixing, "run_trials", no_broad_tests)
+    v = await core.fixing.fix_my_game(e.id)
     assert installed == ["vcrun2022"]
     assert v["status"] == "fixed" and "Visual C++" in v["kept"]
     assert len(tests) == 3                                     # what does it do? → fixed → checked once more

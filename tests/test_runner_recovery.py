@@ -45,7 +45,7 @@ def test_steam_names_still_require_official_location(tmp_path):
 async def test_verified_runner_confirmed_before_switch(core, tmp_path, monkeypatch):
     eid = setup(core, tmp_path, monkeypatch)
     calls = fake_trials(core, monkeypatch, lambda *_: True)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert result["status"] == "trying", result
     assert len(calls) >= 2 and all(ov == {"proton_version": "Proton - Experimental"} for ov in calls)
     assert core.library.get(eid).proton_version == "Proton - Experimental"
@@ -54,7 +54,7 @@ async def test_verified_runner_confirmed_before_switch(core, tmp_path, monkeypat
 async def test_unverified_runner_still_diagnoses(core, tmp_path, monkeypatch):
     eid = setup(core, tmp_path, monkeypatch, official=False)
     calls = fake_trials(core, monkeypatch, lambda *_: True)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert not calls and result["status"] == "not_fixed", result
     assert "widget_runtime.dll" in result["reason"]
     assert result["analysis"]["load_failures"][0]["dll"] == "widget_runtime.dll"
@@ -64,7 +64,7 @@ async def test_unverified_runner_still_diagnoses(core, tmp_path, monkeypatch):
 async def test_loader_failure_overrules_false_menu(core, tmp_path, monkeypatch):
     eid = setup(core, tmp_path, monkeypatch)
     calls = fake_trials(core, monkeypatch, lambda *_: (True, ERROR))
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert result["status"] == "not_fixed", result
     assert "widget_runtime.dll" in result["reason"]
     assert len(calls) > 1 and all(ov["proton_version"] == "Proton - Experimental" for ov in calls)
@@ -89,7 +89,7 @@ def test_dynamic_dependencies_are_discovered_without_loading(tmp_path):
 async def test_retry_settings_keep_the_verified_runner(core, tmp_path, monkeypatch):
     eid = setup(core, tmp_path, monkeypatch)
     calls = fake_trials(core, monkeypatch, lambda _, ov, n: n > 1 and len(ov) > 1)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert len(calls) >= 3 and all(ov["proton_version"] == "Proton - Experimental" for ov in calls)
     assert result["status"] == "trying", result
     assert core.library.get(eid).proton_version == "Proton - Experimental"
@@ -104,7 +104,7 @@ async def test_multiple_verified_tools_prioritize_missing_library(core, tmp_path
     folder.mkdir(parents=True)
     (folder / "widget_runtime.dll").touch()
     calls = fake_trials(core, monkeypatch, lambda _, ov, n: ov["proton_version"] != other.name)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert calls[0]["proton_version"] == other.name
     assert result["status"] == "trying", result
     assert core.library.get(eid).proton_version == "Proton - Experimental"
@@ -115,7 +115,7 @@ async def test_default_custom_runner_recovers_without_changing_global_default(co
     core.library.update(eid, proton_version=None)
     core.settings.set("proton_version", "Community Latest")
     calls = fake_trials(core, monkeypatch, lambda *_: True)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert result["status"] == "trying" and len(calls) >= 2
     assert all(ov["proton_version"] == "Proton - Experimental" for ov in calls)
     assert core.settings.settings.proton_version == "Community Latest"
@@ -125,6 +125,6 @@ async def test_default_custom_runner_recovers_without_changing_global_default(co
 async def test_unstable_runner_change_is_not_saved(core, tmp_path, monkeypatch):
     eid = setup(core, tmp_path, monkeypatch)
     calls = fake_trials(core, monkeypatch, lambda _, ov, n: n == 1)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert len(calls) > 2 and not result["applied"]
     assert core.library.get(eid).proton_version == "Community Latest"

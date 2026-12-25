@@ -69,9 +69,9 @@ async def deep_run(core, tmp_path, monkeypatch):
         return dict(cand, outcome="crashed", progress=["graphics started"], detail="test", seconds=1)
     monkeypatch.setattr(core.library, "trial_candidates", candidates)
     monkeypatch.setattr(core.library, "run_trial", trial)
-    result = await core.fix_my_game(e.id, symptom="no_start", mode="deep")
+    result = await core.fixing.fix_my_game(e.id, symptom="no_start", mode="deep")
     assert result["status"] == "not_fixed"
-    history = core.repair_history(e.id)
+    history = core.fixing.repair_history(e.id)
     assert script_repair.SUPER_DEEP_READY and history["benchmark"]["after_deep"]["cases"] == 0
     assert history["recent"][-1]["deep_trials"]
     return e, root
@@ -95,17 +95,17 @@ async def test_end_to_end_skip_and_measure(core, tmp_path, monkeypatch):
         return [dict(label=arg, overrides={"launch_args": arg}) for arg in ("-dx11", "-windowed")]
     monkeypatch.setattr(core.library, "trial_candidates", choices)
     calls = fake_trials(core, monkeypatch, lambda d, ov, n: ov.get("launch_args") == "-windowed")
-    result = await core.fix_my_game(e.id, symptom="no_start", mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, symptom="no_start", mode="super_deep")
     assert result["status"] == "fixed"
     assert len(prompts) == 1 and "outcome=crashed" in prompts[0] and "setup=same" in prompts[0]
     assert calls == [{}, {"launch_args": "-windowed"}, {"launch_args": "-windowed"}]
     assert result["analysis"]["skipped_deep"] == 1
     def metrics():
-        return core.repair_history(e.id)["benchmark"]["after_deep"]
+        return core.fixing.repair_history(e.id)["benchmark"]["after_deep"]
     assert metrics()["pending"] == 1 and metrics()["confirmed"] == 0
-    await core.record_outcome(e.id, True, attempt=result["attempt"])
+    await core.fixing.record_outcome(e.id, True, attempt=result["attempt"])
     assert metrics()["rate"] == 100
-    core._update_attempt(result["attempt"], "rolled_back", True)
+    core.fixing._update_attempt(result["attempt"], "rolled_back", True)
     assert metrics()["rate"] == 0
 
 
@@ -127,7 +127,7 @@ async def test_brain_can_retry_or_abstain(core, tmp_path, monkeypatch, advice, c
 
     monkeypatch.setattr(brain_runtime, "request", request)
     calls = fake_trials(core, monkeypatch, lambda d, ov, n: ov.get("launch_args") == "-dx11")
-    result = await core.fix_my_game(e.id, symptom="no_start", mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, symptom="no_start", mode="super_deep")
     assert result["status"] == "fixed"
     if advice is None:
         assert not prompts
@@ -154,7 +154,7 @@ async def test_skip_single_still_allows_combination(core, tmp_path, monkeypatch)
         dict(label=arg, overrides={"launch_args": arg}) for arg in ("-dx11", "-windowed")])
     calls = fake_trials(core, monkeypatch, lambda d, ov, n:
                         all(arg in ov.get("launch_args", "") for arg in ("-dx11", "-windowed")))
-    result = await core.fix_my_game(e.id, symptom="no_start", mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, symptom="no_start", mode="super_deep")
     assert result["status"] == "fixed"
     assert {"launch_args": "-dx11"} not in calls
     assert sum("-dx11" in call.get("launch_args", "") for call in calls) >= 2

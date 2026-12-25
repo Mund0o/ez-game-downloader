@@ -51,7 +51,7 @@ async def test_locked_fallback_and_missing_models(core, monkeypatch):
     assert not core.brain.root.exists()
     calls, _ = downloads(core, monkeypatch)
     with pytest.raises(SourceError, match="Install what is needed"):
-        await core.fix_my_game(123, mode="super_deep")
+        await core.fixing.fix_my_game(123, mode="super_deep")
     with pytest.raises(SourceError):
         await core.set_setting("brain_enabled", True)
     assert not calls
@@ -70,7 +70,7 @@ async def test_locked_fallback_and_missing_models(core, monkeypatch):
         path = core.brain.package / asset.name
         path.unlink()
         with pytest.raises(SourceError, match="Install"):
-            await core.fix_my_game(123, mode="super_deep")
+            await core.fixing.fix_my_game(123, mode="super_deep")
         await core.brain_control("install")
     assert len(calls) == 6
 
@@ -112,7 +112,7 @@ async def test_interrupt_install(core, monkeypatch, pause):
     elif pause == "launch":
         await asyncio.to_thread(core.library.before_play)
     else:
-        async with core._testing(123):
+        async with core.fixing._testing(123):
             with pytest.raises(SourceError, match="game check"):
                 await core.brain_control("install")
     result = await asyncio.wait_for(job, 3)
@@ -268,8 +268,8 @@ def test_live_super_deep_page(ui, qtbot, tmp_path, monkeypatch):
     async def cancel():
         stop.set()
 
-    monkeypatch.setattr(core, "fix_my_game", check)
-    monkeypatch.setattr(core, "cancel_trials", cancel)
+    monkeypatch.setattr(core.fixing, "fix_my_game", check)
+    monkeypatch.setattr(core.fixing, "cancel_trials", cancel)
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
     dlg.symptom.setCurrentIndex(dlg.symptom.findData("no_sound"))
     qtbot.waitUntil(lambda: not dlg.busy.isVisibleTo(dlg.tabs.widget(0)))
@@ -347,7 +347,7 @@ async def test_super_deep_runs_ranked_test_and_stops_worker_first(core, tmp_path
                          for i, text in enumerate(body["input"])]}
 
     monkeypatch.setattr(brain_runtime, "request", request)
-    outcome = await core.fix_my_game(e.id, symptom="no_sound", mode="super_deep")
+    outcome = await core.fixing.fix_my_game(e.id, symptom="no_sound", mode="super_deep")
     assert seen and seen[0] == brain.MINI
     assert outcome["analysis"]["brain"][0]["selected"]
     assert_no_component_names([outcome["steps"], outcome["analysis"]["brain"], outcome["share"]])

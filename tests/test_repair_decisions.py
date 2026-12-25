@@ -31,11 +31,11 @@ async def test_verification(core, tmp_path, monkeypatch, case):
         return dict(cand, outcome="ran", seconds=45, stuck=stuck, frames=not stuck,
                     picture="black" if stuck else "menu", detail="black" if stuck else "menu")
 
-    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    monkeypatch.setattr(core.fixing, "diagnose_game", diagnosis)
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "run_winetricks", installer)
     monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **k: [])
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert (v["status"] == "fixed") == (case == "working")
     if case in ("exception", "nonzero"):
         assert v["failures"] and not v["applied"] and not core.play._followups()
@@ -55,9 +55,9 @@ async def test_followup(core, tmp_path, monkeypatch):
             core.play._game_exited(e.id, code, seconds)
         assert records == expected and bool(core.play._followups()) == (not expected)
     core.play._expect_followup(e.id, "a change")
-    await core.record_outcome(e.id, False)
+    await core.fixing.record_outcome(e.id, False)
     core.play._game_exited(e.id, 0, 300)
-    assert core.fix_stats()["fixed"] == 0
+    assert core.fixing.fix_stats()["fixed"] == 0
 
 
 @pytest.mark.parametrize("case", ["single", "second", "pair", "stuck", "flaky", "none"])
@@ -83,10 +83,10 @@ async def test_repair_search(core, tmp_path, monkeypatch, case):
         return dict(cand, outcome="ran" if ok or stuck else "crashed", seconds=45 if ok or stuck else 2,
                     stuck=stuck, picture="black" if stuck else "menu" if ok else None, frames=ok, detail="test")
 
-    monkeypatch.setattr(core, "diagnose_game", diagnosis)
+    monkeypatch.setattr(core.fixing, "diagnose_game", diagnosis)
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "trial_candidates", lambda *a, **k: cands)
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     saved = core.library.get(e.id).launch_args
     if case == "none":
         assert v["status"] == "not_fixed" and not saved
@@ -98,11 +98,11 @@ async def test_repair_search(core, tmp_path, monkeypatch, case):
 
 async def test_config_undo(core, tmp_path):
     e, root = install(core, tmp_path, {"a.ini": b"original", "b.ini": b"old"})
-    core._config_undo = {e.id: (1, {})}
+    core.fixing._config_undo = {e.id: (1, {})}
     for name in ("a.ini", "b.ini"):
-        await core.apply_fix(e.id, "write_file", json.dumps({"path": str(root / name), "content": "new"}))
+        await core.fixing.apply_fix(e.id, "write_file", json.dumps({"path": str(root / name), "content": "new"}))
     (root / "b.ini").write_text("player edit")
-    assert "b.ini" in await core.undo_fix_my_game(e.id, {"at": 1})
+    assert "b.ini" in await core.fixing.undo_fix_my_game(e.id, {"at": 1})
     assert (root / "a.ini").read_bytes() == b"original"
     assert (root / "b.ini").read_text() == "player edit"
     assert not repairs.passed(dict(outcome="ran", picture="black"))
@@ -129,8 +129,8 @@ async def test_slow_game_gets_long_confirmation(core, tmp_path, monkeypatch):
                     picture="menu" if seconds >= 60 else "unknown", detail="starting")
 
     monkeypatch.setattr(core.library, "run_trial", trial)
-    async with core._testing(e.id):
-        results = await core._run_candidates(e.id, [dict(label="one", overrides={"launch_args": "-windowed"})],
+    async with core.fixing._testing(e.id):
+        results = await core.fixing._run_candidates(e.id, [dict(label="one", overrides={"launch_args": "-windowed"})],
                                              stop_on_success=True)
     assert results[0]["confirmed"]
     assert calls == [45, core.PATIENT_SECONDS, core.PATIENT_SECONDS]
@@ -191,19 +191,19 @@ async def test_attempt_history_and_feedback(core, tmp_path, monkeypatch):
                 "confidence": 0.9, "fixable": True, "explanation": "A display problem",
                 "fix": {"kind": "launch_args", "value": "-windowed", "label": "Launch in a window"}}]}
 
-    monkeypatch.setattr(core, "diagnose_game", diagnosis)
-    first = await core.fix_my_game(e.id, "black_screen", test=False)
+    monkeypatch.setattr(core.fixing, "diagnose_game", diagnosis)
+    first = await core.fixing.fix_my_game(e.id, "black_screen", test=False)
     assert first["status"] == "changed" and "A display problem" in " ".join(first["steps"])
-    assert "No feedback" in core.repair_history(e.id)["statistics"][0]
-    await core.record_outcome(e.id, True, attempt=first["attempt"])
-    history = core.repair_history(e.id)
+    assert "No feedback" in core.fixing.repair_history(e.id)["statistics"][0]
+    await core.fixing.record_outcome(e.id, True, attempt=first["attempt"])
+    history = core.fixing.repair_history(e.id)
     assert "1/1" in history["statistics"][0] and "Verified by player" in reports.history_text(history["recent"])
-    second = await core.fix_my_game(e.id, "black_screen", test=False)
+    second = await core.fixing.fix_my_game(e.id, "black_screen", test=False)
     assert second["status"] == "nothing"
     with pytest.raises(SourceError):
-        await core.record_outcome(e.id, False, attempt=first["attempt"])
-    assert core.fix_stats()["rate"] == 100
-    assert "2 attempts" in core.repair_history(e.id)["statistics"][0]
+        await core.fixing.record_outcome(e.id, False, attempt=first["attempt"])
+    assert core.fixing.fix_stats()["rate"] == 100
+    assert "2 attempts" in core.fixing.repair_history(e.id)["statistics"][0]
 
 
 def test_only_confirmed_feedback_counts_in_percentages():
@@ -221,10 +221,10 @@ async def test_backup_failure_prevents_install(core, tmp_path, monkeypatch):
     def failed(entry):
         raise OSError("No space left")
 
-    monkeypatch.setattr(core, "_protect_saves", failed)
+    monkeypatch.setattr(core.fixing, "_protect_saves", failed)
     monkeypatch.setattr(core.library, "run_winetricks", lambda *a, **k: calls.append(a))
     with pytest.raises(OSError):
-        await core.apply_trial(e.id, {"winetricks": ["vcrun2022"]})
+        await core.fixing.apply_trial(e.id, {"winetricks": ["vcrun2022"]})
     assert not calls and not core.play._followups()
 
 
@@ -235,7 +235,7 @@ async def test_late_crash_does_not_win_a_followup(core, tmp_path, monkeypatch):
     pending = core.play._followups()[str(e.id)]
     monkeypatch.setattr(crashes, "capture", lambda *args, **kwargs: {"code": 0, "kind": "crash", "played": 150})
     await core.play._after_play(e.id, 0, 150, follow=pending)
-    assert core.fix_stats()["rate"] == 0
+    assert core.fixing.fix_stats()["rate"] == 0
 
 
 def test_report_dialog_preview_matches_saved_text(qtbot, tmp_path, monkeypatch):
@@ -266,7 +266,7 @@ async def test_undo_preserves_a_newer_launch_setting(core, tmp_path):
     core.library.update(e.id, launch_args="-dx11")
     before["after"] = repairs.launch_settings(core.library.get(e.id))
     core.library.update(e.id, launch_args="-dx12")
-    assert "launch args" in await core.undo_fix_my_game(e.id, before)
+    assert "launch args" in await core.fixing.undo_fix_my_game(e.id, before)
     assert core.library.get(e.id).launch_args == "-dx12"
 
 
@@ -277,14 +277,14 @@ async def test_skip_noop_and_isolate_cancellation(core, tmp_path, monkeypatch):
     core.library.update(e.id, launch_args="-dx11")
     cands = [dict(label="DX11", overrides={"launch_args": "-dx11"})]
     monkeypatch.setattr(core.library, "run_trial", lambda *a: pytest.fail("unchanged setting was tested"))
-    async with core._testing(e.id):
-        assert not await core._run_candidates(e.id, cands, stop_on_success=True)
+    async with core.fixing._testing(e.id):
+        assert not await core.fixing._run_candidates(e.id, cands, stop_on_success=True)
         with pytest.raises(SourceError):
-            await asyncio.create_task(core.investigate(e.id))
-        await core.cancel_trials()
-        assert core._trial_cancel.is_set()
-    async with core._testing(e.id):
-        assert not core._trial_cancel.is_set()
+            await asyncio.create_task(core.fixing.investigate(e.id))
+        await core.fixing.cancel_trials()
+        assert core.fixing._trial_cancel.is_set()
+    async with core.fixing._testing(e.id):
+        assert not core.fixing._trial_cancel.is_set()
 
 
 def test_config_transaction_rolls_back_on_failure(tmp_path):
@@ -328,5 +328,5 @@ async def test_learning_counts_failures_and_does_not_trigger_an_install(core, tm
     core.play._apply_learning(e, [finding])
     assert finding["confidence"] > 0.7
     applied = []
-    await core._auto_repair(e.id, [finding], applied, lambda *a: pytest.fail("triggered an install"), "testing")
+    await core.fixing._auto_repair(e.id, [finding], applied, lambda *a: pytest.fail("triggered an install"), "testing")
     assert not applied

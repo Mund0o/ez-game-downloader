@@ -46,7 +46,7 @@ async def test_fallback_reaches_mod_isolation(core, tmp_path, monkeypatch):
     mod.parent.mkdir(parents=True, exist_ok=True)
     mod.write_bytes(b"demo")
     calls = fake_trials(core, monkeypatch, lambda copy, *_: not (copy / "Game/Mods/addon.dll").exists())
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert result["analysis"]["conflict"] == ["Game/Mods/addon.dll"]
     assert all(c["proton_version"] == "Proton - Experimental" for c in calls)
     assert mod.is_file() and core.library.get(eid).proton_version == "Community Latest"
@@ -130,7 +130,7 @@ async def test_investigates_only_matching_topics_once(core, tmp_path, monkeypatc
         checked.append(topic)
         return refs.REFERENCES[topic]
     monkeypatch.setattr(core.brain, "reference", lookup)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert checked == ["loader-126"]
     assert result["analysis"]["hypotheses"]
     assert result["analysis"]["observations"][-1]["repeated"]
@@ -188,12 +188,12 @@ async def test_effective_setups_and_resume(core, tmp_path, monkeypatch):
     monkeypatch.setattr(Session, "follow", no_suggestions)
     repair_state.write(core.paths.data / "diagnosis" / "super-deep.json", {"launches": 4})
     calls = fake_trials(core, monkeypatch, lambda *_: (False, ERROR))
-    first = await core.fix_my_game(e.id, mode="super_deep")
+    first = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert first["analysis"]["reviews"] and first["analysis"]["budget"] == 4
     attempted = list(calls[1:])
     assert len(attempted) == 2
     calls.clear()
-    again = await core.fix_my_game(e.id, mode="super_deep")
+    again = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert again["analysis"]["resumed"] == 2
     assert calls[0] == {} and all(c not in attempted for c in calls[1:])
     assert len(calls) == 3 and not again["applied"]
@@ -222,7 +222,7 @@ async def test_new_error_inherits_only_compatible_changes(core, tmp_path, monkey
         return False, "VK_ERROR_DEVICE_LOST"
 
     calls = fake_trials(core, monkeypatch, simulated)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["analysis"]["branches"][0]["failure"][0] == "graphics"
     assert result["applied"] and len([c for c in calls if len(c) == 2]) >= 2
     assert len(calls[2]) == 2
@@ -252,7 +252,7 @@ async def test_one_installer_failure_does_not_repeat_for_graphics_option(core, t
     monkeypatch.setattr(Session, "candidates", candidates)
     monkeypatch.setattr(Session, "follow", no_suggestions)
     monkeypatch.setattr(core.library, "run_trial", trial)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert len(count) == 1 and not result["applied"]
     assert result["analysis"]["installer_failures"][0]["reason"] == "installer status 67"
 
@@ -278,11 +278,11 @@ async def test_fallback_only_persists_after_verification_and_can_be_undone(core,
             return False, "Invalid width in settings.json"
         return True
     calls = fake_trials(core, monkeypatch, outcome)
-    result = await core.fix_my_game(eid, mode="super_deep")
+    result = await core.fixing.fix_my_game(eid, mode="super_deep")
     assert result["status"] == "trying" and len(calls) >= 3
     assert core.library.get(eid).proton_version == "Proton - Experimental"
     assert "1280" in target.read_text()
-    await core.undo_fix_my_game(eid, result["before"])
+    await core.fixing.undo_fix_my_game(eid, result["before"])
     assert target.read_bytes() == old and core.library.get(eid).proton_version == "Community Latest"
 
 
@@ -328,7 +328,7 @@ async def test_unresolved_load_and_different_crash_are_both_retained(core, tmp_p
             return False, "Fatal error in renderer"
         return False, ERROR
     calls = fake_trials(core, monkeypatch, simulated)
-    verdict = await core.fix_my_game(eid, mode="super_deep")
+    verdict = await core.fixing.fix_my_game(eid, mode="super_deep")
     analysis = verdict["analysis"]
     assert verdict["status"] == "not_fixed" and not verdict["applied"]
     assert "widget_runtime.dll" in verdict["reason"] and "different failure" in verdict["reason"]

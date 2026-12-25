@@ -25,11 +25,11 @@ async def repaired(core, tmp_path, monkeypatch):  # noqa: F811
         return dict(cand, outcome="ran" if ok else "crashed", seconds=45 if ok else 2, stuck=False,
                     picture="menu" if ok else None, frames=ok, detail="test")
     with monkeypatch.context() as m:
-        m.setattr(core, "diagnose_game", diagnosis)
+        m.setattr(core.fixing, "diagnose_game", diagnosis)
         m.setattr(core.library, "run_trial", trial)
         m.setattr(core.library, "trial_candidates", lambda *a, **k: [
             dict(label="current", overrides={}), dict(label="DX11", overrides={"launch_args": "-dx11"})])
-        v = await core.fix_my_game(e.id)
+        v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed" and core.library.get(e.id).launch_args == "-dx11"
     e.attempt = v["attempt"]
     return e
@@ -42,7 +42,7 @@ async def ends(core, e, code, played):  # noqa: F811
 
 
 def row(core, e):  # noqa: F811
-    return core.repair_history(e.id)["recent"][-1]
+    return core.fixing.repair_history(e.id)["recent"][-1]
 
 
 async def test_a_repair_that_fails_at_once_is_undone(core, repaired):  # noqa: F811
@@ -61,11 +61,11 @@ async def test_not_undone_when(core, repaired, monkeypatch, why):  # noqa: F811
         want = "-dx11 -novid"
         core.library.update(e.id, launch_args=want)
     elif why == "player said it works":
-        core._update_attempt(e.attempt, "player", True)
+        core.fixing._update_attempt(e.attempt, "player", True)
     elif why == "running again":
         monkeypatch.setattr(core.library, "is_running", lambda _i: True)
     elif why == "a test is running":
-        monkeypatch.setattr(core, "_testing_task", object())
+        monkeypatch.setattr(core.fixing, "_testing_task", object())
     elif why == "newer repair":
         core.play._expect_followup(e.id, "another change")
         d = core.play._followups()

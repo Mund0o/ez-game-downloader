@@ -111,18 +111,18 @@ async def test_core_end_to_end(app_paths, tmp_path):
         (g / "U_Data" / "boot.config").write_text("gfx-enable-native-gfx-jobs=1\n")
         e = core.library.import_folder("U", g)
         core.library.set_executable(e.id, g / "U.exe")
-        d = await core.diagnose_game(e.id, "crash_later")
+        d = await core.fixing.diagnose_game(e.id, "crash_later")
         gen = {x["gen_id"]: x for x in d["generated"]}
         assert "unity:gfx-jobs-off" in gen and "renderer:Unity:-force-vulkan" in gen
         assert "You reported: crashes after a while" in d["summary"]
         cands = core.library.trial_candidates(e.id, d["findings"], d["generated"])
         assert any(c.get("generated") for c in cands)
-        msg = await core.apply_trial(e.id, gen["unity:gfx-jobs-off"]["overrides"], "unity:gfx-jobs-off",
+        msg = await core.fixing.apply_trial(e.id, gen["unity:gfx-jobs-off"]["overrides"], "unity:gfx-jobs-off",
                                      ["symptom:crash_later"])
         assert "boot.config.ezgd-backup-" in msg and "native-gfx-jobs=0" in (g / "U_Data" / "boot.config").read_text()
         learned = fixgen.load_learned(core.library.learned_path)
         assert learned[-1]["gen_id"] == "unity:gfx-jobs-off" and learned[-1]["engine"] == "Unity"
-        msg = await core.apply_trial(e.id, gen["renderer:Unity:-force-vulkan"]["overrides"])
+        msg = await core.fixing.apply_trial(e.id, gen["renderer:Unity:-force-vulkan"]["overrides"])
         assert core.library.get(e.id).launch_args == "-force-vulkan"
     finally:
         await core.shutdown()

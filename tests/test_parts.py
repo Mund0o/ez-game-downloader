@@ -169,9 +169,9 @@ async def test_nothing_uses_the_game_before_every_part_is_in(core, tmp_path):
     await wait_for(lambda: _entry(core).setup.get("state") == "waiting_parts"
                    and "missing part 2" in _entry(core).setup["text"])
     e = _entry(core)
-    for use in (lambda: core.diagnose_game(e.id), lambda: core.fix_my_game(e.id), lambda: core.investigate(e.id),
-                lambda: core.run_trials(e.id, []), lambda: core.library_call("launch", e.id, True),
-                lambda: core.library_call("diagnose", e.id), lambda: core.apply_fix(e.id, "proton", "x"),
+    for use in (lambda: core.fixing.diagnose_game(e.id), lambda: core.fixing.fix_my_game(e.id), lambda: core.fixing.investigate(e.id),
+                lambda: core.fixing.run_trials(e.id, []), lambda: core.library_call("launch", e.id, True),
+                lambda: core.library_call("diagnose", e.id), lambda: core.fixing.apply_fix(e.id, "proton", "x"),
                 lambda: core.extract_entry(e.id, str(folder / "G.part1.rar"))):
         with pytest.raises(SourceError, match="part"):
             await use()

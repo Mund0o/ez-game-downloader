@@ -31,7 +31,7 @@ def test_finish_setup_walks_to_play(ui, qtbot, tmp_path):
     assert not couch._paint_failed
     page.focus = 0
     couch.command("a")                                           # the next step: the app picks Game.exe itself
-    qtbot.waitUntil(lambda: core.library.get(e.id).executable, timeout=5000)
+    qtbot.waitUntil(lambda: bool(core.library.get(e.id).executable), timeout=5000)
     win._reload_library()
     qtbot.waitUntil(lambda: couch.ready(next(x for x in couch.entries if x.id == e.id)), timeout=5000)
     steps, nxt = page.steps()
@@ -90,7 +90,7 @@ def test_fix_my_game_testing_can_be_stopped(ui, qtbot, tmp_path, monkeypatch):
 
     async def cancel():
         stopped.append(1)
-    monkeypatch.setattr(core, "cancel_trials", cancel)
+    monkeypatch.setattr(core.fixing, "cancel_trials", cancel)
     from ezgd.ui.couch import Overlay
     couch.overlay = Overlay("Fixing…", "", busy=True, tag=f"fixing:{e.id}", progress=0.3,
                             cancel=lambda: couch._stop_fix(entry), buttons=[("■  Stop testing",
@@ -117,8 +117,8 @@ def test_controller_diagnosis_menu_and_report(ui, qtbot, tmp_path, monkeypatch):
         return {"recent": [{"id": "1", "at": 1, "status": "trying", "symptom": "controller",
                             "report": "\n".join(str(i) for i in range(30))}]}
 
-    monkeypatch.setattr(core, "fix_my_game", repair)
-    monkeypatch.setattr(core, "game_repair_history", history)
+    monkeypatch.setattr(core.fixing, "fix_my_game", repair)
+    monkeypatch.setattr(core.fixing, "game_repair_history", history)
     couch.fix_game(entry)
     couch.overlay.focus = next(i for i, row in enumerate(couch.overlay.buttons) if "gamepad" in row[0])
     couch.command("a")

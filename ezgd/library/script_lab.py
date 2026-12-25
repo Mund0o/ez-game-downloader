@@ -10,16 +10,16 @@ from ezgd.library import code_lab, code_repair, repair_state, script_repair, sou
 def active(session):
     settings = session.core.settings.settings
     return (script_repair.SUPER_DEEP_READY and settings.brain_code_repairs and settings.brain_enabled
-            and session.core.brain.idle() and not session.core._trial_cancel.is_set()
+            and session.core.brain.idle() and not session.core.fixing._trial_cancel.is_set()
             and time.monotonic() < session.deadline)
 
 
 def recalled(session, trace):
-    path = session.core._state_file(session.eid, "verified-code")
+    path = session.core.fixing._state_file(session.eid, "verified-code")
     prior = repair_state.read(path)
     if prior.get("trace") != trace.key or prior.get("binary") != session.binary:
         return
-    for row in reversed(session.core.repair_history(session.eid)["recent"]):
+    for row in reversed(session.core.fixing.repair_history(session.eid)["recent"]):
         if row.get("id") == prior.get("attempt"):
             if (row.get("confirmed_setup") is True and row.get("player") is True
                     and not row.get("rolled_back") and not row.get("observed_issues")
@@ -37,7 +37,7 @@ async def replay(session, trace, patch):
                  else "Reproducing the script error offline")
     generation = session.core.brain.generation
     stopped = threading.Event()
-    cancelled = session.core._trial_cancel
+    cancelled = session.core.fixing._trial_cancel
 
     class Stop:
         # Steam can start a game through a separate process. Check its marker
@@ -92,13 +92,13 @@ class PendingEdit:
         session.guard()
         attempt = tx.record["attempt"]
         follow = core.play._followups().get(str(eid), {})
-        recent = core.repair_history(eid)["recent"]
+        recent = core.fixing.repair_history(eid)["recent"]
         if (not active(session) or core.brain.generation != self.generation or not attempt
                 or not recent or recent[-1].get("id") != attempt or recent[-1].get("code_repair") != patch.rule
                 or recent[-1].get("status") not in ("fixed", "trying")
-                or core._attempt != attempt or follow.get("attempt") != attempt
+                or core.fixing._attempt != attempt or follow.get("attempt") != attempt
                 or "script_patch" not in follow.get("keys", [])
-                or repair_state.read(core._state_file(eid, "watch")).get("attempt") != attempt):
+                or repair_state.read(core.fixing._state_file(eid, "watch")).get("attempt") != attempt):
             raise ValueError("Testing stopped or tracking is unavailable.")
         # No awaits between the last checks, backup and atomic replacement.
         try:
@@ -109,7 +109,7 @@ class PendingEdit:
             raise
         if patch.rule == "generated-guard":
             try:
-                repair_state.write(core._state_file(eid, "verified-code"), dict(
+                repair_state.write(core.fixing._state_file(eid, "verified-code"), dict(
                     binary=session.binary, trace=self.trace.key, expression=patch.new, attempt=attempt))
             except OSError:
                 session.report["notes"].append("Could not save the script recipe.")
@@ -174,11 +174,11 @@ async def investigate(session, trace):
                 if not active(session) or session.core.brain.generation != generation:
                     return
                 core = session.core
-                tx = script_repair.Transaction(core.paths.data, session.entry, core._attempt)
-                core._pending_code = PendingEdit(session, trace, patch, tx, generation)
+                tx = script_repair.Transaction(core.paths.data, session.entry, core.fixing._attempt)
+                core.fixing._pending_code = PendingEdit(session, trace, patch, tx, generation)
                 session.report["code_repair"] = patch.rule
                 notes.insert(0, "Verified offline · " + patch.preview)
                 return tx.path.name
     except (OSError, ValueError, SyntaxError, RecursionError, OverflowError):
-        session.core._check_stop()
+        session.core.fixing._check_stop()
         notes.append("The offline script check could not finish. No generated repair was kept.")

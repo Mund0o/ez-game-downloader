@@ -1653,7 +1653,7 @@ class LibraryPage(QWidget):
                     except RuntimeError:
                         pass
                     self.actions.fail("Could not apply the fix", exc)
-                self.bridge.call(self.bridge.core.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"]), done,
+                self.bridge.call(self.bridge.core.fixing.apply_fix(e.id, f["fix"]["kind"], f["fix"]["value"]), done,
                                  failed, owner=self)
             btn.clicked.connect(run)
             try:

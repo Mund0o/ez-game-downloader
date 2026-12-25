@@ -2727,7 +2727,7 @@ class _Couch(OwnAppId):
                          "Repairs what is certain and test-starts the game"))
             rows.append(("Close", self._close_overlay, "ghost", ""))
             self.menu(f"What's wrong with {e.title}", rows, text=d.get("summary") or "")
-        self.bridge.call(self.bridge.core.diagnose_game(e.id), got,
+        self.bridge.call(self.bridge.core.fixing.diagnose_game(e.id), got,
                          lambda err: self.message("Could not look at the game", str(err)), owner=self)
 
     def _finding(self, e, f: dict) -> None:
@@ -2743,7 +2743,7 @@ class _Couch(OwnAppId):
         elif fix and fix.get("kind") != "command":
             def apply() -> None:
                 self.busy("Applying the fix…", fix["label"])
-                self.bridge.call(self.bridge.core.apply_fix(e.id, fix["kind"], fix["value"]),
+                self.bridge.call(self.bridge.core.fixing.apply_fix(e.id, fix["kind"], fix["value"]),
                                  lambda msg: (self._close_overlay(), self.toasts.show("Fix applied", str(msg or
                                                                                          fix["label"]), "success")),
                                  lambda err: self.message("Could not apply the fix", str(err)), owner=self)
@@ -3098,20 +3098,20 @@ class _Couch(OwnAppId):
             latest = recent[-1] if recent else {}
             if (latest.get("status") in ("trying", "fixed", "changed") or latest.get("verify_play")) and "player" not in latest:
                 def feedback(worked):
-                    self.bridge.call(self.bridge.core.record_outcome(e.id, worked, attempt=latest["id"]),
+                    self.bridge.call(self.bridge.core.fixing.record_outcome(e.id, worked, attempt=latest["id"]),
                                      lambda _: self._repair_history(e), fail, owner=self)
                 rows.extend([("It works in gameplay", lambda: feedback(True), "primary"),
                              ("Still broken", lambda: feedback(False), "ghost")])
             if data.get("script_undo"):
                 rows.append(("Undo last script repair", lambda: self.show_overlay(
                     "Restore original scripts?", "Later edits are preserved.",
-                    [("Undo", lambda: self.bridge.call(self.bridge.core.undo_script_repair(e.id),
+                    [("Undo", lambda: self.bridge.call(self.bridge.core.fixing.undo_script_repair(e.id),
                                                        lambda msg: self.message("Undo", msg), fail, owner=self),
                       "primary"), ("Cancel", lambda: show(data), "ghost")]), "ghost"))
             if data.get("undo"):
                 rows.append(("Undo last settings change", lambda: self.show_overlay(
                     "Restore previous settings?", "Later player edits are preserved.",
-                    [("Undo", lambda: self.bridge.call(self.bridge.core.undo_last_repair(e.id),
+                    [("Undo", lambda: self.bridge.call(self.bridge.core.fixing.undo_last_repair(e.id),
                                                        lambda msg: self.message("Undo", msg), fail, owner=self),
                       "primary"), ("Cancel", lambda: show(data), "ghost")]), "ghost"))
 
@@ -3145,7 +3145,7 @@ class _Couch(OwnAppId):
         def fail(err):
             self.message("Repair history", str(err))
         self.busy("Reading repair history…", e.title)
-        self.bridge.call(self.bridge.core.game_repair_history(e.id), show, fail, owner=self)
+        self.bridge.call(self.bridge.core.fixing.game_repair_history(e.id), show, fail, owner=self)
 
     def _confirm_repair(self, e, symptom, mode):
         if e.id in self.running:
@@ -3161,7 +3161,7 @@ class _Couch(OwnAppId):
                 self.overlay.buttons.append(("Turn off The Brain", lambda: self.bridge.call(
                     self.bridge.core.brain_control("off"), owner=self), "ghost"))
             self.update()
-            self.bridge.call(self.bridge.core.fix_my_game(e.id, symptom, True, mode=mode), lambda v: self._fixed(e, v),
+            self.bridge.call(self.bridge.core.fixing.fix_my_game(e.id, symptom, True, mode=mode), lambda v: self._fixed(e, v),
                              lambda err: self.message("Could not check the game", str(err)), owner=self)
         if mode == "super_deep":
             from ezgd.ui.widgets.super_deep import CONFIRM
@@ -3190,7 +3190,7 @@ class _Couch(OwnAppId):
             return
         o.text = "Stopping the test — the game is closed…"
         o.buttons = []
-        self.bridge.call(self.bridge.core.cancel_trials(), lambda _r: None, lambda _err: None, owner=self)
+        self.bridge.call(self.bridge.core.fixing.cancel_trials(), lambda _r: None, lambda _err: None, owner=self)
         self.update()
 
     def _fixed(self, e, v: dict) -> None:
@@ -3211,9 +3211,9 @@ class _Couch(OwnAppId):
                     if worked:
                         self.toasts.show("Great — noted", "The assistant remembers what fixed it.", "success")
                     else:
-                        self.bridge.call(self.bridge.core.undo_fix_my_game(e.id, v.get("before", {})),
+                        self.bridge.call(self.bridge.core.fixing.undo_fix_my_game(e.id, v.get("before", {})),
                                          lambda msg: self.toasts.show("Undone", msg), owner=self)
-                self.bridge.call(self.bridge.core.record_outcome(e.id, worked, applied, v.get("attempt")), done, owner=self)
+                self.bridge.call(self.bridge.core.fixing.record_outcome(e.id, worked, applied, v.get("attempt")), done, owner=self)
             self.show_overlay(title, text, [("▶  Play now", lambda: (self._close_overlay(), self.play(e)), "play"),
                                             ("It works", lambda: answer(True), "primary"),
                                             ("Still broken — undo", lambda: answer(False), "ghost")], lines=lines)

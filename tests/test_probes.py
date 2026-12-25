@@ -264,7 +264,7 @@ async def test_a_measured_session_is_logged_and_read(core, tmp_path, monkeypatch
     assert p["frames"] == 600 and not lib.measuring(e.id)
     env = lib._mangohud_env(lib.get(e.id))                         # back to the game's usual (live) config
     assert not env or "output_folder" not in Path(env["MANGOHUD_CONFIGFILE"]).read_text()
-    assert await core._apply_fix(e.id, "measure", "next") and lib.measuring(e.id)
+    assert await core.fixing._apply_fix(e.id, "measure", "next") and lib.measuring(e.id)
 
 
 def test_a_watched_first_run_can_answer_without_testing_fixes():

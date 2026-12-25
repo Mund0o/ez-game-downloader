@@ -116,7 +116,7 @@ async def test_a_crash_minutes_in_is_fixed_over_play_sessions(core, tmp_path, mo
         return {"label": cand["label"], "overrides": cand["overrides"], "outcome": "ran", "stuck": False,
                 "progress": ["Proton started", "game loaded"], "detail": "kept running"}
     monkeypatch.setattr(core.library, "run_trial", trial)
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "trying", v
     first = v["kept"]
     assert "dwmapi" in first                                  # the replaced loader is the first idea

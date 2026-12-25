@@ -946,7 +946,7 @@ def test_try_fixes_flow(ui, qtbot, tmp_path, monkeypatch):
             core.emit("trial", {"id": entry_id, "index": n, "total": 2, "label": r["label"], "status": "done",
                                 "result": r})
         return results
-    monkeypatch.setattr(core, "run_trials", fake_trials)
+    monkeypatch.setattr(core.fixing, "run_trials", fake_trials)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     dlg = DiagnoseDialog(win.actions, core.library.get(e.id), win)
     qtbot.addWidget(dlg)
@@ -1017,7 +1017,7 @@ def test_fix_my_game_flow(ui, qtbot, tmp_path, monkeypatch):
                 "applied": ["3 game file(s) are missing or damaged — Restored 3 file(s) from the archive.",
                             "The CODEX Steam emulator is set up with the wrong App ID — Changed the setting."],
                 "before": {"launch_args": ""}, "findings": []}
-    monkeypatch.setattr(core, "fix_my_game", fake)
+    monkeypatch.setattr(core.fixing, "fix_my_game", fake)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     dlg = DiagnoseDialog(win.actions, core.library.get(e.id), win)
     qtbot.addWidget(dlg)

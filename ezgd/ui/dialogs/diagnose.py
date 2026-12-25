@@ -180,7 +180,7 @@ class DiagnoseDialog(QDialog):
         self.bridge.event.connect(self._on_event)
         self._fm_rows: dict[str, object] = {}
         self._verdict: dict | None = None
-        self._show_stats(self.core.fix_stats())
+        self._show_stats(self.core.fixing.fix_stats())
         self.refresh()
 
     def _share(self):
@@ -264,7 +264,7 @@ class DiagnoseDialog(QDialog):
                     def done(stats):
                         self._show_stats(stats)
                         self.refresh()
-                    self.bridge.call(self.core.record_outcome(self.entry.id, worked, attempt=latest["id"]),
+                    self.bridge.call(self.core.fixing.record_outcome(self.entry.id, worked, attempt=latest["id"]),
                                      done, lambda err: self.actions.fail("Could not save feedback", err), owner=self)
 
                 row.addWidget(button("Yes, it works", on_click=lambda: answer(True)))
@@ -272,7 +272,7 @@ class DiagnoseDialog(QDialog):
                 row.addStretch()
             if data.get("undo"):
                 def undo_saved():
-                    self.bridge.call(self.core.undo_last_repair(self.entry.id),
+                    self.bridge.call(self.core.fixing.undo_last_repair(self.entry.id),
                                      lambda msg: (self.actions.toasts.show("Undo", msg), self.refresh()),
                                      lambda err: self.actions.fail("Could not restore settings", err), owner=self)
                 layout.addWidget(button("Undo last settings change", on_click=undo_saved))
@@ -286,7 +286,7 @@ class DiagnoseDialog(QDialog):
                     self._applied = {key for key in self._applied if key[0] != "script_patch"}
                     self.actions.toasts.show("Undo", msg)
                     self.refresh()
-                self.bridge.call(self.core.undo_script_repair(self.entry.id), done,
+                self.bridge.call(self.core.fixing.undo_script_repair(self.entry.id), done,
                                  lambda err: self.actions.fail("Could not restore scripts", err), owner=self)
             self.body.addWidget(button("Undo last script repair", on_click=undo_scripts))
         measured = data.get("benchmark")
@@ -305,7 +305,7 @@ class DiagnoseDialog(QDialog):
     def refresh(self) -> None:
         self.summary.setText("Checking the game files, launch settings and latest logs…")
         self.busy.show()
-        self.bridge.call(self.core.diagnose_game(self.entry.id, self._symptom), self._show,
+        self.bridge.call(self.core.fixing.diagnose_game(self.entry.id, self._symptom), self._show,
                          lambda e: (self.busy.hide(), self.summary.setText(f"Could not analyse the game: {e}")),
                          owner=self)
 
@@ -369,7 +369,7 @@ class DiagnoseDialog(QDialog):
         options = {} if mode == "standard" else {"mode": mode}
         if menu_choice:
             options["menu_choice"] = menu_choice
-        self.bridge.call(self.core.fix_my_game(self.entry.id, self._symptom, **options), self._fix_done,
+        self.bridge.call(self.core.fixing.fix_my_game(self.entry.id, self._symptom, **options), self._fix_done,
                          self._fix_failed, owner=self)
 
     def _fix_failed(self, error):
@@ -474,7 +474,7 @@ class DiagnoseDialog(QDialog):
             cl.addLayout(row)
         elif v.get("applied") and v.get("before") and v["status"] != "trying":
             def undo():
-                self.bridge.call(self.core.undo_fix_my_game(self.entry.id, v["before"]),
+                self.bridge.call(self.core.fixing.undo_fix_my_game(self.entry.id, v["before"]),
                                  lambda msg: (self.actions.toasts.show("Undo", msg), self.refresh()),
                                  lambda err: self.actions.fail("Could not undo these changes", err), owner=self)
             cl.addWidget(button("Undo settings changes", on_click=undo))
@@ -528,12 +528,12 @@ class DiagnoseDialog(QDialog):
                               "nothing": "Nothing to repair automatically."}.get(v["status"], "Done — not fixed."))
 
     def _recover_save(self, attempt, key):
-        self.bridge.call(self.core.export_save_candidate(self.entry.id, attempt, key),
+        self.bridge.call(self.core.fixing.export_save_candidate(self.entry.id, attempt, key),
                          lambda dest: _open_file(dest.parent),
                          lambda err: self.actions.fail("Could not recover a save copy", err), owner=self)
 
     def _change_mods(self, attempt=None):
-        self.bridge.call(self.core.change_verified_mods(self.entry.id, attempt),
+        self.bridge.call(self.core.fixing.change_verified_mods(self.entry.id, attempt),
                          lambda msg: (self.actions.toasts.show("Add-ons", msg), self.refresh()),
                          lambda err: self.actions.fail("Could not change add-ons", err), owner=self)
 
@@ -554,9 +554,9 @@ class DiagnoseDialog(QDialog):
             if worked:
                 self.actions.toasts.show("Great — noted", "The assistant remembers what fixed it.", "success")
             else:
-                self.bridge.call(self.core.undo_fix_my_game(self.entry.id, v.get("before", {})),
+                self.bridge.call(self.core.fixing.undo_fix_my_game(self.entry.id, v.get("before", {})),
                                  lambda msg: (self.actions.toasts.show("Undone", msg), self.refresh()), owner=self)
-        self.bridge.call(self.core.record_outcome(self.entry.id, worked, v.get("applied", []), v.get("attempt")), done, owner=self)
+        self.bridge.call(self.core.fixing.record_outcome(self.entry.id, worked, v.get("applied", []), v.get("attempt")), done, owner=self)
 
     def _symptom_changed(self, _i: int) -> None:
         self._symptom = self.symptom.currentData() or ""
@@ -904,7 +904,7 @@ class DiagnoseDialog(QDialog):
         def failed(e: BaseException) -> None:
             state(original or "Try again", True)
             self.actions.fail("Could not apply the fix", e)
-        self.bridge.call(self.core.apply_fix(self.entry.id, fix["kind"], fix["value"]), ok, failed, owner=self)
+        self.bridge.call(self.core.fixing.apply_fix(self.entry.id, fix["kind"], fix["value"]), ok, failed, owner=self)
 
     # --------------------------------------------------------------- trials
     def _try_everything(self) -> None:
@@ -939,8 +939,8 @@ class DiagnoseDialog(QDialog):
         self._show_stop()
         self.summary.setText("Testing candidate fixes one after another…")
         gen = self._generated + (self._generated_deep if deep else [])
-        trials = (self.core.run_trials(self.entry.id, self._findings, gen, deep=True, symptom=self._symptom) if deep
-                  else self.core.run_trials(self.entry.id, self._findings, gen, symptom=self._symptom))
+        trials = (self.core.fixing.run_trials(self.entry.id, self._findings, gen, deep=True, symptom=self._symptom) if deep
+                  else self.core.fixing.run_trials(self.entry.id, self._findings, gen, symptom=self._symptom))
         self.bridge.call(trials, self._trials_done,
                          lambda e: (self._trials_finished(), self.actions.fail("Could not run the trials", e)),
                          owner=self)
@@ -970,7 +970,7 @@ class DiagnoseDialog(QDialog):
             self._show(d)
             r = d.get("investigation") or {}
             self.summary.setText("Investigation: " + (r.get("detail") or "") + ". " + d["summary"])
-        self.bridge.call(self.core.investigate(self.entry.id, self._symptom), done,
+        self.bridge.call(self.core.fixing.investigate(self.entry.id, self._symptom), done,
                          lambda e: (self._trials_finished(), self.actions.fail("Could not investigate", e)),
                          owner=self)
 
@@ -989,7 +989,7 @@ class DiagnoseDialog(QDialog):
             pass
 
     def _stop_trials(self) -> None:
-        self.bridge.call(self.core.cancel_trials())
+        self.bridge.call(self.core.fixing.cancel_trials())
         self.stop_btn.setEnabled(False)
         if self.brain_panel and self.brain_panel.testing:
             self.super_page.stop.setEnabled(False)
@@ -1079,7 +1079,7 @@ class DiagnoseDialog(QDialog):
 
     def _use_setup(self, r: dict) -> None:
         problems = [f["key"] for f in self._findings[:3]] + ([f"symptom:{self._symptom}"] if self._symptom else [])
-        self.bridge.call(self.core.apply_trial(self.entry.id, r["overrides"], r.get("gen_id"), problems),
+        self.bridge.call(self.core.fixing.apply_trial(self.entry.id, r["overrides"], r.get("gen_id"), problems),
                          lambda msg: self.actions.toasts.show("Setup saved", msg, "success"),
                          lambda e: self.actions.fail("Could not save the setup", e), owner=self)
 

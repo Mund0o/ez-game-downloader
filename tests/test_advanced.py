@@ -20,7 +20,7 @@ async def test_missing_exe_uses_standard_recovery(core, tmp_path, monkeypatch):
     other = root / "Game/Working.exe"
     target.rename(other)
     calls = fake_trials(core, monkeypatch, lambda *args: True)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert calls and Path(core.library.get(e.id).executable) == other, result
     assert result["status"] == "changed"
 
@@ -42,7 +42,7 @@ async def test_replan_new_error_and_keep_first_fix(core, tmp_path, monkeypatch):
         seen.append(title)
         return [dict(label=title, overrides={"launch_args": "-" + title})], [title], None
     monkeypatch.setattr(advanced, "evidence_choices", follow)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["status"] == "fixed", result.get("failures")
     assert seen[:2] == ["first", "second"]
     assert calls[-2] == calls[-1]
@@ -64,7 +64,7 @@ async def test_three_way_solution(core, tmp_path, monkeypatch):
     def trial(*args, **kw):
         return dict(original(*args, **kw), progress=["game window opened"])
     monkeypatch.setattr(core.library, "run_trial", trial)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["status"] == "fixed", result.get("failures")
     assert len(calls) <= 24 and set(core.library.get(e.id).compat_config.options) == set(changes)
 
@@ -98,10 +98,10 @@ async def test_archive_asset_recovery_needs_matching_game_and_passes(core, tmp_p
     def probe(d, ov, n):
         assert (root / "Game/menu.png").read_bytes() == b"bad"
         if n == 3 and not succeeds:
-            core._trial_cancel.set()
+            core.fixing._trial_cancel.set()
         return (d / "Game/menu.png").read_bytes() == b"new" and (d / "Game/music.ogg").exists()
     fake_trials(core, monkeypatch, probe)
-    verdict = await core.fix_my_game(e.id, mode="super_deep")
+    verdict = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert verdict["status"] == ("fixed" if succeeds else "cancelled"), verdict
     assert (root / "Game/menu.png").read_bytes() == (b"new" if succeeds else b"bad")
     assert not (root / "Game/saves/player.png").exists()
@@ -210,18 +210,18 @@ async def test_offer_conflict_and_undo(core, tmp_path, monkeypatch):
     e, root = install(core, tmp_path, {"Game/Mods/a.dll": b"mod", "Game/Mods/b.dll": b"other"})
     name = "Game/Mods/a.dll"
     fake_trials(core, monkeypatch, lambda d, *_: not (d / name).is_file())
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert (root / name).is_file()
     with pytest.raises(SourceError):
-        await core.change_verified_mods(e.id, "invalid")
+        await core.fixing.change_verified_mods(e.id, "invalid")
     (root / name).write_bytes(b"updated")
     with pytest.raises(SourceError):
-        await core.change_verified_mods(e.id, result["attempt"])
+        await core.fixing.change_verified_mods(e.id, result["attempt"])
     (root / name).write_bytes(b"mod")
-    await core.change_verified_mods(e.id, result["attempt"])
+    await core.fixing.change_verified_mods(e.id, result["attempt"])
     assert not (root / name).exists() and (root / "Game/Mods/b.dll").exists()
     monkeypatch.setattr(sr, "SUPER_DEEP_READY", False)
-    await core.change_verified_mods(e.id)
+    await core.fixing.change_verified_mods(e.id)
     assert (root / name).read_bytes() == b"mod"
 
 
@@ -287,13 +287,13 @@ def test_benchmark_counts_unresolved_and_deduplicates():
 async def test_controller_probe_answer_and_lock(core, tmp_path, monkeypatch):
     e, _ = install(core, tmp_path, {})
     with pytest.raises(SourceError):
-        await core.change_verified_mods(e.id, "blocked")
+        await core.fixing.change_verified_mods(e.id, "blocked")
     calls = fake_trials(core, monkeypatch, lambda *a: False)
     run = core.library.run_trial
     def probe(*a, **kw):
         return dict(run(*a, **kw), outcome="symptom", probe=dict(cause="none-connected", ok=None, detail="no pad"))
     monkeypatch.setattr(core.library, "run_trial", probe)
-    result = await core.fix_my_game(e.id, symptom="controller", mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, symptom="controller", mode="super_deep")
     assert len(calls) == 1 and result["reason"] == "no pad"
 
 
@@ -309,11 +309,11 @@ async def test_script_then_renderer_is_one_undo(core, tmp_path, monkeypatch):
             return False, "D3D12 failed"
         return True
     calls = fake_trials(core, monkeypatch, probe)
-    verdict = await core.fix_my_game(e.id, mode="super_deep")
+    verdict = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert verdict["status"] == "fixed" and len(calls) >= 4, verdict.get("failures")
     assert main.read_bytes() == b"n = range(3)"
     assert core.library.get(e.id).launch_args == "-force-d3d11"
-    await core.undo_fix_my_game(e.id, verdict["before"])
+    await core.fixing.undo_fix_my_game(e.id, verdict["before"])
     assert main.read_bytes() == b"n = xrange(3)" and not core.library.get(e.id).launch_args
 
 
@@ -322,11 +322,11 @@ async def test_profile_recheck_after_runner_change(core, tmp_path, monkeypatch):
     calls = fake_trials(core, monkeypatch, lambda *a: True)
     env = {"game": "a", "gpu": "b", "proton": "before"}
     monkeypatch.setattr(advanced, "environment", lambda *args: env.copy())
-    await core.fix_my_game(e.id, mode="super_deep")
+    await core.fixing.fix_my_game(e.id, mode="super_deep")
     env["proton"] = "after"
-    report = await core.diagnose_game(e.id)
+    report = await core.fixing.diagnose_game(e.id)
     assert any("Changed since" in line for line in report["facts"])
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["analysis"]["changes"] == ["proton"] and len(calls) == 3
 
 
@@ -338,7 +338,7 @@ async def test_late_crash_reuses_common_handler_after_menu(core, tmp_path, monke
         assert lab.eid == e.id and record["played"] == 450
         return dict(status="trying", applied=[], kept="gameplay", before=before)
     monkeypatch.setattr(core, "_fix_late_crash", late)
-    result = await core.fix_my_game(e.id, symptom="crash_later", mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, symptom="crash_later", mode="super_deep")
     assert result["status"] == "trying"
 
 

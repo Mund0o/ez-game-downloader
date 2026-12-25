@@ -255,20 +255,20 @@ async def test_repair_revision_feedback_and_rollback(core, tmp_path, monkeypatch
             return GUARD.replace("0.0", "1.0")
         return GUARD
     monkeypatch.setattr(core.brain, "write_expression", propose)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert result["analysis"]["code_checks"] == ["reproduced", "new IndexError", "menu", "menu"]
     assert b"else 1.0" in file.read_bytes()
-    row = core.repair_history(e.id)["recent"][-1]
+    row = core.fixing.repair_history(e.id)["recent"][-1]
     assert row["code_repair"] == "generated-guard"
     if outcome == "manual":
-        await core.undo_script_repair(e.id)
+        await core.fixing.undo_script_repair(e.id)
     elif outcome in ("crash", "active", "freeze"):
         jobs = []
         monkeypatch.setattr(core, "_soon", jobs.append)
         if outcome == "active":
             with monkeypatch.context() as m:
                 m.setattr(core.library, "is_running", lambda eid: True)
-                await core.record_outcome(e.id, False, attempt=row["id"])
+                await core.fixing.record_outcome(e.id, False, attempt=row["id"])
                 assert b"else 1.0" in file.read_bytes()
             core.play._game_exited(e.id, 0, 180)
         elif outcome == "freeze":
@@ -279,7 +279,7 @@ async def test_repair_revision_feedback_and_rollback(core, tmp_path, monkeypatch
     else:
         if outcome == "changed":
             file.write_text("edited = 1\n")
-        await core.record_outcome(e.id, outcome == "confirmed", attempt=row["id"])
+        await core.fixing.record_outcome(e.id, outcome == "confirmed", attempt=row["id"])
     trace = source_trace.trace(e, {"text": ERROR}) if file.read_bytes() == SCRIPT else None
     if outcome == "confirmed":
         assert b"else 1.0" in file.read_bytes()
@@ -290,7 +290,7 @@ async def test_repair_revision_feedback_and_rollback(core, tmp_path, monkeypatch
         return
     else:
         assert file.read_bytes() == SCRIPT
-        assert core.repair_history(e.id)["recent"][-1]["rolled_back"]
+        assert core.fixing.repair_history(e.id)["recent"][-1]["rolled_back"]
     context = SimpleNamespace(core=core, eid=e.id, binary=row["binary"])
     assert bool(script_lab.recalled(context, trace)) == (outcome == "confirmed")
 
@@ -319,7 +319,7 @@ async def test_no_publication_without_proof(core, tmp_path, monkeypatch, failure
         assert failure not in ("baseline", "unsupported", "blocked", "off", "protected")
         return "print(1)" if failure == "unsafe" else GUARD
     monkeypatch.setattr(core.brain, "write_expression", propose)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert not result.get("analysis", {}).get("code_repair")
     assert file.read_bytes() == (b"x = 1\n" if failure == "changed" else SCRIPT)
     assert not script_repair.backups(core.paths.data, e.id)
@@ -348,7 +348,7 @@ async def test_turning_off_stops_running_replay(core, tmp_path, monkeypatch, int
         assert cancel.is_set()
         raise InterruptedError
     monkeypatch.setattr(code_lab, "replay", replay)
-    task = asyncio.create_task(core.fix_my_game(e.id, mode="super_deep"))
+    task = asyncio.create_task(core.fixing.fix_my_game(e.id, mode="super_deep"))
     assert await asyncio.to_thread(ready.wait, 6)
     if interrupt == "steam":
         from ezgd.library.brain import external_play
@@ -404,7 +404,7 @@ async def test_offscreen_research_follows_local_evidence(core, tmp_path, monkeyp
         return GUARD
     monkeypatch.setattr(research, "lookup", lookup)
     monkeypatch.setattr(core.brain, "write_expression", propose)
-    result = await core.fix_my_game(e.id, mode="super_deep")
+    result = await core.fixing.fix_my_game(e.id, mode="super_deep")
     assert checked == ([topic] if topic else [])
     if topic:
         ref = research.REFERENCES[topic]
@@ -493,7 +493,7 @@ async def test_tracking_required_before_keeping_script(core, tmp_path, monkeypat
     async def propose(*args):
         return GUARD
     monkeypatch.setattr(core.brain, "write_expression", propose)
-    original = core._save_attempt
+    original = core.fixing._save_attempt
     def save(*args):
         if failure == "history":
             raise OSError("disk full")
@@ -506,7 +506,7 @@ async def test_tracking_required_before_keeping_script(core, tmp_path, monkeypat
         if failure == "cancel":
             raise asyncio.CancelledError
         original(*args)
-    monkeypatch.setattr(core, "_save_attempt", save)
+    monkeypatch.setattr(core.fixing, "_save_attempt", save)
     if failure == "backup":
         def fail_keep(tx):
             assert file.read_bytes() != SCRIPT
@@ -514,7 +514,7 @@ async def test_tracking_required_before_keeping_script(core, tmp_path, monkeypat
         monkeypatch.setattr(script_repair.Transaction, "keep", fail_keep)
     write = repair_state.write
     def save_state(path, data):
-        if failure == "watch" and path == core._state_file(e.id, "watch"):
+        if failure == "watch" and path == core.fixing._state_file(e.id, "watch"):
             raise OSError("disk full")
         write(path, data)
     monkeypatch.setattr(repair_state, "write", save_state)
@@ -522,12 +522,12 @@ async def test_tracking_required_before_keeping_script(core, tmp_path, monkeypat
         monkeypatch.setattr(core.play, "_expect_followup", lambda *args: None)
     if failure == "cancel":
         with pytest.raises(asyncio.CancelledError):
-            await core.fix_my_game(e.id, mode="super_deep")
+            await core.fixing.fix_my_game(e.id, mode="super_deep")
     else:
-        result = await core.fix_my_game(e.id, mode="super_deep")
+        result = await core.fixing.fix_my_game(e.id, mode="super_deep")
         assert result["status"] not in ("fixed", "trying") and not result.get("kept")
         assert not result.get("analysis", {}).get("code_repair")
     assert file.read_bytes() == (b"newer = 1\n" if failure == "stale" else SCRIPT)
     assert not script_repair.backups(core.paths.data, e.id)
     assert str(e.id) not in core.play._followups()
-    assert not core._state_file(e.id, "watch").exists()
+    assert not core.fixing._state_file(e.id, "watch").exists()

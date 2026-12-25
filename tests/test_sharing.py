@@ -126,7 +126,7 @@ async def test_super_deeps_outcomes_only_when_that_is_on(core, srv, monkeypatch)
     from ezgd.library import crowd
     key = crowd.scope("hash", "1", {"gpus": [{"vendor": "amd"}]}, "freeze", "candidate")
     row = {"id": "r1", "scope": key, "confirmed_setup": True, "player": True}
-    core._attempts_path().write_text(json.dumps([row]))
+    core.fixing._attempts_path().write_text(json.dumps([row]))
     doc = json.dumps({"v": 1, "generated": time.time(), "entries": [],
                       "rates": [{"scope": key, "passed": 4, "total": 5}]})
     monkeypatch.setattr(srv, "published", lambda: json.dumps(

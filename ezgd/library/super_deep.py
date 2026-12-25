@@ -87,7 +87,7 @@ class Limits:
 
 class Session:
     def __init__(self, core, entry, step, limits=None):
-        core._require_super_deep()
+        core.fixing._require_super_deep()
         self.steam = entry.launch_method == "steam"
         if not safe_args(entry.launch_args or ""):
             raise SourceError("Remove shell wrappers or external paths before testing with Super Deep.")
@@ -160,8 +160,8 @@ class Session:
         self.restoring = False
 
     def guard(self):
-        self.core._require_super_deep()
-        self.core._check_stop()
+        self.core.fixing._require_super_deep()
+        self.core.fixing._check_stop()
         current = self.library.get(self.eid)
         if (self.library.is_running(self.eid) or current.install_path != self.entry.install_path
                 or current.launch_method != self.entry.launch_method
@@ -185,7 +185,7 @@ class Session:
         """None means the selected setup can be tested. An empty list means offline evidence only."""
         if self.entry.launch_method not in ("auto", "proton", "steam") or not self.entry.executable.lower().endswith(".exe"):
             return None
-        cancel = self.core._trial_cancel
+        cancel = self.core.fixing._trial_cancel
         selected = self.entry.proton_version or self.default_tool
         current = self.library._proton_named(self.entry, selected)
         if not selected and not current:
@@ -213,7 +213,7 @@ class Session:
         original = last.text[-200000:] + "\n" + "\n".join(
             str(line)[:500] for row in diagnosis["findings"][:10] for line in row.get("evidence", [])[:3])
         loads = await asyncio.to_thread(proton_checks.load_report, self.entry, prefix, tools, original,
-                                        self.core._trial_cancel)
+                                        self.core.fixing._trial_cancel)
         report["load_failures"] = loads
         reason = proton_checks.load_reason(loads)
         if reason:
@@ -269,9 +269,9 @@ class Session:
         await self.verify_source()
         if not self.supported(ov):
             return dict(verdict, reason="The verified setup changed. Run Super Deep again.")
-        await asyncio.to_thread(self.check_tool, ov, self.core._trial_cancel)
-        self.core._trial_setup = repair_state.digest(ov)
-        message = await self.core.apply_trial(self.eid, ov)
+        await asyncio.to_thread(self.check_tool, ov, self.core.fixing._trial_cancel)
+        self.core.fixing._trial_setup = repair_state.digest(ov)
+        message = await self.core.fixing.apply_trial(self.eid, ov)
         verdict["applied"].append(message)
         return dict(verdict, status="trying", kept=winner["label"], checked="repeated menu checks",
                     reason=f"Repeated menu checks passed with {ov['proton_version']}. Verify the original issue in play.")
@@ -376,7 +376,7 @@ class Session:
         try:
             async with asyncio.timeout(remaining):
                 for i in range(0, len(keys), 8):
-                    self.core._check_stop()
+                    self.core.fixing._check_stop()
                     batch = {k: cases[k] for k in keys[i:i + 8]}
                     if batch.keys() & self.deep_failures.keys():
                         self.retry_advice.update(await self.core.brain.review_retries(self, batch))
@@ -384,7 +384,7 @@ class Session:
             self.report["notes"].append("The Brain ran out of review time. Other tests remain available.")
         finally:
             self.review_seconds -= time.monotonic() - started
-        self.core._check_stop()
+        self.core.fixing._check_stop()
         if not self.core.settings.settings.brain_enabled or not self.core.brain.idle():
             self.retry_advice.clear()
             return
@@ -420,12 +420,12 @@ class Session:
         if overrides:
             self.skipped_deep.discard(repair_state.digest(overrides))
         self.step("Testing", "running", label)
-        n = len(self.core._trial_log) + 1
+        n = len(self.core.fixing._trial_log) + 1
         cand = dict(label=label, overrides=overrides or {})
         try:
-            result = await self.core._test_setup(self.eid, cand, n, self.core._trial_cancel, lab=self)
+            result = await self.core.fixing._test_setup(self.eid, cand, n, self.core.fixing._trial_cancel, lab=self)
         except InterruptedError:
-            self.core._check_stop()
+            self.core.fixing._check_stop()
             raise
         self.guard()
         if self.patches and (self.plans or self.repeated) and lab.menu(result):
@@ -488,19 +488,19 @@ class Session:
 
     async def verify_source(self):
         if hasattr(self, "binary"):
-            current = await asyncio.to_thread(lab.digest, Path(self.entry.executable), self.core._trial_cancel)
+            current = await asyncio.to_thread(lab.digest, Path(self.entry.executable), self.core.fixing._trial_cancel)
             if current != self.binary:
                 raise ValueError("The executable changed during verification.")
         self.guard()
         if self.alternative:
-            await asyncio.to_thread(self.check_tool, self.with_runner({}), self.core._trial_cancel)
+            await asyncio.to_thread(self.check_tool, self.with_runner({}), self.core.fixing._trial_cancel)
             self.guard()
 
     async def commit_patches(self):
         await self.verify_source()
         if any(p.rule in ("generated-guard", "linux-asset") for p in self.patches):
             raise ValueError("Generated edits require tracked publication.")
-        tx = script_repair.Transaction(self.core.paths.data, self.entry, self.core._attempt)
+        tx = script_repair.Transaction(self.core.paths.data, self.entry, self.core.fixing._attempt)
         try:
             for change in self.patches:
                 tx.add(change)
@@ -595,7 +595,7 @@ class Session:
             if self.runners:
                 self.report["unimplemented"] = sorted(self.blockers)[:20]
                 matrix = await asyncio.to_thread(proton_checks.compare_builds, self.entry, self.report,
-                                                  self.runners.values(), self.core._trial_cancel)
+                                                  self.runners.values(), self.core.fixing._trial_cancel)
                 self.report["providers"] = matrix
                 alternatives = [dict(label="Compare Windows API support · " + name,
                                      overrides={"proton_version": name}) for name in self.runners
@@ -621,7 +621,7 @@ class Session:
         if self.entry.launch_method in ("auto", "proton", "steam") and self.entry.executable.lower().endswith(".exe"):
             for tool in self.library.protons():
                 if tool != current and await asyncio.to_thread(proton_checks.allowed, self.library, tool,
-                                                              self.pins, self.core._trial_cancel):
+                                                              self.pins, self.core.fixing._trial_cancel):
                     trusted.append(tool)
                     tools.add(tool.name)
                     choices.append(dict(label=f"Test {tool.name}", overrides={"proton_version": tool.name}))
@@ -630,7 +630,7 @@ class Session:
         self.runners = {tool.name: tool for tool in trusted}
         if self.report.get("api_gaps") or self.report.get("unimplemented"):
             self.report["providers"] = await asyncio.to_thread(proton_checks.compare_builds, self.entry,
-                                                               self.report, trusted, self.core._trial_cancel)
+                                                               self.report, trusted, self.core.fixing._trial_cancel)
         runtime = proton_checks.runtimes(self.report) if self.report.get("runtime") else None
         if runtime and shutil.which("winetricks"):
             choices.insert(0, runtime)
@@ -817,7 +817,7 @@ class Session:
             if name not in self.loader_cache:
                 self.loader_cache[name] = await asyncio.to_thread(
                     proton_checks.load_report, self.entry, self.library.prefix_dir(self.eid),
-                    self.runners.values(), "Failed to load " + name, self.core._trial_cancel)
+                    self.runners.values(), "Failed to load " + name, self.core.fixing._trial_cancel)
             rows = self.loader_cache[name]
             if rows:
                 if self.steam_inventory is None:
@@ -839,7 +839,7 @@ class Session:
                     continue
                 self.researched.add(topic)
                 ref = await self.core.brain.reference(topic)
-                self.core._check_stop()
+                self.core.fixing._check_stop()
                 if ref:
                     self.report.setdefault("references", []).append(ref.url + "#" + ref.anchor)
                     self.report["notes"].append(ref.fact)
@@ -856,7 +856,7 @@ class Session:
         """Spend the shared ranking allowance once per distinct failure, never per retry."""
         remaining = min(self.rank_seconds, self.deadline - time.monotonic() - 30)
         if (len(candidates) > 1 and self.focus not in self.reviews
-                and not self.core._trial_cancel.is_set() and remaining > 0):
+                and not self.core.fixing._trial_cancel.is_set() and remaining > 0):
             self.reviews.add(self.focus)
             started = time.monotonic()
             try:
@@ -866,7 +866,7 @@ class Session:
                 self.report["notes"].append("The Brain timed out. Continuing in the usual test order.")
             finally:
                 self.rank_seconds -= time.monotonic() - started
-            self.core._check_stop()
+            self.core.fixing._check_stop()
         candidates.sort(key=lambda c: investigation.relevance(c, self.focus, self.report))
 
     async def final_review(self, candidates, branches, tested, saved_key):
@@ -935,7 +935,7 @@ class Session:
             candidates.sort(key=lambda c: -votes.get(repair_state.digest(c["overrides"]), 0))
             if candidates and votes.get(repair_state.digest(candidates[0]["overrides"]), 0) > 0:
                 self.report["notes"].append("Retesting a repair confirmed for a matching failure.")
-        prior_failures = getattr(self.core, "_past_failures", set()) - self.deep_failures.keys()
+        prior_failures = getattr(self.core.fixing, "_past_failures", set()) - self.deep_failures.keys()
         candidates.sort(key=lambda c: repair_state.digest(c["overrides"]) in prior_failures)
         if self.previous not in prior_failures and choices.get(self.previous) in candidates:
             candidates.insert(0, candidates.pop(candidates.index(choices[self.previous])))
@@ -1135,7 +1135,7 @@ class Session:
                 verdict.setdefault("binary", self.binary)
                 return verdict
         except (ValueError, InterruptedError) as exc:
-            self.core._check_stop()
+            self.core.fixing._check_stop()
             raise SourceError(str(exc)) from exc
         finally:
             self.library.script_trial = None
@@ -1146,10 +1146,10 @@ class Session:
                 or not (self.alternative or self.library._proton_for(self.entry))
                 or self.budget - self.used < self.confirmations):
             return
-        cancel = self.core._trial_cancel
+        cancel = self.core.fixing._trial_cancel
         self.guard()
         await asyncio.to_thread(self.check_tool, self.with_runner({}), cancel)
-        await asyncio.to_thread(self.core._protect_saves, self.eid)
+        await asyncio.to_thread(self.core.fixing._protect_saves, self.eid)
         tmp = self.resources.enter_context(tempfile.TemporaryDirectory(dir=prefix.parent))
         self.seed = Path(tmp) / "fresh"
         try:
@@ -1170,7 +1170,7 @@ class Session:
     async def menu_choices(self, diagnosis, verdict):
         """When the baseline also passes, the player selects which verified change to try."""
         choices = await self.candidates(diagnosis, self.library._proton_for(self.entry))
-        wanted = getattr(self.core, "_menu_choice", "")
+        wanted = getattr(self.core.fixing, "_menu_choice", "")
         family = ("clean:",) if self.symptom == "settings" else ("disable:", "mods:", "toggle:no-game-dlls")
         offers = []
         options = [c for c in choices.values() if (c.get("gen_id") or "").startswith(family)
@@ -1183,7 +1183,7 @@ class Session:
             gen = choice.get("gen_id") or ""
             ov = choice["overrides"]
             def identity():
-                files = [lab.digest(Path(edit["path"]), self.core._trial_cancel) for edit in ov.get("edits", [])]
+                files = [lab.digest(Path(edit["path"]), self.core.fixing._trial_cancel) for edit in ov.get("edits", [])]
                 return repair_state.digest([self.binary, self.build, self.environment, self.symptom, gen, ov, files,
                                             repairs.launch_settings(self.entry)])
             key = await asyncio.to_thread(identity)
@@ -1196,7 +1196,7 @@ class Session:
                 raise SourceError("The tested files changed. Run the check again.")
             if wanted:
                 await self.verify_source()
-                verdict["applied"].append(await self.core.apply_trial(self.eid, ov, gen))
+                verdict["applied"].append(await self.core.fixing.apply_trial(self.eid, ov, gen))
                 return dict(verdict, status="trying", kept=choice["label"], verify_play=True,
                             checked="repeated menu checks", reason="Check the change in gameplay.")
             offers.append(dict(key=key, label=choice["label"]))
@@ -1211,23 +1211,23 @@ class Session:
         if records:
             checked, changes, notes = await asyncio.to_thread(
                 lab.references, self.entry, records, await self.core.entry_password(self.eid),
-                self.core.settings.settings.unrar_tool or None, self.core._trial_cancel, self.scratch,
+                self.core.settings.settings.unrar_tool or None, self.core.fixing._trial_cancel, self.scratch,
                 self.stage, self.staged)
         self.differences = changes
         report = dict(hashed=checked, differences=list(changes), notes=notes, timeline=self.events)
         self.report = report
-        notes.extend(await asyncio.to_thread(lab.filesystem, self.entry, self.core._trial_cancel))
+        notes.extend(await asyncio.to_thread(lab.filesystem, self.entry, self.core.fixing._trial_cancel))
         mods = await asyncio.to_thread(lab.plugins, self.entry)
         suspect_mods, issues = await asyncio.to_thread(lab.dependencies, self.entry, mods)
         notes.extend(issues)
         report["symptom"] = symptom
-        report["gameplay"] = getattr(self.core, "_observed", [])
+        report["gameplay"] = getattr(self.core.fixing, "_observed", [])
         if symptom == "load_save":
             report["save_copies"] = await asyncio.to_thread(recovery.save_candidates, self.library, self.entry,
-                                                            self.core._trial_cancel)
+                                                            self.core.fixing._trial_cancel)
         report["skipped"] = self.rejected
         report["reliability"] = self.reliability
-        self.binary = await asyncio.to_thread(lab.digest, Path(self.entry.executable), self.core._trial_cancel)
+        self.binary = await asyncio.to_thread(lab.digest, Path(self.entry.executable), self.core.fixing._trial_cancel)
         hardware = await asyncio.to_thread(repair_state.hardware)
         self.hardware = repair_state.digest(hardware)
         self.environment = await asyncio.to_thread(advanced.environment, self.library, self.entry)
@@ -1239,7 +1239,7 @@ class Session:
         self.previous = ""
         inventory = await asyncio.to_thread(game_profiles.inventory, self.entry, mods)
         from ezgd.library import repair_reports
-        history = await asyncio.to_thread(repair_reports.load, self.core._attempts_path())
+        history = await asyncio.to_thread(repair_reports.load, self.core.fixing._attempts_path())
         recent = [row for row in history if row.get("entry") == self.eid][-20:]
         for row in reversed(recent):
             if row.get("environment") and row.get("symptom") == symptom:
@@ -1259,7 +1259,7 @@ class Session:
                     report["profile"] = ("same build" if row.get("binary") == self.binary and
                                          row.get("build") == self.build else "changed build, retesting")
                 break
-        verdict = dict(before=before, applied=self.core._repair_applied, findings=diagnosis["findings"][:5],
+        verdict = dict(before=before, applied=self.core.fixing._repair_applied, findings=diagnosis["findings"][:5],
                        analysis=report, status="not_fixed", kept=None)
         intermittent = (symptom in {"crash_later", "random_quit"} or self.library.trial_watch or
                         any("crash" in row.get("observed_issues", []) for row in recent[-3:]))
@@ -1280,7 +1280,7 @@ class Session:
         self.original_error = self.evidence
         # Match the symptom after baseline detection. Keep advice local to this investigation.
         context = await asyncio.to_thread(deep_history.trial_context, self.library, self.entry)
-        self.deep_failures = deep_history.failures(history, self.eid, self.core._attempt_symptom, context, self.build)
+        self.deep_failures = deep_history.failures(history, self.eid, self.core.fixing._attempt_symptom, context, self.build)
         self.baseline = {k: base[k] for k in ("outcome", "picture", "progress", "exit_code") if k in base}
         if not lab.menu(base):
             self.blockers.update(proton_checks.stubs(self.original_error))
@@ -1292,7 +1292,7 @@ class Session:
         report["primary_failure"] = self.focus
         stamp = await asyncio.to_thread(investigation.context_key, context, symptom, self.focus,
                                         inventory, self.library.prefix_dir(self.eid), self.binary)
-        self.notebook = investigation.Notebook(self.core._state_file(self.eid, "investigation"), stamp)
+        self.notebook = investigation.Notebook(self.core.fixing._state_file(self.eid, "investigation"), stamp)
         if self.notebook.changed:
             notes.append("The game, failure or available repairs changed. Reconsidering earlier tests.")
         elif self.notebook.failed or self.notebook.promising:
@@ -1333,7 +1333,7 @@ class Session:
                             "before changing overlay or controller settings.")
             if difference and difference.get("fix"):
                 await self.verify_source()
-                message = await self.core.apply_fix(self.eid, *difference["fix"])
+                message = await self.core.fixing.apply_fix(self.eid, *difference["fix"])
                 verdict["applied"].append(message)
                 return dict(verdict, status="changed", reason=difference["text"])
             if symptom in ("load_save", "crash_later"):
@@ -1341,15 +1341,15 @@ class Session:
                             reason="Startup passed. Reproduce the problem in gameplay for a targeted repair.")
             return dict(verdict, status="changed" if verdict["applied"] else "seen",
                         reason=(difference or {}).get("text") or "The original setup reached the menu.")
-        if getattr(self.core, "_menu_choice", ""):
+        if getattr(self.core.fixing, "_menu_choice", ""):
             return dict(verdict, reason="Startup changed. Run a new diagnosis before keeping a change.")
         if base["outcome"] not in ("crashed", "symptom", "exited") and not base.get("stuck"):
             return dict(verdict, reason="Could not reproduce a game failure.")
         self.initial, fresh = await self.follow(self.base_ev)
-        self.core._pattern = repair_planner.pattern(self.entry, symptom, fresh["findings"])
-        if self.core._pattern:
+        self.core.fixing._pattern = repair_planner.pattern(self.entry, symptom, fresh["findings"])
+        if self.core.fixing._pattern:
             for key in ("generated", "generated_deep"):
-                fresh[key] = repair_planner.rank_generated(fresh.get(key, []), history, self.core._pattern)
+                fresh[key] = repair_planner.rank_generated(fresh.get(key, []), history, self.core.fixing._pattern)
         profile = await asyncio.to_thread(advanced.hardware_profile)
         self.initial[:0] = pad_choices + advanced.hardware_options(self.entry, symptom, self.original_error, profile)
         if self.symptom == "load_save":
@@ -1407,7 +1407,7 @@ class Session:
                     await self.trim_assets({})
                     await self.verify_source()
                     backup = await asyncio.to_thread(recovery.publish_files, Path(self.entry.install_path),
-                                                     changes, self.staged, self.core._trial_cancel)
+                                                     changes, self.staged, self.core.fixing._trial_cancel)
                     report["asset_backup"] = backup.name
                     verdict["applied"].append("Restored verified game assets")
                     self.core.play._expect_followup(self.eid, "restored assets", ["repair_files"])
@@ -1454,19 +1454,19 @@ class Session:
         # regular automatic repair policy for structural actions without one.
         tested = {"set_overrides", "winetricks", "enable_fix", "launch_args", "set_executable", "restore_setup"}
         structural = [f for f in diagnosis["findings"] if (f.get("fix") or {}).get("kind")
-                      in self.core.AUTO_FIX_KINDS and f["fix"]["kind"] not in tested]
+                      in self.core.fixing.AUTO_FIX_KINDS and f["fix"]["kind"] not in tested]
         if self.alternative:
             # Prefix operations must go through rebuild with the verified runner.
             structural = [f for f in structural if f["fix"]["kind"] not in ("repair_prefix", "separate_prefix")]
         if structural and not self.plans:
             previous = len(verdict["applied"])
-            await self.core._auto_repair(self.eid, structural, verdict["applied"], self.step, "Repairing")
+            await self.core.fixing._auto_repair(self.eid, structural, verdict["applied"], self.step, "Repairing")
             if len(verdict["applied"]) > previous:
                 for prior in self.deep_failures.values():
                     prior["setup"] = "changed after structural repair"
                 self.entry = self.library.get(self.eid)
                 self.build = repair_state.build(self.entry)
-                self.binary = await asyncio.to_thread(lab.digest, Path(self.entry.executable), self.core._trial_cancel)
+                self.binary = await asyncio.to_thread(lab.digest, Path(self.entry.executable), self.core.fixing._trial_cancel)
                 base = await self.test("Verify structural repairs")
                 if lab.menu(base) and await self.confirm("Structural repairs"):
                     return dict(verdict, status="fixed", kept="Structural repairs", checked="repeated menu checks")
@@ -1490,7 +1490,7 @@ class Session:
             try:
                 rebuilt = await self.rebuild()
             except (ValueError, OSError) as exc:
-                self.core._check_stop()
+                self.core.fixing._check_stop()
                 report["notes"].append(f"Prefix reconstruction skipped · {exc}")
         if rebuilt:
             verdict["applied"].append("Rebuilt Proton prefix")
@@ -1536,18 +1536,18 @@ class Session:
                 await self.trim_assets(winner["overrides"])
             report["retained"] = self.layers
         self.guard()
-        await asyncio.to_thread(self.check_tool, winner["overrides"], self.core._trial_cancel)
+        await asyncio.to_thread(self.check_tool, winner["overrides"], self.core.fixing._trial_cancel)
         await self.verify_source()
         if winner["overrides"] and not self.supported(winner["overrides"]):
             raise SourceError("The tested paths or settings changed. Run the check again.")
         if not self.layers and not winner["overrides"]:
             return dict(verdict, status="seen", reason="The original setup now starts without a change.")
-        self.core._trial_setup = repair_state.digest(winner["overrides"])
+        self.core.fixing._trial_setup = repair_state.digest(winner["overrides"])
         if not self.layers:
             verdict["recipe"] = self.recipe
         if (not self.layers and self.core.settings.settings.share_knowledge
                 and self.core.settings.settings.share_super_deep_outcomes):
-            verdict["scope"] = self.scope(self.core._trial_setup)
+            verdict["scope"] = self.scope(self.core.fixing._trial_setup)
         script = None
         if self.patches:
             if "executable" in winner["overrides"]:
@@ -1560,18 +1560,18 @@ class Session:
             if self.restoring:
                 root = Path(self.entry.install_path)
                 backup = await asyncio.to_thread(recovery.publish_files, root, changes, self.staged,
-                                                 self.core._trial_cancel)
+                                                 self.core.fixing._trial_cancel)
                 undo.callback(recovery.undo_files, root, backup, self.staged)
                 report["asset_backup"] = backup.name
             if self.seed:
                 backup = await asyncio.to_thread(recovery.promote, self.library, self.eid, self.seed,
-                                                 self.pending_seed[1], self.core._trial_cancel)
+                                                 self.pending_seed[1], self.core.fixing._trial_cancel)
                 undo.callback(recovery.undo_prefix, prefix, backup)
                 report["previous_prefix"] = backup.name
             if self.profile_dirs:
                 recovery.directories(prefix, self.profile_dirs)
             if winner["overrides"]:
-                message = await self.core.apply_trial(self.eid, winner["overrides"], winner.get("gen_id"))
+                message = await self.core.fixing.apply_trial(self.eid, winner["overrides"], winner.get("gen_id"))
             else:
                 message = "Combined repairs"
                 self.core.play._expect_followup(self.eid, message)

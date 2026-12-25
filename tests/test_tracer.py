@@ -98,10 +98,10 @@ async def test_fix_my_game_follows_the_error_instead_of_testing_a_list(core, tmp
     async def no_list(*_a, **_kw):
         raise AssertionError("the list of setups must not be needed")
     monkeypatch.setattr(core.library, "run_trial", trial)
-    monkeypatch.setattr(core, "run_trials", no_list)
+    monkeypatch.setattr(core.fixing, "run_trials", no_list)
     events = []
     monkeypatch.setattr(core, "emit", lambda name, payload: events.append((name, payload)))
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed", v
     assert "dwmapi.dll" in v["kept"]
     assert "dwmapi=n,b" in core.library.get(e.id).compat["dll_overrides"]      # kept for real after two passes
@@ -138,8 +138,8 @@ async def test_it_follows_the_next_error_after_a_fix_that_was_right(core, tmp_pa
     installed: list = []
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "run_winetricks", lambda eid, verbs, wait=False: installed.extend(verbs) or 0)
-    monkeypatch.setattr(core, "run_trials", no_list)
-    v = await core.fix_my_game(e.id)
+    monkeypatch.setattr(core.fixing, "run_trials", no_list)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed", v
     assert "dwmapi.dll" in v["kept"] and "Visual C++" in v["kept"]
     assert installed == ["vcrun2022"]                          # into the real prefix only after both passes
@@ -307,9 +307,9 @@ async def test_a_fix_is_trimmed_to_what_it_needs(core, tmp_path, monkeypatch):  
     imported: list = []
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "import_reg", lambda eid, prefix, files, p=None: imported.append(files))
-    monkeypatch.setattr(core, "run_trials", no_list)
+    monkeypatch.setattr(core.fixing, "run_trials", no_list)
     monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed", v
     assert any(lb.startswith("Without: Load the game's own dwmapi.dll") for lb in labels)
     assert "dwmapi" not in (core.library.get(e.id).compat.get("dll_overrides") or "")     # trimmed away
@@ -345,9 +345,9 @@ async def test_a_closer_look_finds_what_the_normal_run_could_not_see(core, tmp_p
         raise AssertionError("the list of setups must not be needed")
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "import_reg", lambda *a, **k: None)
-    monkeypatch.setattr(core, "run_trials", no_list)
+    monkeypatch.setattr(core.fixing, "run_trials", no_list)
     monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
-    v = await core.fix_my_game(e.id)
+    v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed", v
     assert ("Looking closer", {"deep": True}) in calls
     assert any(label.endswith("(longer)") and kw.get("seconds") for label, kw in calls)
