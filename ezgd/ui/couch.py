@@ -865,6 +865,8 @@ class _Couch(OwnAppId):
             return "Installer running"
         if st == "waiting_steam":
             return "Waiting for Steam"
+        if st == "waiting_parts" and e.status.value == "downloaded":
+            return "Waiting for its other parts"
         if e.status.value == "installed" and not e.executable:
             return "Needs setup"
         return STATUS_TEXT.get(e.status.value, e.status.value)
@@ -1014,9 +1016,11 @@ class _Couch(OwnAppId):
             snaps = m.snapshots() if m is not None else []
         except RuntimeError:
             snaps = []
-        order = {"downloading": 0, "paused": 1, "failed": 2, "completed": 3, "cancelled": 4}
+        order = {"downloading": 0, "queued": 1, "paused": 2, "failed": 3, "completed": 4, "cancelled": 5}
         snaps = [d for d in snaps if d.get("state") != "cancelled"]
-        snaps.sort(key=lambda d: (order.get(d.get("state"), 9), -int(d.get("id") or 0)))
+        # (waiting ones in the order they will start; the others newest first)
+        snaps.sort(key=lambda d: (order.get(d.get("state"), 9),
+                                  int(d.get("id") or 0) * (1 if d.get("state") == "queued" else -1)))
         if snaps != self.browser_downloads:
             self.browser_downloads = snaps
             if self.tab == T_DOWNLOADS and not self.stack:
@@ -1050,8 +1054,9 @@ class _Couch(OwnAppId):
 
     def _download_rows(self) -> list[tuple[str, object]]:
         installing = [e for e in self.entries if e.id in self.extraction]
-        live = [("browser", d) for d in self.browser_downloads if d.get("state") in ("downloading", "paused")]
-        done = [("browser", d) for d in self.browser_downloads if d.get("state") not in ("downloading", "paused")]
+        going = ("downloading", "queued", "paused")
+        live = [("browser", d) for d in self.browser_downloads if d.get("state") in going]
+        done = [("browser", d) for d in self.browser_downloads if d.get("state") not in going]
         return [("install", e) for e in installing] + live + [("dl", d) for d in self.downloads] + done
 
     # ============================================================== showing
@@ -2442,7 +2447,7 @@ class _Couch(OwnAppId):
             return ("⬇  Install game", lambda e=e: self.install_repack(e))
         if st == "waiting_steam":
             return ("⬇  Install in Steam", lambda e=e: self.install_steam_base(e))
-        if e.status.value == "downloaded":
+        if e.status.value == "downloaded" and st != "waiting_parts":
             return ("⬇  Install", lambda e=e: self.extract(e))
         if e.status.value in ("installed", "extracted") and not e.executable:
             return ("⚙  Set up", lambda e=e: self.choose_executable(e))
@@ -3303,11 +3308,11 @@ class _Couch(OwnAppId):
             self._poll_browser()
         rows = []
         if m is not None:
-            if st == "downloading":
+            if st in ("downloading", "queued"):
                 rows.append(("Pause", lambda: do(m.pause, "Paused"), "ghost", ""))
             if st == "paused":
                 rows.append(("Resume", lambda: do(m.resume, "Resumed"), "primary", ""))
-            if st in ("downloading", "paused"):
+            if st in ("downloading", "queued", "paused"):
                 rows.append(("Cancel download", lambda: self.show_overlay(
                     f"Cancel {title}?", "The download stops. It has to be started again in the browser.",
                     [("Cancel download", lambda: do(m.cancel, "Download cancelled"), "danger"),
@@ -3339,12 +3344,12 @@ class _Couch(OwnAppId):
 
     def _pause_or_resume_all(self) -> None:
         active = any(d.get("status") in ("downloading", "metadata", "queued", "checking") for d in self.downloads) \
-            or any(d.get("state") == "downloading" for d in self.browser_downloads)
+            or any(d.get("state") in ("downloading", "queued") for d in self.browser_downloads)
         m = self._browser_manager()
         if m is not None:
             for d in self.browser_downloads:
                 try:
-                    if active and d.get("state") == "downloading":
+                    if active and d.get("state") in ("downloading", "queued"):
                         m.pause(d["id"])
                     elif not active and d.get("state") == "paused":
                         m.resume(d["id"])
@@ -4750,7 +4755,8 @@ class _Couch(OwnAppId):
         title = d.get("game") or d.get("name") or "Download"
         st = d.get("state") or ""
         lib = d.get("library") or ""
-        status = {"adding": "Adding to your Library", "added": "In your Library"}.get(lib, st.capitalize())
+        status = {"adding": "Adding to your Library", "added": "In your Library"}.get(
+            lib, "Waiting for its turn" if st == "queued" else st.capitalize())
         if lib.startswith("failed"):
             status = "Could not add it to the Library"
         got, total = d.get("received") or 0, d.get("total") or 0

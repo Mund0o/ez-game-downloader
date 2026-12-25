@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -85,6 +86,7 @@ class PostProcessor:
         self.choose_executable = None        # LibraryManager.auto_executable: Play works right after extracting
         self.on_ready = None                 # (entry id) a game is installed and has its executable: checked next
         self.before_update = None            # LibraryManager.backup_saves: saves are zipped before an update
+        self.unfinished_files = lambda game_id: []   # names of a game's files still being downloaded (the core sets it)
         self.resumable: list[dict] = []      # extractions the app was closed during (finished on the next start)
         self._fix_seen: dict[int, float] = {}  # fix-only entries whose fix was found in their Steam game (when)
 
@@ -162,7 +164,7 @@ class PostProcessor:
         s = self.settings.settings
         if s.extract_into_install_dir:
             return Path(s.install_dir) / safe_dirname(entry.title)
-        return archive.parent / safe_dirname(re.sub(r"(\.part\d+)?\.(rar|zip|7z|tar(\.\w+)?|\d{3})$", "",
+        return archive.parent / safe_dirname(re.sub(r"([ ._-]part\d+)?\.(rar|zip|7z|tar(\.\w+)?|\d{3})$", "",
                                                      archive.name, flags=re.I) or entry.title)
 
     # ------------------------------------------------------ multi-part sets
@@ -180,16 +182,97 @@ class PostProcessor:
         names = [m.file_name or m.label.split("—")[-1].strip() for m in (game.download_methods or [])] if game else []
         return vol.expected_parts(names, set_key)
 
+    WAITING = "waiting_parts"            # LibraryEntry.setup["state"] while parts of the download are missing
+
+    def set_status(self, game_id: str | None, folder: Path, set_key: str) -> vol.SetStatus:
+        return vol.set_status(folder, set_key, self.expected_parts(game_id, set_key), self.unfinished_files(game_id))
+
+    def settle_part(self, path: Path) -> Path:
+        """``Game.part2 (1).rar`` → ``Game.part2.rar``: the name was taken by an earlier download of the same part,
+        which the new one replaces — an extractor finds the parts by their names."""
+        want = path.with_name(vol.plain_part_name(path.name))
+        if want == path or not path.is_file():
+            return path
+        if any(e.status is LibraryStatus.EXTRACTING and e.download_path and Path(e.download_path).parent == path.parent
+               for e in self.library.all()):
+            return path                          # (the earlier one may be read right now)
+        try:
+            os.replace(path, want)
+        except OSError as exc:
+            log.warning("could not rename %s: %s", path, exc)
+            return path
+        log.info("%s renamed to %s", path.name, want.name)
+        return want
+
+    async def _gather(self, entry: LibraryEntry, part: Path, volume) -> Path:
+        """All parts of a set in one folder: one that was downloaded elsewhere joins the parts that are here already
+        (only between the app's own folders — files the user picked stay where they are)."""
+        home = Path(entry.download_path).parent if entry.download_path else part.parent
+        if home == part.parent or not home.is_dir() or not part.is_file() or \
+                self.app_folder_of(part) is None or self.app_folder_of(home / part.name) is None:
+            return part
+        known = vol.volume_of(Path(entry.download_path))
+        target = home / part.name
+        if known is None or known.set_key != volume.set_key or target.exists() or \
+                not vol.set_status(home, volume.set_key).have:
+            return part
+        moving = target.with_name(target.name + ".part")          # (not a finished part until it is whole)
+        try:
+            await asyncio.to_thread(shutil.move, part, moving)
+            os.replace(moving, target)
+        except OSError as exc:
+            log.warning("could not move %s to the other parts in %s: %s", part, home, exc)
+            return part
+        self._record(target, "download", entry.game_id)
+        log.info("%s moved to the other parts in %s", part.name, home)
+        return target
+
+    def missing_parts(self, entry: LibraryEntry) -> str | None:
+        """Why the game cannot be used yet although it is in the Library: parts of its download are not in, or it is
+        being extracted. None: nothing to wait for."""
+        if entry.status is LibraryStatus.EXTRACTING:
+            return "it is being extracted"
+        if entry.status is not LibraryStatus.DOWNLOADED or entry.install_path or entry.executable:
+            return None
+        if entry.download_path:
+            v = vol.volume_of(Path(entry.download_path))
+            if v is not None:
+                status = self.set_status(entry.game_id, Path(entry.download_path).parent, v.set_key)
+                return None if status.complete else status.summary
+        if entry.game_id and (left := self.unfinished_files(entry.game_id)):
+            return f"{len(left)} of its files {'is' if len(left) == 1 else 'are'} still downloading"
+        return None
+
+    async def recheck_parts(self, password_of) -> None:
+        """Sets that wait for a part which will not come (its download was cancelled, but the rest is whole), or whose
+        last part came in as the app closed: extracted now if they are complete. ``password_of``: (entry id) → password."""
+        for e in self.library.all():
+            st = e.setup or {}
+            if st.get("state") != self.WAITING or not e.download_path or self.missing_parts(e):
+                continue
+            first = Path(e.download_path)
+            v = vol.volume_of(first)
+            if v is None or not first.is_file():
+                continue
+            log.info("%s: every part is in", e.title)
+            await self.add_volume(e, first, v, await password_of(e.id), extract=st.get("extract", True),
+                                  delete_archive=st.get("delete"))
+
     async def add_volume(self, entry: LibraryEntry, part: Path, volume, password: str | None, *,
                          extract: bool = True, dest: Path | None = None, delete_archive: bool | None = None) -> dict:
         """Record one finished part; extract the set from its first volume once every part is present."""
-        status = vol.set_status(part.parent, volume.set_key, self.expected_parts(entry.game_id, volume.set_key))
+        part = await self._gather(entry, part, volume)
+        entry = self.library.get(entry.id) or entry      # (another part may have been added meanwhile)
+        status = self.set_status(entry.game_id, part.parent, volume.set_key)
         entry.download_path = str(part.parent / volume.first_name)
         key = (entry.id, volume.set_key)
         if not status.complete:
             entry.notes = f"Multi-part download: {status.summary}. Extraction starts when the last part is in."
-            if entry.status not in (LibraryStatus.EXTRACTED, LibraryStatus.INSTALLED):
+            if entry.status not in (LibraryStatus.EXTRACTED, LibraryStatus.INSTALLED, LibraryStatus.EXTRACTING):
                 entry.status = LibraryStatus.DOWNLOADED
+                if (entry.setup or {}).get("state") in (None, self.WAITING):
+                    entry.setup = {"state": self.WAITING, "text": status.summary, "extract": extract,
+                                   "delete": delete_archive}
             self.library.update(entry)
             self.emit("library_changed", entry.id)
             return {"complete": False, "summary": status.summary, "extracting": False}
@@ -198,6 +281,8 @@ class PostProcessor:
         if key in self._sets_extracting or done or entry.status is LibraryStatus.EXTRACTING:
             return {"complete": True, "summary": status.summary, "extracting": False}
         self._sets_extracting.add(key)
+        if (entry.setup or {}).get("state") == self.WAITING:
+            entry.setup = {}
         entry.notes = f"Multi-part download: {status.summary}."
         self.library.update(entry)
         self.emit("library_changed", entry.id)
@@ -272,7 +357,7 @@ class PostProcessor:
             if not base or base[1] is None:
                 continue
             archive = self.fix_archive_of(e)
-            if archive is None:
+            if archive is None or self.missing_parts(e):
                 continue
             if self._has_onlinefix(base[1]):
                 self._fix_seen[e.id] = now
@@ -281,6 +366,10 @@ class PostProcessor:
         return out
 
     async def on_download_completed(self, task: DownloadTask, content: Path | None) -> LibraryEntry:
+        if content is not None and content.is_file():
+            settled = self.settle_part(content)
+            if settled != content:
+                content, task.filename = settled, settled.name
         self._record(content, "download", task.game_id)
         if content is not None and content.is_file():
             volume = vol.volume_of(content)
@@ -454,7 +543,7 @@ class PostProcessor:
         if any(is_within(dest, r) for r in (s.install_dir, s.download_dir)):
             self._record(dest, "install", entry.game_id)   # never a Steam game's folder (not the app's to delete)
         chosen = None
-        if (entry.setup or {}).get("state") == "waiting_steam":
+        if (entry.setup or {}).get("state") in ("waiting_steam", self.WAITING):
             entry.setup = {}
             self.library.update(entry)
         if not installer and self.choose_executable:

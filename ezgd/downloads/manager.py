@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -37,6 +38,21 @@ class DuplicateDownloadError(DownloadCommandError):
     pass
 
 
+class DownloadSlots:
+    """The one "downloads at once" limit, shared by the queue here (core thread) and the in-app browser's downloads
+    (interface thread). The browser's used to start without asking: eight parts clicked on a file host's page ran at
+    once with the limit at 1. Both sides count and start under ``lock``. The browser's waiting downloads go first: their
+    links are open already and expire."""
+
+    def __init__(self, limit: Callable[[], int]):
+        self.lock = threading.Lock()
+        self.limit = limit
+        self.queue_running = 0
+        self.browser_running = 0
+        self.browser_waiting = 0
+        self.browser_files: tuple[tuple[str | None, str], ...] = ()     # (game id, file name) not finished yet
+
+
 class DownloadManager:
     def __init__(self, repo: DownloadRepository, settings, http: HttpEngine, torrents: TorrentEngine | None,
                  emit: Emit, *, client: SafeHttpClient | None = None,
@@ -61,6 +77,9 @@ class DownloadManager:
         self._last_resume_save = time.monotonic()
         self.is_playing: Callable[[], bool] = lambda: False     # set by the core: a game is running
         self._playing = False
+        self.slots = DownloadSlots(lambda: self.max_concurrent)
+        self._limit_changed = False
+        self.on_gone: Callable[[DownloadTask], Any] | None = None    # a download was cancelled, or removed unfinished
         self._held: set[int] = set()              # downloads put back in the queue outside the download hours
 
     # ------------------------------------------------------------ lifecycle
@@ -163,19 +182,22 @@ class DownloadManager:
 
     def _hold(self, task: DownloadTask) -> None:
         """Back into the queue until the download hours start (resumed by itself then — not a user pause)."""
+        self._requeue(task, self._hours_text())
+        self._held.add(task.id)
+        log.info("download %s waits for the download hours", task.id)
+
+    def _requeue(self, task: DownloadTask, why: str) -> None:
         if task.kind is DownloadKind.HTTP:
-            job = self._jobs.pop(task.id, None)
+            job = self._jobs.get(task.id)         # (it leaves _jobs when it has ended: not started again before that)
             if job:
                 job.cancel()
         elif self.torrents and task.id in self.torrents.handles:
             self.torrents.pause(task)
         task.status = DownloadStatus.QUEUED
-        task.status_detail = self._hours_text()
+        task.status_detail = why
         task.speed = 0.0
-        self._held.add(task.id)
         self._persist(task, force=True)
         self._publish(task, force=True)
-        log.info("download %s waits for the download hours", task.id)
 
     def _apply_rates(self) -> None:
         """The speed limits in effect: the user's, and the lower "while playing" one while a game runs."""
@@ -229,15 +251,36 @@ class DownloadManager:
         return sum(1 for t in self.tasks.values() if t.status in ACTIVE)
 
     def _schedule(self) -> None:
-        if self.outside_hours():
-            return                                # nothing starts outside the download hours
-        free = self.max_concurrent - self._active_count()
-        if free <= 0:
-            return
-        queued = sorted((t for t in self.tasks.values() if t.status is DownloadStatus.QUEUED),
-                        key=lambda t: (-t.priority, t.id))
-        for task in queued[:free]:
-            self._start(task)
+        slots = self.slots
+        with slots.lock:
+            if self._limit_changed:
+                self._limit_changed = False
+                self._trim(self._active_count() + slots.browser_running - self.max_concurrent)
+            slots.queue_running = self._active_count()
+            if self.outside_hours():
+                return                            # nothing starts outside the download hours
+            free = self.max_concurrent - slots.queue_running - slots.browser_running - slots.browser_waiting
+            if free <= 0:
+                return
+            queued = sorted((t for t in self.tasks.values() if t.status is DownloadStatus.QUEUED
+                             and t.id not in self._jobs), key=lambda t: (-t.priority, t.id))
+            for task in queued[:free]:
+                self._start(task)
+            slots.queue_running = self._active_count()
+
+    def _trim(self, over: int) -> None:
+        """The limit was lowered: the last ``over`` downloads go back into the queue and continue from where they are
+        when it is their turn. One whose host cannot continue a download would lose everything: it is finished."""
+        for task in sorted((t for t in self.tasks.values() if t.status in ACTIVE),
+                           key=lambda t: (t.priority, -t.id)):
+            if over <= 0:
+                return
+            if task.status in (DownloadStatus.CHECKING, DownloadStatus.VERIFYING) or \
+                    (task.kind is DownloadKind.HTTP and task.downloaded_bytes and task.resumable is False):
+                continue
+            self._requeue(task, "Waiting for its turn")
+            log.info("download %s back in the queue: %d at once", task.id, self.max_concurrent)
+            over -= 1
 
     def _start(self, task: DownloadTask) -> None:
         task.started_at = task.started_at or time.time()
@@ -338,6 +381,7 @@ class DownloadManager:
                 await self.on_completed(task, content)
             except Exception:
                 log.exception("post-processing failed for download %s", task.id)
+            self._persist(task, force=True)       # (a part's file may have been given its proper name)
         self.wake()
 
     def _fail(self, task: DownloadTask, message: str) -> None:
@@ -554,7 +598,22 @@ class DownloadManager:
         self._persist(task, force=True)
         self._publish(task, force=True)
         self.wake()
+        self._gone(task)
         return task.snapshot()
+
+    def _gone(self, task: DownloadTask) -> None:
+        if self.on_gone is not None:
+            try:
+                self.on_gone(task)
+            except Exception:
+                log.exception("after download %s was cancelled", task.id)
+
+    def unfinished_files(self, game_id: str | None) -> list[str]:
+        """Names of this game's files that are still on their way, here or in the in-app browser. (A failed one counts
+        only as missing: it may never come.)"""
+        ours = [t.filename for t in list(self.tasks.values()) if t.game_id == game_id and t.filename
+                and (t.status in ACTIVE or t.status in (DownloadStatus.QUEUED, DownloadStatus.PAUSED))]
+        return ours + [name for gid, name in self.slots.browser_files if gid == game_id]
 
     def content_path(self, task_id: int) -> Path | None:
         """The file or folder this download wrote (what Remove + "delete files" deletes)."""
@@ -674,6 +733,7 @@ class DownloadManager:
         elif key == "http_max_retries":
             self.http.max_retries = int(value)
         elif key == "max_concurrent_downloads":
+            self._limit_changed = True
             self.wake()
         elif self.torrents and key.startswith("torrent_"):
             self._apply_rates()                   # (keeps the "while playing" limit in force)

@@ -3059,6 +3059,9 @@ class GameSetupPage(Page):
         if status == "extracting" or e.id in w.extraction:
             pct = int(w.extraction.get(e.id, 0) * 100)
             out.append(["Unpack", "working", f"{pct} % — this takes a few minutes for a big game"])
+        elif status == "downloaded" and st == "waiting_parts":
+            out[0] = ["Download", "working", (e.setup.get("text") or "Some parts are missing").capitalize()]
+            out.append(["Unpack", "todo", "Starts by itself when every part is in"])
         elif status == "downloaded":
             out.append(["Unpack", "now", "The downloaded archive goes into your games folder"])
             nxt = ("Unpack the game", lambda: w.extract(e))

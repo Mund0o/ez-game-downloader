@@ -318,7 +318,8 @@ program downloads (`.exe`, `.msi` … — the fake download buttons on file host
 use the camera, microphone, location or notifications; the address bar accepts a pasted link and *Open in
 my browser* is always there as a fallback; cookies and cache are kept in memory only and discarded when the app closes. Hosts that only
 accept visits from the source's page (FileDitch, Buzzheavier — verified 2026-10-10) open on that page so your
-click comes from there. These transfers pause and resume while the app is open but **cannot continue after the
+click comes from there. They share the *At once* limit with the
+download queue: the ones over it wait for their turn. These transfers pause and resume while the app is open but **cannot continue after the
 app is closed** (you are warned when quitting); torrent and Pixeldrain downloads can. The component adds
 ~310 MB to the app.
 

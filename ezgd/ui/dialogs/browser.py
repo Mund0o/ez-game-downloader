@@ -374,6 +374,9 @@ if AVAILABLE:
 
 
 # ------------------------------------------------------------------ transfers
+LIVE = ("downloading", "queued", "paused")           # BrowserDownload.state while it is not finished
+
+
 @dataclass
 class BrowserDownload:
     id: int
@@ -390,7 +393,8 @@ class BrowserDownload:
     retry_at: float = 0.0               # when it is tried again after a dropped connection (0: not waiting)
     retries: int = 0                    # tries since the last byte came in
     gave_up: bool = False               # out of tries: waits for the player's Resume (shown as paused)
-    held: bool = False                  # paused by the player while it waited to be tried again
+    paused: bool = False                # by the player
+    queued: bool = False                # held back by the app: "downloads at once" are running already
     lost_at: int = -1                   # bytes it had when its connection last dropped
 
     def freeze(self) -> None:
@@ -419,7 +423,7 @@ class BrowserDownload:
     def state(self) -> str:
         if self.final:
             return self.final["state"]
-        return "paused" if self.req.isPaused() or self.gave_up or self.held else "downloading"
+        return "paused" if self.paused or self.gave_up else "queued" if self.queued else "downloading"
 
     @property
     def error(self) -> str:
@@ -453,6 +457,7 @@ class BrowserDownloads(QObject):
         self.actions = actions
         self.items: dict[int, BrowserDownload] = {}
         self._next = 1
+        self._stopping = False
         self._entries: dict[str, int] = {}          # game id → library entry created from browser downloads
         profile().downloadRequested.connect(self._requested)
         self.changed.connect(actions.browser_downloads_changed.emit)
@@ -472,7 +477,40 @@ class BrowserDownloads(QObject):
         return Path(st.get("download_dir") or Path.home() / "Downloads")
 
     def active(self) -> int:
-        return sum(1 for d in self.items.values() if d.state in ("downloading", "paused"))
+        return sum(1 for d in self.items.values() if d.state in LIVE)
+
+    def _fill_slots(self) -> None:
+        """Start as many downloads as "downloads at once" allows, together with the download queue's (DownloadSlots);
+        the others are held, in the order they were clicked. The browser's engine starts every download by itself: a
+        held one is paused with its connection open, and continues where it is when it is its turn."""
+        downloads = getattr(self.actions.core, "downloads", None)
+        if downloads is None or self._stopping:
+            return                                   # (the core is still starting, or has stopped)
+        slots = downloads.slots
+        live = [d for d in self.items.values() if d.final is None]
+        ready = [d for d in live if not d.paused and not d.gave_up]
+        with slots.lock:
+            running = [d for d in ready if not d.queued]
+            limit = max(1, slots.limit())
+            back, running = running[limit:], running[:limit]
+            for d in back:
+                d.queued = True
+            waiting = [d for d in ready if d.queued]
+            start = [] if back else waiting[:max(0, limit - slots.queue_running - len(running))]
+            for d in start:
+                d.queued = False
+            slots.browser_running = len(running) + len(start)
+            slots.browser_waiting = len(waiting) - len(start)
+            slots.browser_files = tuple((d.game.id if d.game is not None else None, d.name) for d in live)
+        for d in back:
+            d.retry_at, d.note = 0.0, ""
+            d.req.pause()
+            log.info("browser download: %s waits for its turn (%d at once)", d.name, limit)
+        for d in start:
+            if d.req.state() == QWebEngineDownloadRequest.DownloadInterrupted:
+                d.note = "connection lost — trying again now"      # (the host closed it while it was held)
+            d.req.resume()
+            log.info("browser download: %s goes on, it is its turn", d.name)
 
     def _session_for(self, page) -> "BrowserDownloadDialog | None":
         while page is not None:
@@ -500,16 +538,24 @@ class BrowserDownloads(QObject):
         dest = self.dest_for(session.game)
         dest.mkdir(parents=True, exist_ok=True)
         req.setDownloadDirectory(str(dest))
+        from ezgd.installation.volumes import plain_part_name
+        plain = plain_part_name(req.downloadFileName())
+        if plain != req.downloadFileName() and not (dest / plain).exists():
+            req.setDownloadFileName(plain)            # "Game.part2 (1).rar": the name was only taken somewhere else
         req.accept()
-        d = BrowserDownload(self._next, req, session.game, _host(req.url()) or session.host_label, session)
+        d = BrowserDownload(self._next, req, session.game, _host(req.url()) or session.host_label, session, queued=True)
         self._next += 1
         self.items[d.id] = d
         req.isFinishedChanged.connect(lambda d=d: self._finished(d))
         req.isPausedChanged.connect(self.changed.emit)
         # (after the state: Qt says whether it is finished only once the state has changed)
         req.stateChanged.connect(lambda _s, d=d: QTimer.singleShot(0, self, lambda: self._interrupted(d)))
+        self._fill_slots()
+        if d.queued:
+            req.pause()
         self._timer.start()
-        log.info("browser download: %s from %s started (%s)", req.downloadFileName(), d.host,
+        log.info("browser download: %s from %s %s (%s)", req.downloadFileName(), d.host,
+                 "waits for its turn" if d.queued else "started",
                  format_bytes(req.totalBytes()) if req.totalBytes() > 0 else "size not given")
         session.download_started(d)
         self.changed.emit()
@@ -520,7 +566,7 @@ class BrowserDownloads(QObject):
         here as downloading at 0 B/s, without a word (an AnkerGames download stood still at 31.7 GiB, 2026-10-29). It
         is tried again from where it stopped (the host's byte ranges), after a pause that grows with each try."""
         if d.final is not None or d.req.isFinished() or d.req.state() != QWebEngineDownloadRequest.DownloadInterrupted \
-                or d.retry_at or d.gave_up or d.held or d.req.isPaused():
+                or d.retry_at or d.gave_up or d.paused or d.queued:
             return
         got = d.req.receivedBytes()
         if got > d.lost_at:
@@ -543,6 +589,7 @@ class BrowserDownloads(QObject):
 
     def _tick(self) -> None:
         now = time.monotonic()
+        self._fill_slots()                           # (the limit was changed, or the download queue has room again)
         for d in self.items.values():
             if d.final is None and d.retry_at:
                 left = d.retry_at - now
@@ -552,7 +599,7 @@ class BrowserDownloads(QObject):
                     d.retry_at, d.note = 0.0, "connection lost — trying again now"
                     d.retries += 1
                     d.req.resume()
-            elif d.note and d.final is None and not (d.gave_up or d.held) and d.req.receivedBytes() > d.lost_at \
+            elif d.note and d.final is None and not (d.gave_up or d.paused) and d.req.receivedBytes() > d.lost_at \
                     and d.req.state() == QWebEngineDownloadRequest.DownloadInProgress:
                 d.note = ""
                 log.info("browser download: %s going again (from %s)", d.name, format_bytes(d.lost_at))
@@ -590,7 +637,10 @@ class BrowserDownloads(QObject):
                  f" — {d.error}" if d.error else "")
         if d.state in ("cancelled", "failed"):
             self._drop_partial(d)
+        self._fill_slots()                           # the next one's turn
         self.changed.emit()
+        if d.state != "completed" and d.game is not None:
+            self.actions.bridge.call(self.actions.core.recheck_parts())      # its set may be whole without it
         if d.state == "completed" and d.game is not None:
             # each file goes to the library as soon as it is done; parts of a multi-part archive are
             # collected into one entry and extracted once the last part is in
@@ -601,7 +651,7 @@ class BrowserDownloads(QObject):
         session = d.session
         if not shiboken6.isValid(session):
             return                      # its window went with the main window (the app closing, the download cancelled)
-        if not any(x.state in ("downloading", "paused") for x in self.items.values() if x.session is session):
+        if not any(x.state in LIVE for x in self.items.values() if x.session is session):
             session.downloads_settled()
 
     def _add_to_library(self, game, items: list[BrowserDownload]) -> None:
@@ -679,20 +729,19 @@ class BrowserDownloads(QObject):
     def pause(self, did: int) -> None:
         if (r := self._running(did)) is not None:
             d = self.items[did]
-            if d.retry_at or r.state() == QWebEngineDownloadRequest.DownloadInterrupted:
-                d.held, d.retry_at, d.note = True, 0.0, ""       # waiting after a dropped connection: not tried again
-                self.changed.emit()
+            d.paused, d.retry_at, d.note = True, 0.0, ""         # (also not tried again after a dropped connection)
             r.pause()
+            self._fill_slots()
+            self.changed.emit()
 
     def resume(self, did: int) -> None:
         if (r := self._running(did)) is not None:
             d = self.items[did]
-            if d.held or d.gave_up:
-                d.held = d.gave_up = False
-                d.retries = 0
-                if r.state() == QWebEngineDownloadRequest.DownloadInterrupted:
-                    d.note = "connection lost — trying again now"
-            r.resume()
+            if d.paused or d.gave_up:
+                d.paused = d.gave_up = False
+                d.retries, d.note = 0, ""
+                d.queued = True                                  # goes on now, or when it is its turn
+            self._fill_slots()
             self._timer.start()
             self.changed.emit()
 
@@ -710,6 +759,7 @@ class BrowserDownloads(QObject):
         return [d.snapshot() for d in self.items.values()]
 
     def cancel_all(self) -> None:
+        self._stopping = True                        # (nobody's turn any more)
         for d in self.items.values():
             if d.final is None:
                 d.req.cancel()
@@ -1243,7 +1293,10 @@ class BrowserDownloadDialog(OwnAppId, QDialog):
         if self.isVisible():
             from ezgd.installation.volumes import volume_info
             v = volume_info(d.name)
-            if v is not None:
+            if d.queued:
+                self.actions.toasts.show("Waiting for its turn", f"{d.name} starts by itself when a running download "
+                                         "is done (Downloads → At once).", "success")
+            elif v is not None:
                 self.actions.toasts.show(f"Part {v.index} started", "Get the other parts from the game page too — "
                                          "the game is extracted once the last part is in.", "success")
             else:

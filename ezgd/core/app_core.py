@@ -35,7 +35,7 @@ from ezgd.downloads.manager import DownloadCommandError, DownloadManager
 from ezgd.downloads.models import DownloadStatus
 from ezgd.downloads.torrent_engine import TorrentEngine, TorrentError, inspect_torrent
 from ezgd.installation.archives import detect_format, find_archives
-from ezgd.installation.volumes import set_status as vol_set_status, volume_of
+from ezgd.installation.volumes import volume_of
 from ezgd.platform.steam import remove_shortcut as steam_remove_shortcut
 from ezgd.installation.pipeline import PostProcessor, choose_archives
 from ezgd.library import deep_history, gameplay, repair_planner, repair_reports, repair_state, repairs, script_repair
@@ -273,6 +273,8 @@ class AppCore:
         self.downloads = DownloadManager(self.download_repo, self.settings, self.http_engine, self.torrents,
                                          self.emit, client=self.client, on_completed=self._after_download,
                                          log_event=db.log_event)
+        self.post.unfinished_files = self.downloads.unfinished_files      # a set of parts waits for all of them
+        self.downloads.on_gone = lambda task: self._soon(self.recheck_parts())
         self.downloads.is_playing = lambda: bool(self.library.running_ids())   # "slower while playing"
         await self.downloads.start()
         self.downloads._apply_rates()
@@ -920,6 +922,10 @@ class AppCore:
                    "quick_menu_key", "controller_status", "set_controller_profile", "reconnect_controller", "hold_input_layout", "let_go_input_layout"}
         if method not in allowed:
             raise ValueError(f"unknown library call {method}")
+        if method in ("launch", "launch_via_steam", "run_installer", "diagnose", "add_to_steam",
+                      "apply_diagnosis_fix"):
+            entry_id = args[0] if args else kwargs.get("entry_id")
+            await self._need_all_parts(entry_id, "Diagnose works" if "diagnos" in method else "It can be started")
         fn = getattr(self.library, method)
         return await asyncio.to_thread(fn, *args, **kwargs)
 
@@ -981,6 +987,11 @@ class AppCore:
     async def extract_entry(self, entry_id: int, archive: str, dest: str | None = None,
                             password: str | None = None, delete_archive: bool | None = None) -> bool:
         e = self.library.get(entry_id)
+        v = volume_of(Path(archive))
+        if v is not None:
+            status = await asyncio.to_thread(self.post.set_status, e.game_id, Path(archive).parent, v.set_key)
+            if status.unusable:
+                raise SourceError(f"{e.title}: {status.summary}. It can be extracted once every part is in.")
         pw = password if password is not None else await self.entry_password(entry_id)
         dest_p = Path(dest) if dest else self.post.default_extract_dest(e, Path(archive))
         return await self.post.extract(e, Path(archive), dest_p, pw,
@@ -1000,6 +1011,11 @@ class AppCore:
         """A file the in-app browser finished (noted in ``pending_imports``): into the Library — or, with ``entry_id``,
         extracted into that game (a fix downloaded after it); a .torrent is started. Crossed out once dealt with, also
         when it failed (the user is told then); left noted when the app closes meanwhile, for the next start."""
+        settled = self.post.settle_part(Path(path))
+        if str(settled) != path:
+            self.pending_imports.add(settled, game_id, entry_id)
+            self.pending_imports.done(path)
+            path = str(settled)
         try:
             if Path(path).suffix.lower() == ".torrent":
                 r = await self.add_browser_torrent(game_id, path)
@@ -1023,8 +1039,7 @@ class AppCore:
     async def resume_browser_imports(self) -> None:
         """Downloads that finished in the in-app browser but were not in the Library when the app closed."""
         rows, self._left_over = self._left_over, []
-        if rows:
-            await asyncio.sleep(self.RESUME_IMPORTS_AFTER)
+        await asyncio.sleep(self.RESUME_IMPORTS_AFTER)
         for r in rows:
             path, name = r["path"], Path(r["path"]).name
             if not Path(path).is_file():              # deleted, or a .torrent that was already started
@@ -1057,6 +1072,19 @@ class AppCore:
                 log.warning("adding %s failed: %s", path, exc)
                 if not self.library.closing:
                     self.emit("notify", ("Adding a download failed", f"{name}: {exc}"))
+        await self.recheck_parts()
+
+    async def recheck_parts(self) -> None:
+        """Multi-part downloads that wait for parts: installed now if everything is in after all."""
+        await self.post.recheck_parts(self.entry_password)
+
+    async def _need_all_parts(self, entry_id: int, what: str) -> None:
+        """Nothing looks at, starts or repairs a game whose parts are still coming in: it would judge half a game."""
+        e = self.library_repo.get(entry_id)
+        why = await asyncio.to_thread(self.post.missing_parts, e) if e is not None else None
+        if why:
+            raise SourceError(f"{e.title} is not ready yet: {why}. {what} once every part is in and the game is "
+                              "extracted.")
 
     async def import_downloaded_files(self, game_id: str, paths: list[str], *, verify: bool = True,
                                       extract: bool = True, delete_after: bool = False) -> dict:
@@ -1169,7 +1197,7 @@ class AppCore:
                 self.library.repo.update(entry)
             password = await self.entry_password(entry.id)
             part = parts[-1]
-            status = vol_set_status(part.parent, set_key, self.post.expected_parts(g.id, set_key))
+            status = self.post.set_status(g.id, part.parent, set_key)
             summaries.append(status.summary)
             complete = complete and status.complete
             if status.complete and extract:
@@ -1710,6 +1738,7 @@ class AppCore:
                          protons: bool = True) -> list[dict]:
         """“Try fixes for me”: test candidate setups one after another (each in a throw-away prefix).
         ``deep`` (“Try everything”): many more setups; stops at the first one that keeps the game running."""
+        await self._need_all_parts(entry_id, "Diagnose works")
         async with self._testing(entry_id):
             with self._watching_longer(entry_id):
                 try:
@@ -1782,6 +1811,7 @@ class AppCore:
         logging — and analyses that run (no need to do a diagnostic launch by hand)."""
         if self.library.is_running(entry_id):
             raise SourceError("Stop the game first.")
+        await self._need_all_parts(entry_id, "Diagnose works")
         async with self._testing(entry_id):
             try:
                 return await self._investigate_once(entry_id, symptom)
@@ -1991,6 +2021,7 @@ class AppCore:
         return report
 
     async def diagnose_game(self, entry_id: int, symptom: str = "", evidence: dict | None = None) -> dict:
+        await self._need_all_parts(entry_id, "Diagnose works")
         e = self.library.get(entry_id)
         pdb = None if IS_WINDOWS else await self.protondb_summary(e.steam_app_id)
         rep = await self.integrity_report(entry_id)
@@ -2455,6 +2486,7 @@ class AppCore:
             self.brain.require()
         elif mode not in ("quick", "standard", "deep"):
             raise SourceError("Unknown diagnosis mode.")
+        await self._need_all_parts(entry_id, "Diagnose works")
         async with self._testing(entry_id):
             with self._watching(symptom), self._watching_longer(entry_id):
                 self._attempt = secrets.token_hex(10)
@@ -3916,6 +3948,7 @@ class AppCore:
     async def apply_fix(self, entry_id: int, kind: str, value: str) -> str:
         """Apply a fix from the debugging assistant; the next run of the game then tells whether it helped."""
         self._check_stop()
+        await self._need_all_parts(entry_id, "Repairs work")
         if kind == "script_patch":
             return await self.apply_script_patch(entry_id, value)
         if kind in ("winetricks", "separate_prefix", "reset_prefix", "repair_prefix", "copy_files", "copy_folder"):
@@ -4417,6 +4450,8 @@ class AppCore:
         if not (s.check_new_games and s.hidden_tests and hidden.available() and e.executable
                 and is_windows_binary(Path(e.executable))):
             return None
+        if await asyncio.to_thread(self.post.missing_parts, e):
+            return None                               # (checked when its extraction has finished)
         if self.new_game_checks().get(str(entry_id), {}).get("status") in ("ready", "fixed", "changed", "problem"):
             return None
         self._set_check(entry_id, status="waiting", detail="checked as soon as no game is running")

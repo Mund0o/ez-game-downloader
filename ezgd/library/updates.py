@@ -28,7 +28,7 @@ def parse_version(text: str | None) -> str | None:
         return None
     t = str(text).strip()
     name = re.sub(r"\.(rar|zip|7z|tar|gz|xz|\d{3})$", "", t, flags=re.I)
-    name = re.sub(r"\.part\d+$", "", name, flags=re.I)
+    name = re.sub(r"[ ._-]part\d+$", "", name, flags=re.I)
     m = _IN_NAME.search(name) or _IN_NAME.search(" " + name)
     if m:
         return m.group(1).replace("_", ".")

@@ -179,7 +179,7 @@ class CouchBrowser:
         self.couch.browser = None
         self.couch._away = None
         self.couch._come_back()                          # in front again (and filling its screen)
-        if any(d.state in ("downloading", "paused", "completed") for d in getattr(self.dlg, "started", [])):
+        if any(d.state in ("downloading", "queued", "paused", "completed") for d in getattr(self.dlg, "started", [])):
             self.couch.toasts.show("Download started", "It continues on the Downloads tab and goes into your "
                                                        "Library when it is done.", "success")
 

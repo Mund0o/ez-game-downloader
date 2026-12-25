@@ -535,6 +535,8 @@ class LibraryPage(QWidget):
             return "Ready to install"
         if state == "waiting_steam":
             return "Waiting for Steam"
+        if state == "waiting_parts" and e.status is LibraryStatus.DOWNLOADED:
+            return "Waiting for parts"
         if not e.executable and e.status is LibraryStatus.INSTALLED:
             return "Needs setup"
         return STATUS_TEXT.get(str(e.status), str(e.status))
@@ -1067,6 +1069,8 @@ class LibraryPage(QWidget):
             lay.addWidget(self._installer_card(e, gen))
         elif state == "waiting_steam":
             lay.addWidget(self._waiting_steam_card(e))
+        elif state == "waiting_parts" and e.status is LibraryStatus.DOWNLOADED:
+            lay.addWidget(self._waiting_parts_card(e))
         elif needs_setup:
             lay.addWidget(self._setup_studio_card(e))
 
@@ -1138,6 +1142,14 @@ class LibraryPage(QWidget):
                              on_click=lambda: self._install_steam_base(e)))
         row.addStretch(1)
         cl.addLayout(row)
+        return c
+
+    def _waiting_parts_card(self, e) -> QFrame:
+        c, cl = card(margins=(18, 16, 18, 16), spacing=10)
+        cl.addWidget(label("Waiting for the other parts", "h2"))
+        cl.addWidget(label(f"This game comes in several parts: {e.setup.get('text') or 'some are missing'}. When the "
+                           "last one is in, they are put together and extracted into one game by themselves. If a part "
+                           "is not on the Downloads page, download it from the game's page.", "muted", wrap=True))
         return c
 
     def _setup_studio_card(self, e) -> QFrame:
@@ -1591,6 +1603,10 @@ class LibraryPage(QWidget):
             b.setEnabled(False)
         elif state == "installing":
             b = button("  Installing…", "refresh", tooltip="The installer is running in its own window")
+            b.setProperty("variant", "play")
+            b.setEnabled(False)
+        elif state == "waiting_parts" and e.status is LibraryStatus.DOWNLOADED:
+            b = button("  Waiting for parts…", "download", tooltip=e.setup.get("text") or "")
             b.setProperty("variant", "play")
             b.setEnabled(False)
         elif state == "waiting_steam":

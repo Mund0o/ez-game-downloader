@@ -93,6 +93,7 @@ class DownloadTask:
     seeds: int = 0
     files: list[TorrentFile] = field(default_factory=list)
     hash_failures: int = 0
+    resumable: bool | None = None       # http: the host can continue a stopped download (None: not known yet)
 
     PERSISTED = ("kind", "title", "game_id", "source", "source_url", "uri", "referer", "dest_dir",
                  "filename", "status", "status_detail", "error", "priority", "total_bytes",

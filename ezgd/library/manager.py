@@ -591,7 +591,8 @@ class LibraryManager:
             return True
         from ezgd.installation import volumes
         v = volumes.volume_info(p.name)
-        key = v.set_key if v is not None else f"{p.stem.lower()}|oldrar" if p.suffix.lower() == ".rar" else None
+        style = {".rar": "oldrar", ".zip": "spanzip"}.get(p.suffix.lower())
+        key = v.set_key if v is not None else f"{p.stem.lower()}|{style}" if style else None
         return key is not None and bool(volumes.set_status(p.parent, key).have)
 
     def get(self, entry_id: int) -> LibraryEntry:

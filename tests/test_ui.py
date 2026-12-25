@@ -1,5 +1,6 @@
 """UI tests (offscreen Qt): navigation, debounced search, responsiveness, details → download flow."""
 
+import os
 import time
 
 import httpx
@@ -461,6 +462,73 @@ def test_in_app_browser_download_goes_on_after_the_connection_drops(ui, qtbot, s
     m.cancel(d2.id)
     qtbot.waitUntil(lambda: d2.state == "cancelled", timeout=10000)
     assert not d2.path.with_name(d2.path.name + ".download").exists() and not d2.path.exists()
+
+
+def test_browser_downloads_keep_to_the_download_limit(ui, qtbot, server, tmp_path):
+    """Eight parts clicked in the in-app browser ran at once with "At once" at 1: the browser's engine starts every
+    download by itself, and nobody asked the limit. Now they go one after another (or two, …), a raised or lowered
+    number counts at once, and the parts become one game when the last one is in."""
+    import py7zr
+    from ezgd.ui.dialogs import browser
+    if not browser.AVAILABLE:
+        pytest.skip("Qt WebEngine not installed")
+    win, core, _ = ui
+    core.settings.set("max_concurrent_downloads", 1)
+    whole = tmp_path / "w.7z"
+    with py7zr.SevenZipFile(whole, "w") as z:
+        z.writestr(os.urandom(2_600_000), "Parts/Game.exe")
+    data = whole.read_bytes()
+    size = -(-len(data) // 5)
+    page = b""
+    for i in range(5):
+        n = f"Parts.7z.00{i + 1}"
+        server.add(f"/file/{n}", data=data[i * size:(i + 1) * size], chunk_delay=0.05, etag=f'"{i}"',
+                   headers={"Content-Disposition": f'attachment; filename="{n}"'})
+        page += f'<a id="a{i}" href="/file/{n}">{n}</a>'.encode()
+    server.add("/d/parts", data=page, content_type="text/html")
+    g = Game("steamrip", "80", "Parts Game", "https://steamrip.com/parts-game/")
+    core.games.save(g)
+    dlg = browser.BrowserDownloadDialog(win.actions, g, server.url("/d/parts"), "TestHost", win)
+    loaded = []
+    dlg.view.loadFinished.connect(loaded.append)
+    dlg.show()
+    qtbot.waitUntil(lambda: bool(loaded), timeout=20000)
+    for i in range(5):
+        dlg.page.runJavaScript(f"document.getElementById('a{i}').click();")
+        qtbot.waitUntil(lambda: len(dlg.started) == i + 1, timeout=20000)
+    m = browser.manager(win.actions)
+    ds = list(dlg.started)
+
+    def moving(ms=700):
+        """Downloads that really received something (beyond what the held ones had buffered already)."""
+        before = [d.req.receivedBytes() if d.final is None else -1 for d in ds]
+        qtbot.wait(ms)
+        return [i for i, d in enumerate(ds) if d.final is None and before[i] >= 0 and d.req.receivedBytes() > before[i]]
+    assert [d.state for d in ds] == ["downloading"] + ["queued"] * 4
+    qtbot.wait(500)
+    assert moving() == [0]
+    core.settings.set("max_concurrent_downloads", 2)
+    qtbot.waitUntil(lambda: [d.state for d in ds].count("downloading") == 2, timeout=5000)
+    core.settings.set("max_concurrent_downloads", 1)
+    qtbot.waitUntil(lambda: [d.state for d in ds].count("downloading") <= 1, timeout=5000)
+    m.pause(ds[4].id)                                                  # the player's own pause: not started for them
+    most = 0
+
+    def rest_done():
+        nonlocal most
+        most = max(most, sum(d.state == "downloading" for d in ds))
+        return all(d.state == "completed" for d in ds[:4])
+    qtbot.waitUntil(rest_done, timeout=60000)
+    assert most == 1 and ds[4].state == "paused"
+    qtbot.wait(500)
+    [e] = [e for e in core.library.all() if e.game_id == g.id]
+    assert e.status.value == "downloaded" and not e.install_path       # four of five: nothing is extracted yet
+    m.resume(ds[4].id)
+    qtbot.waitUntil(lambda: ds[4].state == "completed", timeout=30000)
+    qtbot.waitUntil(lambda: bool(core.library.get(e.id).install_path), timeout=20000)
+    assert len([x for x in core.library.all() if x.game_id == g.id]) == 1
+    qtbot.waitUntil(lambda: not any(d.path.exists() for d in ds), timeout=10000)
+    dlg.close()
 
 
 def test_download_all_parts_button(ui, qtbot, monkeypatch, routes):

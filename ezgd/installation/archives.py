@@ -112,10 +112,10 @@ _EXT = {".zip": ArchiveFormat.ZIP, ".7z": ArchiveFormat.SEVENZ, ".rar": ArchiveF
         ".tar": ArchiveFormat.TAR, ".tgz": ArchiveFormat.TAR, ".tbz2": ArchiveFormat.TAR,
         ".txz": ArchiveFormat.TAR, ".gz": ArchiveFormat.GZIP, ".bz2": ArchiveFormat.BZIP2,
         ".xz": ArchiveFormat.XZ}
-_RAR_PART = re.compile(r"\.part(\d+)\.rar$", re.I)
+_RAR_PART = re.compile(r"[ ._-]part(\d+)\.rar$", re.I)
 _RAR_OLD_VOL = re.compile(r"\.r\d{2,3}$", re.I)
 _7Z_VOL = re.compile(r"\.7z\.(\d{3})$", re.I)
-_ZIP_VOL = re.compile(r"\.z\d{2}$", re.I)
+_ZIP_VOL = re.compile(r"\.z\d{2,3}$", re.I)
 
 
 @contextlib.contextmanager
@@ -144,7 +144,15 @@ def detect_format(path: Path) -> ArchiveFormat | None:
         return ArchiveFormat.TAR
     if _7Z_VOL.search(path.name) and path.name.lower().endswith(".001"):
         return ArchiveFormat.SEVENZ
+    if _is_spanned_zip(path):                     # Game.zip of Game.z01 …: the end of the archive, no magic in front
+        return ArchiveFormat.ZIP
     return None
+
+
+def _is_spanned_zip(path: Path) -> bool:
+    from ezgd.installation.volumes import volume_of
+    v = volume_of(path) if path.suffix.lower() == ".zip" else None
+    return v is not None and v.set_key.endswith("|spanzip")
 
 
 def _is_tar_compressed(path: Path) -> bool:
@@ -157,7 +165,8 @@ def is_secondary_volume(path: Path) -> bool:
     name = path.name
     m = _RAR_PART.search(name)
     if m:
-        return int(m.group(1)) != 1
+        from ezgd.installation.volumes import volume_of
+        return int(m.group(1)) != 1 and volume_of(path) is not None
     if _RAR_OLD_VOL.search(name) or _ZIP_VOL.search(name):
         return True
     m = _7Z_VOL.search(name)
@@ -229,6 +238,8 @@ def _check_members(dest: Path, members: list[Member]) -> list[str]:
 def list_members(path: Path, fmt: ArchiveFormat, password: str | None = None,
                  tool: str | None = None) -> list[Member]:
     try:
+        if fmt is ArchiveFormat.ZIP and _is_spanned_zip(path):
+            return _list_spanned_zip(path, password)
         if fmt is ArchiveFormat.ZIP:
             with _volumes(path) as src, zipfile.ZipFile(src) as zf:
                 out = []
@@ -262,6 +273,19 @@ def list_members(path: Path, fmt: ArchiveFormat, password: str | None = None,
             raise CorruptArchiveError(f"The 7z archive is incomplete or corrupted: {exc}") from exc
         raise
     raise ArchiveError(f"unsupported format {fmt}")
+
+
+def _list_spanned_zip(path: Path, password: str | None) -> list[Member]:
+    """``Game.zip`` with ``Game.z01 …``: Python's zipfile cannot read one zip over several files, 7-Zip can."""
+    exe = seven_zip()
+    if not exe:
+        raise MissingToolError("Extracting a zip split into .z01, .z02 … needs 7-Zip. Install it (Linux: package "
+                               "'7zip').")
+    res = _run([exe, "l", "-slt", "-ba", f"-p{password or ''}", "--", str(path)])
+    text = res.stdout.decode("utf-8", "replace")
+    if res.returncode != 0:
+        raise _seven_zip_error(text + res.stderr.decode("utf-8", "replace"), res.returncode, "zip")
+    return _parse_7z_slt(text)
 
 
 def _zip_kind(zi: zipfile.ZipInfo) -> str:
@@ -572,7 +596,7 @@ def _extract_zip(archive: Path, staging: Path, password: str | None, prog: _Prog
     exe = seven_zip()
     if exe:
         names = None
-        if only is not None:
+        if only is not None and not _is_spanned_zip(archive):
             with _volumes(archive) as src, zipfile.ZipFile(src) as zf:
                 names = [zi.filename for zi in zf.infolist() if _norm(zi.filename) in only]
         try:

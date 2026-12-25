@@ -208,7 +208,7 @@ class BrowserRow(QFrame):
         total, got = s["total"], s["received"]
         self.bar.setValue(int(got * 1000 / total) if total else (1000 if s["state"] == "completed" else 0))
         parts = [f"{s['game']}" if s["game"] else ""]
-        if s["state"] in ("downloading", "paused"):
+        if s["state"] in ("downloading", "queued", "paused"):
             parts.append(f"{format_bytes(got)} / {format_bytes(total)}" if total else format_bytes(got))
             if s.get("note"):
                 parts.append(s["note"])                  # (its connection dropped: tried again by itself)
@@ -218,6 +218,8 @@ class BrowserRow(QFrame):
                     parts.append(f"{format_eta(s['eta'])} left")
             if s["state"] == "paused" and not s.get("note"):
                 parts.append("paused")
+            elif s["state"] == "queued":
+                parts.append("waiting for its turn")
         elif s["state"] == "completed":
             lib = s["library"]
             parts.append({"adding": "done · adding to your Library…", "added": "done · added to your Library",
@@ -225,7 +227,7 @@ class BrowserRow(QFrame):
         else:
             parts.append("cancelled" if s["state"] == "cancelled" else f"failed: {s['error']}")
         self.info.setText(" · ".join(p for p in parts if p))
-        running = s["state"] in ("downloading", "paused")
+        running = s["state"] in ("downloading", "queued", "paused")
         self.pause_btn.setVisible(running)
         self.cancel_btn.setVisible(running)
         self.remove_btn.setVisible(not running)
@@ -293,7 +295,8 @@ class DownloadsPage(QWidget):
         self.concurrency = spin_box()
         self.concurrency.setRange(1, 16)
         self.concurrency.setFixedWidth(70)
-        self.concurrency.setToolTip("Maximum number of downloads running at the same time")
+        self.concurrency.setToolTip("Maximum number of downloads running at the same time, the in-app browser's "
+                                    "included. The others wait for their turn.")
         self.concurrency.valueChanged.connect(lambda v: self._set("max_concurrent_downloads", v))
         sl.addWidget(self.concurrency)
         sl.addSpacing(8)

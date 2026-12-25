@@ -252,6 +252,7 @@ class HttpEngine:
                         log.info("download %s: server ignored Range; restarting from zero", task.id)
                     mode, existing = "wb", 0
                     task.total_bytes = length_i
+                task.resumable = status == 206 or resp.headers.get("accept-ranges", "").lower() == "bytes"
                 task.downloaded_bytes = existing
                 if task.total_bytes:
                     try:
