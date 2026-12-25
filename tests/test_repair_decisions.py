@@ -133,7 +133,7 @@ async def test_slow_game_gets_long_confirmation(core, tmp_path, monkeypatch):
         results = await core.fixing._run_candidates(e.id, [dict(label="one", overrides={"launch_args": "-windowed"})],
                                              stop_on_success=True)
     assert results[0]["confirmed"]
-    assert calls == [45, core.PATIENT_SECONDS, core.PATIENT_SECONDS]
+    assert calls == [45, core.investigator.PATIENT_SECONDS, core.investigator.PATIENT_SECONDS]
 
 
 async def test_trial_engine_log_and_incomplete_checks(core, tmp_path, monkeypatch):

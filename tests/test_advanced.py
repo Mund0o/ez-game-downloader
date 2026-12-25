@@ -337,7 +337,7 @@ async def test_late_crash_reuses_common_handler_after_menu(core, tmp_path, monke
     async def late(eid, record, symptom, step, before, lab):
         assert lab.eid == e.id and record["played"] == 450
         return dict(status="trying", applied=[], kept="gameplay", before=before)
-    monkeypatch.setattr(core, "_fix_late_crash", late)
+    monkeypatch.setattr(core.investigator, "_fix_late_crash", late)
     result = await core.fixing.fix_my_game(e.id, symptom="crash_later", mode="super_deep")
     assert result["status"] == "trying"
 

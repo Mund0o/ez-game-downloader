@@ -259,17 +259,17 @@ def test_unreal_crash_report_is_read(tmp_path):
 
 
 def test_test_copy_runs_but_real_start_fails_blames_the_overlay(tmp_path):
-    from ezgd.core.app_core import AppCore
+    from ezgd.core.investigator import Investigator
     logs = tmp_path / "logs"
     logs.mkdir()
     (logs / "game-1.log").write_text(run_block("2026-10-12 10:00:00", "GE · Steam overlay (Shift+Tab)", None,
                                                "Proton: x", 1, 3))
     lib = SimpleNamespace(get=lambda i: SimpleNamespace(compat_config=SimpleNamespace(fixes=[])))
-    core = SimpleNamespace(paths=SimpleNamespace(logs=logs), library=lib)
-    d = AppCore._real_start_difference(core, 1, {"prefix": "a copy of the game's prefix"})
+    inv = Investigator(stand_in(tmp_path, paths=SimpleNamespace(logs=logs), library=lib))
+    d = inv._real_start_difference(1, {"prefix": "a copy of the game's prefix"})
     assert d["fix"] == ("enable_fix", "no_steam_overlay")
     (logs / "game-1.log").write_text(run_block("2026-10-12 10:00:00", "GE", None, "Proton: x", 1, 3))
-    d = AppCore._real_start_difference(core, 1, {"prefix": "a fresh prefix (your drive cannot make instant copies)"})
+    d = inv._real_start_difference(1, {"prefix": "a fresh prefix (your drive cannot make instant copies)"})
     assert "cannot establish damage" in d["text"] and "fix" not in d
 
 

@@ -308,7 +308,7 @@ async def test_a_fix_is_trimmed_to_what_it_needs(core, tmp_path, monkeypatch):  
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "import_reg", lambda eid, prefix, files, p=None: imported.append(files))
     monkeypatch.setattr(core.fixing, "run_trials", no_list)
-    monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
+    monkeypatch.setattr(core.investigator, "_memory_path", lambda: tmp_path / "mem.json")
     v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed", v
     assert any(lb.startswith("Without: Load the game's own dwmapi.dll") for lb in labels)
@@ -346,7 +346,7 @@ async def test_a_closer_look_finds_what_the_normal_run_could_not_see(core, tmp_p
     monkeypatch.setattr(core.library, "run_trial", trial)
     monkeypatch.setattr(core.library, "import_reg", lambda *a, **k: None)
     monkeypatch.setattr(core.fixing, "run_trials", no_list)
-    monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
+    monkeypatch.setattr(core.investigator, "_memory_path", lambda: tmp_path / "mem.json")
     v = await core.fixing.fix_my_game(e.id)
     assert v["status"] == "fixed", v
     assert ("Looking closer", {"deep": True}) in calls

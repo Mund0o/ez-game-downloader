@@ -55,12 +55,12 @@ def runtime_verbs(verbs):
 def evidence_choices(core, entry, ev, diagnosis):
     """Use the same trace, last good run, local memory and findings as Deep."""
     exe = Path(entry.executable)
-    trace = core._trace(ev, exe)
-    good = core._load_good_run(entry.id)
+    trace = core.investigator._trace(ev, exe)
+    good = core.investigator._load_good_run(entry.id)
     engine = diagnose.engine_of(exe)
-    chain, suspects = core._trace_suspects(trace, entry, engine, good)
-    suspects += core._finding_suspects(entry.id, diagnosis, trace)
-    dismissed = tracer.no_help(core._memory_path(), trace, engine, entry.title)
+    chain, suspects = core.investigator._trace_suspects(trace, entry, engine, good)
+    suspects += core.investigator._finding_suspects(entry.id, diagnosis, trace)
+    dismissed = tracer.no_help(core.investigator._memory_path(), trace, engine, entry.title)
     options = [dict(label=s.title, gen_id=s.gen_id, overrides=s.changes(entry))
                for s in sorted(suspects, key=lambda x: -x.confidence)
                if s.key not in dismissed and s.confidence >= .55]

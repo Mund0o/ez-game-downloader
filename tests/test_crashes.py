@@ -102,7 +102,7 @@ async def test_a_crash_minutes_in_is_fixed_over_play_sessions(core, tmp_path, mo
             sentry_dump(prefix, "Game.exe")
 
     session(5, 1500)
-    monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
+    monkeypatch.setattr(core.investigator, "_memory_path", lambda: tmp_path / "mem.json")
     notes = []
     monkeypatch.setattr(core, "emit", lambda name, payload: notes.append((name, payload)))
     await core.play._after_play(e.id, 5, 1500)

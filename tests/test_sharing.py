@@ -40,7 +40,7 @@ def srv(core, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(crowd_keys, "ENCRYPT_KEY", s.enc)
     monkeypatch.setattr(crowd_keys, "SIGN_KEY", s.sign)
     monkeypatch.setattr(core.client, "fetch", s.fetch)
-    monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
+    monkeypatch.setattr(core.investigator, "_memory_path", lambda: tmp_path / "mem.json")
     solve(tmp_path, 1)
     return s
 

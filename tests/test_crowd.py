@@ -129,7 +129,7 @@ async def test_the_app_shares_and_learns_through_the_server(core, tmp_path, monk
     monkeypatch.setattr(crowd_keys, "ENCRYPT_KEY", srv.enc)
     monkeypatch.setattr(crowd_keys, "SIGN_KEY", srv.sign)
     monkeypatch.setattr(core.client, "fetch", srv.fetch)
-    monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
+    monkeypatch.setattr(core.investigator, "_memory_path", lambda: tmp_path / "mem.json")
     from ezgd.platform import machine
     (tmp_path / "mem.json").write_text(json.dumps({"solved": [
         {"sig": SIG, "game": "Secret Game", "fixes": [FIX], "machine": {"id": machine.profile().get("id")}}]}))

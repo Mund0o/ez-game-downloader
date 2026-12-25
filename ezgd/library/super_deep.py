@@ -1317,17 +1317,17 @@ class Session:
                 and (base.get("probe") or {}).get("cause") in ("none-seen", "lost-handle", "not-seen")):
             return dict(verdict, status="seen", reason="Steam must start this game to check its controller layout.")
         if symptom in probes.PROBED and base.get("probe"):
-            answer = await self.core._symptom_answer(self.eid, symptom, base)
+            answer = await self.core.investigator._symptom_answer(self.eid, symptom, base)
             if answer:
                 return dict(verdict, **answer)
         if lab.menu(base):
             if self.late:
                 await self.candidates(diagnosis, self.library._proton_for(self.entry))
-                late = await self.core._fix_late_crash(self.eid, self.late, symptom, self.step, before, lab=self)
+                late = await self.core.investigator._fix_late_crash(self.eid, self.late, symptom, self.step, before, lab=self)
                 return dict(late, analysis=report)
             if symptom in ("settings", "mods"):
                 return await self.menu_choices(diagnosis, verdict)
-            difference = await asyncio.to_thread(self.core._real_start_difference, self.eid, base)
+            difference = await asyncio.to_thread(self.core.investigator._real_start_difference, self.eid, base)
             if self.via_steam and difference and difference.get("fix"):
                 return dict(verdict, status="seen", reason="The isolated start passed. Check the actual Steam session "
                             "before changing overlay or controller settings.")
@@ -1583,7 +1583,7 @@ class Session:
         verdict["applied"].append(message)
         if self.first_trace and not self.layers:
             try:
-                self.core._remember(self.first_trace, diagnose.engine_of(Path(self.entry.executable)), self.entry.title,
+                self.core.investigator._remember(self.first_trace, diagnose.engine_of(Path(self.entry.executable)), self.entry.title,
                                     [], winner["overrides"], [winner["label"]])
             except OSError:
                 report["notes"].append("Could not update local crash memory.")

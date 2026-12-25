@@ -271,9 +271,9 @@ def test_a_watched_first_run_can_answer_without_testing_fixes():
     ask = lambda symptom, r, measure=True: asyncio.run(_answer(symptom, r, measure))   # noqa: E731
 
     async def _answer(symptom, r, measure):
-        from ezgd.core.app_core import AppCore
-        me = SimpleNamespace(library=SimpleNamespace(measure_next_session=lambda eid: measure))
-        return await AppCore._symptom_answer(me, 1, symptom, r)
+        from ezgd.core.investigator import Investigator
+        library = SimpleNamespace(measure_next_session=lambda eid: measure)
+        return await Investigator(SimpleNamespace(library=library))._symptom_answer(1, symptom, r)
     ok = {"outcome": "ran", "detail": "kept running — the game plays sound into Headset",
           "probe": {"ok": True, "cause": "ok", "detail": "the game plays sound into Headset"}}
     v = ask("no_sound", ok)

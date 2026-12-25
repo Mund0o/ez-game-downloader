@@ -348,7 +348,7 @@ class PlayWatch(CorePart):
                 return
             if rec is None and code != 0:
                 rec = {"kind": "error", "code": code, "played": played}
-            await self.core._judge_trial_fix(entry_id, e, rec, played, probation)
+            await self.core.investigator._judge_trial_fix(entry_id, e, rec, played, probation)
             return
         if rec is not None and (played >= self.LATE_CRASH_SECONDS or kind == "freeze"):
             self.emit("notify", (f"{e.title} {'froze' if kind == 'freeze' else 'crashed'}",
@@ -534,9 +534,9 @@ class PlayWatch(CorePart):
         lacking a DLL, the game's own error naming a setting) is set; anything deeper is left to Fix my game."""
         from ezgd.library import tracer
         e = self.library.get(entry_id)
-        cur = self.core._trace(ev, Path(e.executable))
+        cur = self.core.investigator._trace(ev, Path(e.executable))
         _chain, suspects = tracer.follow(cur, e)
-        suspects += self.core._recall(cur, None, e)
+        suspects += self.core.investigator._recall(cur, None, e)
         for sx in sorted(suspects, key=lambda x: -x.confidence):
             ov = sx.changes(e)
             if sx.confidence < 0.88 or not ov or ov.get("winetricks") or ov.get("registry") or ov.get("edits"):

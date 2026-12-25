@@ -46,26 +46,6 @@ def _duration(seconds: int) -> str:
     return f"{m:g} min"
 
 
-def _change_key(ov: dict, exe: str | None = None) -> str:
-    """Two overrides with the same effect compare equal: key and list order left out, and the "game DLLs" fix
-    counted as the DLL overrides it stands for (the trace sets dwmapi=n,b, the checks switch on game_dlls)."""
-    norm = {}
-    for k, v in (ov or {}).items():
-        if k == "compat" and isinstance(v, dict):
-            c = dict(v)
-            dlls = {p.strip().lower() for p in (c.get("dll_overrides") or "").split(";") if p.strip()}
-            fixes = set(c.get("fixes") or [])
-            if "game_dlls" in fixes and exe:
-                from ezgd.platform.proton import suggest_dll_overrides
-                dlls |= {f"{d}=n,b" for d in suggest_dll_overrides(Path(exe)).found}
-                fixes.discard("game_dlls")
-            c["dll_overrides"], c["fixes"] = sorted(dlls), sorted(fixes)
-            norm[k] = {kk: sorted(vv) if isinstance(vv, list) else vv for kk, vv in c.items()}
-        else:
-            norm[k] = sorted(v) if isinstance(v, list) else v
-    return json.dumps(norm, sort_keys=True, default=str)
-
-
 class Fixing(CorePart):
     def __init__(self, core):
         super().__init__(core)
@@ -156,7 +136,7 @@ class Fixing(CorePart):
                 raise QuickCheckComplete
             kw.update(seconds=30, early=True)
         if key in self._slow_setups:
-            kw["seconds"] = self.core.PATIENT_SECONDS
+            kw["seconds"] = self.core.investigator.PATIENT_SECONDS
         lab = kw.get("lab")
         if (getattr(self, "_attempt", None) and self._mode == "deep" and cand["overrides"]
                 and getattr(self, "_refresh_trials", True)):
@@ -175,7 +155,7 @@ class Fixing(CorePart):
         if (result.get("outcome") == "ran" and result.get("stuck") and not kw.get("seconds")
                 and (lab is None or lab.used < lab.budget)
                 and result.get("picture") not in ("frozen", "error")
-                and (result.get("seconds") or 0) < self.core.PATIENT_SECONDS
+                and (result.get("seconds") or 0) < self.core.investigator.PATIENT_SECONDS
                 and ("graphics started" in (result.get("progress") or [])
                      or "game window opened" in (result.get("progress") or []))):
             self._slow_setups.add(key)
@@ -709,7 +689,7 @@ class Fixing(CorePart):
             self.core.sharing.publish_soon()
         if not worked and attempt:
             from ezgd.library import tracer
-            tracer.forget(self.core._memory_path(), e.title, float(recent[-1].get("started", recent[-1]["at"])))
+            tracer.forget(self.core.investigator._memory_path(), e.title, float(recent[-1].get("started", recent[-1]["at"])))
             if recent[-1].get("code_repair"):
                 await self.core.play._rollback_failed_start(entry_id, attempt)
         log.info("fix outcome for %s: %s", e.title, "worked" if worked else "did not work")
@@ -1065,7 +1045,7 @@ class Fixing(CorePart):
         if late is not None and test:
             # it crashed (or froze) while played, minutes in: a 45-second test cannot show that crash — start from
             # the real one, and let the next play sessions judge the change
-            return await self.core._fix_late_crash(entry_id, late, symptom, step, before)
+            return await self.core.investigator._fix_late_crash(entry_id, late, symptom, step, before)
         top = max((f["confidence"] for f in d["findings"] if f.get("fix")), default=0.0)
         seen_ev = None                                 # the investigation's test run (its evidence is kept)
         probed = symptom in probes.PROBED
@@ -1087,7 +1067,7 @@ class Fixing(CorePart):
                 seen_ev = ev
             step("Investigating", "done", r["detail"] + (f" — {d['summary']}" if ev and r["outcome"] != "ran" else ""))
             if probed:
-                stop = await self.core._symptom_answer(entry_id, symptom, r)
+                stop = await self.core.investigator._symptom_answer(entry_id, symptom, r)
                 if stop is not None:
                     return {"applied": [], "before": before, "findings": d["findings"][:5], **stop}
         applied = self._repair_applied
@@ -1111,7 +1091,7 @@ class Fixing(CorePart):
         # that run, follow the next error — a fixed list of setups (every Proton…) only once the trail goes cold
         d2 = await self.diagnose_game(entry_id, symptom, evidence=seen_ev)    # findings after the repairs
         rounds: list[dict] = []
-        follow = await self.core._follow_errors(entry_id, symptom, seen_ev if not applied else None, step, rounds, applied)
+        follow = await self.core.investigator._follow_errors(entry_id, symptom, seen_ev if not applied else None, step, rounds, applied)
         kept_ov, acted, notes, how = follow["kept"], follow["labels"], follow["notes"], follow["how"]
         if follow["d"].get("findings"):
             d2 = follow["d"]
@@ -1135,7 +1115,7 @@ class Fixing(CorePart):
             return dict(verdict, status="seen", kept=None, trials=rounds + runs,
                         reason="The original setup started too. Compare the individual tests in Attempts and reasons.")
         if how == "ran" and not applied and not kept_ov:
-            difference = await asyncio.to_thread(self.core._real_start_difference, entry_id, rounds[-1])
+            difference = await asyncio.to_thread(self.core.investigator._real_start_difference, entry_id, rounds[-1])
             if difference and difference.get("fix"):
                 msg = await self.apply_fix(entry_id, *difference["fix"])
                 applied.append(f"{difference['title']} — {msg}")
@@ -1146,16 +1126,16 @@ class Fixing(CorePart):
             step("Testing", "running", "it ran — checking once more", at=0.9)
             again = await self._test_setup(entry_id,
                                             {"label": "Second check", "overrides": kept_ov}, len(rounds) + 1,
-                                            self._trial_cancel, **({"seconds": self.core.PATIENT_SECONDS}
+                                            self._trial_cancel, **({"seconds": self.core.investigator.PATIENT_SECONDS}
                                             if any(r.get("overrides") == kept_ov and r.get("stuck") for r in rounds)
                                             else {}))
             if repairs.passed(again):
                 if kept_ov:
                     await self.apply_trial(entry_id, kept_ov, gen_id, problems)
                     if follow.get("memory"):
-                        self.core._remember(*follow["memory"])
+                        self.core.investigator._remember(*follow["memory"])
                     if follow.get("good"):
-                        self.core._save_good_run(entry_id, follow["good"])
+                        self.core.investigator._save_good_run(entry_id, follow["good"])
                 kept = "; ".join(acted) or "; ".join(a.split(" — ")[0] for a in applied) or "the repaired setup"
                 verdict.update(status="fixed", kept=kept, trials=rounds + [again])
                 if probed:                            # (the probe judged it: not only "it did not crash")
@@ -1233,7 +1213,7 @@ class Fixing(CorePart):
         diff = None
         if base is not None and repairs.passed(base):
             # the bare test copy runs, yet the real starts fail: what differs is how the game is really started
-            diff = await asyncio.to_thread(self.core._real_start_difference, entry_id, base)
+            diff = await asyncio.to_thread(self.core.investigator._real_start_difference, entry_id, base)
             if diff:
                 verdict["difference"] = diff["text"]
                 step("Testing", "running", diff["text"])
@@ -1292,7 +1272,7 @@ class Fixing(CorePart):
                     gen = next((g for g in (d2.get("generated") or []) + (d2.get("generated_deep") or [])
                                 if g.get("gen_id") and g["gen_id"] == best.get("gen_id")), None)
                     fixes = [{k: v for k, v in gen.items() if k != "overrides"}] if gen else []
-                    self.core._remember(follow["first"], engine_of(Path(e.executable)), e.title, fixes,
+                    self.core.investigator._remember(follow["first"], engine_of(Path(e.executable)), e.title, fixes,
                                    best["overrides"], [best["label"]])
             kept = best["label"] if best["overrides"] else diff["title"]
             verdict.update(status="fixed", kept=kept)
@@ -1435,7 +1415,7 @@ class Fixing(CorePart):
             self.library.set_executable(entry_id, executable)
         if before.get("at"):                       # what this run remembered as solved was not: taken back
             from ezgd.library import tracer
-            if tracer.forget(self.core._memory_path(), self.library.get(entry_id).title, float(before["at"])):
+            if tracer.forget(self.core.investigator._memory_path(), self.library.get(entry_id).title, float(before["at"])):
                 log.info("crash memory: Fix my game's result for entry %s taken back", entry_id)
         self._state_file(entry_id, "watch").unlink(missing_ok=True)
         path = self._state_file(entry_id, "undo")

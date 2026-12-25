@@ -9,7 +9,7 @@ async def test_a_new_game_is_checked_out_of_sight(core, tmp_path, monkeypatch): 
     e, root = install(core, tmp_path, {"Game/dwmapi.dll": b"MZ", "Game/ue4ss/UE4SS.dll": b"MZ"}, exe="Game/Game.exe")
     folder = root / "Game"
     monkeypatch.setattr(hidden, "available", lambda: True)
-    monkeypatch.setattr(core, "_memory_path", lambda: tmp_path / "mem.json")
+    monkeypatch.setattr(core.investigator, "_memory_path", lambda: tmp_path / "mem.json")
     hidden_flags = []
     options = []
 
