@@ -3,9 +3,12 @@ the game draws (Ghost Recon Wildlands' hidden window always captured black — a
 Proton on such a picture). Frames counted beat a black picture; frames that stop while the game still runs are a
 freeze; a Vulkan game that presented nothing drew nothing; MangoHud crashing in a game is never blamed on the setup."""
 
+import os
 import shutil
 import time
 from pathlib import Path
+
+import pytest
 
 from ezgd.library import manager as manager_mod
 from ezgd.library import probes
@@ -133,3 +136,58 @@ def test_mangohud_crashing_is_never_blamed_on_the_setup(core, tmp_path, monkeypa
     r = core.library.run_trial(e.id, {"label": "t", "overrides": {}}, 1)
     assert seen.read_text().split() == ["MANGOHUD=1", "MANGOHUD="]          # tested again, without MangoHud
     assert "meter_crash" not in r and e.id in core.library._no_meter
+
+
+@pytest.mark.parametrize("hours", [0, 5, -9, 5.75])
+def test_a_container_in_another_time_zone_does_not_hide_a_freeze(tmp_path, hours):
+    """Steam's container names MangoHud's log in UTC when it does not know the computer's zone ("US/Eastern",
+    2026-12-25): the first frame came "18017 s" into the test, and a game that froze in it was "still drawing"."""
+    start = time.mktime(time.strptime("2026-12-25 05:58:40", "%Y-%m-%d %H:%M:%S"))
+    name = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime(start + 4 + hours * 3600))
+    f = tmp_path / f"Game_{name}.csv"
+    f.write_text("fps,frametime,elapsed\n" + "".join(f"60,16.6,{k * 100_000_000}\n" for k in range(1, 101)))   # 10 s
+    os.utime(f, (start + 14, start + 14))
+    m = probes.read_frames(tmp_path, start)
+    assert m["first"] == 4.1 and m["last"] == 14.0
+    v = probes.frame_verdict(m, 45, True, True)
+    assert v["stalled"] == 31 and "frozen" in v["text"]
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_a_game_that_draws_only_when_something_changes_is_not_frozen(core, tmp_path, monkeypatch, alive):  # noqa: F811
+    """"IT THINKS!" (Bevy) draws nothing at its quiet menu until something moves: every test called it frozen. Its
+    window is asked to paint now and then — a living game draws, a hanging one does not."""
+    with_mangohud(monkeypatch)
+    e, _seen = game(core, tmp_path, 200)
+    monkeypatch.setattr(core.library, "TRIAL_SECONDS", 10)
+    monkeypatch.setattr(core.library, "SCREEN_LOOKS", ())
+    monkeypatch.setattr(core.library, "REPAINT_FROM", 2)
+    monkeypatch.setattr(core.library, "REPAINT_EVERY", 1)
+    monkeypatch.setattr(probes, "STALL_SECONDS", 4)
+    asked, closed, start = [], [], time.time()
+
+    class Painter:
+        def ask(self, pids):
+            asked.append(set(pids))
+            for f in (core.paths.data / "measure").glob("frames-*/*.csv") if alive else ():
+                with open(f, "a") as fh:
+                    fh.write(f"60,16,{int((time.time() - start) * 1e9)}\n")
+
+        def close(self):
+            closed.append(1)
+    monkeypatch.setattr(manager_mod.repaint, "Repainter", Painter)
+    r = core.library.run_trial(e.id, {"label": "t", "overrides": {}}, 1)
+    assert len(asked) >= 3 and all(asked) and closed == [1]          # only ever the test's own processes
+    assert (r["picture"] != "frozen" and not r["stuck"]) if alive else (r["picture"] == "frozen" and r["stuck"]), r
+
+
+def test_without_a_display_nobody_is_asked(monkeypatch):
+    from ezgd.platform.repaint import Repainter
+    for display in (None, ":987"):                                   # none, or one that is not there
+        monkeypatch.delenv("DISPLAY", raising=False)
+        if display:
+            monkeypatch.setenv("DISPLAY", display)
+        p = Repainter()
+        assert p.windows({1}) == [] and p.ask({1}) == 0
+        p.close()
+

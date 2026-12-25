@@ -546,6 +546,10 @@ def read_frames(folder: Path, run_start: float) -> dict | None:
         except ValueError:
             began = None
         offset = began - run_start if began is not None else float(FRAME_START)
+        if not -60 <= offset < 840:
+            # Named in another time zone: Steam's container falls back to UTC when it does not know the computer's
+            # ("US/Eastern"). Zones differ by whole quarters of an hour, and a log starts minutes into a run at most.
+            offset = (offset + 60) % 900 - 60
         gap = max((b - a for a, b in zip(times, times[1:])), default=0.0)
         found = {"frames": len(times), "first": round(offset + times[0], 1) if times else None,
                  "last": round(offset + times[-1], 1) if times else None, "gap": round(gap, 1),

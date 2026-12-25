@@ -21,6 +21,7 @@ from ezgd.library.executables import Candidate, find_executables, rank
 from ezgd.library.models import CompatConfig, LaunchMethod, LibraryEntry, LibraryStatus
 from ezgd.platform import IS_LINUX, IS_WINDOWS
 from ezgd.platform import hidden as hidden_mod
+from ezgd.platform import repaint
 from ezgd.platform import launcher, steam, steaminput
 from ezgd.platform.paths import AppPaths
 from ezgd.platform.proton import (OPTIONS_BY_KEY, prefix_ready, suggest_dll_overrides, validate_overrides,
@@ -1636,6 +1637,7 @@ class LibraryManager:
             log.exception("could not hand the controller layout back to Steam")
 
     BOX_CLOSE_AFTER = 2.0          # seconds an error pop-up of a diagnostic run stays before the game is closed
+    REPAINT_FROM, REPAINT_EVERY = 10, 3   # s: a test game is asked to draw a frame (platform.repaint)
     SCREEN_LOOKS = (5, 10, 15, 20, 25, 30, 35, 40)     # seconds into a test / diagnostic run when the game's screen is read
 
     def _watch_error_box(self, entry_id: int, proc, log_path: Path, start: int) -> None:
@@ -2713,6 +2715,9 @@ class LibraryManager:
             run_pids: set[int] = set()
             probe = probes.Probe(symptom, hidden=use_hidden) if symptom in ("no_sound", "controller", "online") \
                 else None
+            # a game that draws only when something changes is asked to draw: else it looks frozen to the frame meter
+            painter = repaint.Repainter() if meter_dir is not None and meter_dir is not measure_dir else None
+            asked = 0.0
             for attempt in (1, 2):
                 if cancel is not None and cancel.is_set():
                     return dict(result, outcome="cancelled", detail="Stopped", seconds=0)
@@ -2781,6 +2786,10 @@ class LibraryManager:
                             wins = hs.check(ours)
                             hs.mute(ours)
                             saw_window = saw_window or any(w["class"].startswith("steam_app_") for w in wins)
+                        if painter is not None and time.monotonic() - started >= self.REPAINT_FROM \
+                                and time.monotonic() - asked >= self.REPAINT_EVERY:
+                            asked = time.monotonic()
+                            painter.ask(ours)
                     if looks and time.monotonic() - started >= looks[0]:
                         at = int(time.monotonic() - started)
                         looks.pop(0)                       # errors Wine does not know: read the game's screen
@@ -2823,6 +2832,8 @@ class LibraryManager:
                     continue
                 break
             secs = int(time.monotonic() - started)
+            if painter is not None:
+                painter.close()
             shown, shown_why = picture.judge(pics) if pics else ("unknown", "")
             if visible_menu:
                 shown, shown_why = "menu", "main menu detected"
