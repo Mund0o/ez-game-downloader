@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
                                QInputDialog, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider,
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -18,9 +18,9 @@ from ezgd.platform import ez_proton
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import EventsDialog, open_folder
 from ezgd.ui.icons import icon
-from ezgd.ui.widgets.common import being_typed, button, label, relative_time
-from ezgd.ui.widgets.setting_rows import (SPEEDS, Choice, NoWheel, Number, Section, SettingRow, Switch,
-                                          speed_text)
+from ezgd.ui.widgets.common import FlowLayout, being_typed, button, label, relative_time
+from ezgd.ui.widgets.page_head import GAP, SIDE, PageHead, SearchBox
+from ezgd.ui.widgets.setting_rows import Choice, NoWheel, Number, Section, SettingRow, SpeedLimit, Switch, speed_text
 
 PLACES = [("downloads", "Downloads", "download"), ("torrents", "Torrents", "magnet"),
           ("sources", "Game sources", "search"), ("playing", "Playing", "gamepad"),
@@ -65,42 +65,27 @@ class SettingsPage(QWidget):
         self._shown: dict = {}                           # the values shown now (loaded, or just saved)
         self._loading = False
         self._no_wheel = NoWheel(self)
+        self._play_limit = 5120                          # KB/s while a game runs, when that is switched on
         self.advanced = False
         self.place = PLACES[0][0]
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(10)
-        head = QWidget()
-        hl = QVBoxLayout(head)
-        hl.setContentsMargins(28, 6, 28, 0)
-        hl.setSpacing(8)
-        top = QHBoxLayout()
-        self.back_btn = button("‹  Back to simple settings", on_click=self.show_simple)
-        self.open_btn = button("Advanced settings  ›", on_click=self.show_advanced)
-        self.title = label("Settings", "title")
-        top.addWidget(self.title)
-        top.addStretch(1)
-        top.addWidget(self.back_btn)
-        top.addWidget(self.open_btn)
-        hl.addLayout(top)
-        self.find = QLineEdit()
-        self.find.setObjectName("search")
-        self.find.setPlaceholderText("Find a setting… (e.g. speed, folder, couch, proton)")
-        self.find.setClearButtonEnabled(True)
+        outer.setSpacing(0)
+        head = PageHead("Settings")
+        self.title = head.title
+        self.find = head.add(SearchBox("Find a setting, like speed or folder"), 1)
         self.find.textChanged.connect(self._filter)
-        find_icon = QLabel(self.find)
-        find_icon.setPixmap(icon("search", theme.CURRENT.muted, 18).pixmap(18, 18))
-        find_icon.move(12, 12)
-        hl.addWidget(self.find)
+        self.back_btn = head.add(button("Simple settings", "back", on_click=self.show_simple))
+        self.back_btn.setFixedHeight(44)
         outer.addWidget(head)
         self.views = QStackedWidget()
         outer.addWidget(self.views, 1)
         self._sections: list[Section] = []
-        self.simple_view, self.simple_lay = self._scroll()
+        self.simple_view, self.columns = self._two_columns()
         self.views.addWidget(self.simple_view)
         adv = QWidget()
         al = QHBoxLayout(adv)
-        al.setContentsMargins(28, 0, 0, 0)
+        al.setContentsMargins(SIDE, 0, 0, 0)
         al.setSpacing(0)
         self.nav = QWidget()
         self.nav.setFixedWidth(178)
@@ -129,25 +114,46 @@ class SettingsPage(QWidget):
         self.lay.addWidget(self.no_match)
         self._app_update: dict = {}
         self._build_simple()
-        self.simple_lay.addStretch(1)
         self._build()
         self.lay.addStretch(1)
         self._ask_core()
         self.show_simple()
 
+    def _two_columns(self) -> tuple[QScrollArea, list[QVBoxLayout]]:
+        """The short page: two columns next to each other, under each other in a small window."""
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        self._pair = QBoxLayout(QBoxLayout.LeftToRight, body)
+        self._pair.setContentsMargins(SIDE, 0, SIDE, 20)
+        self._pair.setSpacing(GAP)
+        cols = []
+        for _ in range(2):
+            col = QVBoxLayout()
+            col.setSpacing(GAP)
+            self._pair.addLayout(col, 1)
+            cols.append(col)
+        area.setWidget(body)
+        return area, cols
+
+    def resizeEvent(self, e) -> None:                                            # noqa: N802
+        super().resizeEvent(e)
+        self._pair.setDirection(QBoxLayout.LeftToRight if self.width() >= 880 else QBoxLayout.TopToBottom)
+
     @staticmethod
-    def _scroll(left: int = 28) -> tuple[QScrollArea, QVBoxLayout]:
+    def _scroll(left: int = SIDE) -> tuple[QScrollArea, QVBoxLayout]:
         area = QScrollArea()
         area.setWidgetResizable(True)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body = QWidget()
         side = QHBoxLayout(body)                         # (rows stay readable on a wide window)
-        side.setContentsMargins(left, 4, 28, 28)
+        side.setContentsMargins(left, 0, SIDE, 20)
         col = QWidget()
         col.setMaximumWidth(860)
         lay = QVBoxLayout(col)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(14)
+        lay.setSpacing(GAP)
         side.addWidget(col, 1)
         side.addStretch(0)
         area.setWidget(body)
@@ -170,7 +176,6 @@ class SettingsPage(QWidget):
         self.views.setCurrentIndex(1 if words or self.advanced else 0)
         self.nav.setVisible(not words)
         self.back_btn.setVisible(self.advanced and not words)
-        self.open_btn.setVisible(not self.advanced and not words)
         self.title.setText("Search results" if words else "Advanced settings" if self.advanced else "Settings")
         self.nav_buttons[self.place].setChecked(True)
         found = False
@@ -250,9 +255,9 @@ class SettingsPage(QWidget):
         self._sections.append(s)
         return s
 
-    def _simple_section(self, title: str) -> Section:
-        s = Section(title)
-        self.simple_lay.addWidget(s)
+    def _simple_section(self, title: str, column: int, text: str = "") -> Section:
+        s = Section(title, text)
+        self.columns[column].addWidget(s)
         return s
 
     def _calm(self, w: QWidget) -> QWidget:
@@ -369,17 +374,30 @@ class SettingsPage(QWidget):
 
     # ------------------------------------------------------------ the short page
     def _build_simple(self) -> None:
-        s = self._simple_section("Downloads")
+        s = self._simple_section("Downloads", 0)
         self._folder(s, "install_dir", "Where games are saved", " ", simple=True)
         self.folder_info = s.rows[-1]
         self._combo(s, "max_concurrent_downloads", "Downloads at the same time",
-                    [(1, "One at a time")] + [(n, f"{n} at once") for n in range(2, 9)],
-                    "The others wait for their turn.", lambda v: f"{v} at once", simple=True)
-        self.speed = self._choice([(k, speed_text(k)) for k in SPEEDS], self._speed_picked, speed_text)
-        s.add(SettingRow("Download speed", "Set a limit if downloads slow down the rest of your internet.", self.speed))
+                    [(n, str(n)) for n in range(1, 9)], "The others wait for their turn", simple=True)
+        self.speed = self._calm(SpeedLimit(self._speed_picked))
+        self.speed.setMinimumWidth(170)
+        s.add(SettingRow("Download speed", "Set a limit if it slows down your internet", self.speed))
+        self.play_slow = Switch("Slow down while I play")
+        self.play_slow.toggled.connect(self._play_slow_picked)
+        self.play_row = s.add(SettingRow("Slow down while I play", "", self.play_slow))
+        self.night = Switch("Download only at night")
+        self.night.toggled.connect(lambda on: self._save("download_hours", on))
+        times = [(f"{h:02}:00", f"{h}:00") for h in range(24)]
+        self.night_from, self.night_to = (self._choice(times, lambda v, k=k: self._save(k, v))
+                                          for k in ("download_from", "download_to"))
+        for w, what in ((self.night_from, "Start downloading at"), (self.night_to, "Stop downloading at")):
+            w.setAccessibleName(what)
+            w.setMinimumWidth(84)
+        self.night_row = s.add(SettingRow("Download only at night", "Starts and stops by itself", _row(
+            self.night_from, label("to", "muted"), self.night_to, self.night)))
         self._check(s, "delete_archive_after_extract", "Delete the download once the game is unpacked",
                     "Saves space. Your game is not affected.", simple=True)
-        s = self._simple_section("Games")
+        s = self._simple_section("Games", 1)
         self.updates = self._choice([("auto", "Install them for me"), ("tell", "Just tell me"), ("off", "Don't check")],
                                     self._updates_picked)
         s.add(SettingRow("When a game has an update", "Your saves are backed up first." if not IS_WINDOWS else "",
@@ -388,7 +406,7 @@ class SettingsPage(QWidget):
             self._check(s, "auto_backup_saves", "Back up my saves", "After playing, and before a game is updated or "
                         "removed.", simple=True)
         self._check(s, "confirm_before_launch", "Ask before starting a game", simple=True)
-        s = self._simple_section("App")
+        s = self._simple_section("App", 1)
         self.accent_group_simple = QButtonGroup(self)
         s.add(SettingRow("Colour", "", self._accents(self.accent_group_simple)))
         self._check(s, "notifications_enabled", "Desktop notifications", "When a download finishes or needs you.",
@@ -397,21 +415,29 @@ class SettingsPage(QWidget):
                     "downloads.", simple=True)
         self.version_btn = button("Check for updates", "refresh", on_click=self._version_clicked)
         self.version_row = s.add(SettingRow("App version", "", self.version_btn))
-        s = self._simple_section("Something not working?")
+        s = self._simple_section("Something not working?", 1)
         self.system_row = s.add(SettingRow("System check", "Checking…",
                                            button("Open…", "check", on_click=self._system_check)))
-        self.more_btn = QPushButton("Advanced settings   ›\nTorrents, game sources, Steam and Proton, couch mode and "
-                                    "everything else")
-        self.more_btn.setObjectName("settingsMore")
-        self.more_btn.setCursor(Qt.PointingHandCursor)
-        self.more_btn.clicked.connect(lambda _=False: self.show_advanced())
-        self.simple_lay.addWidget(self.more_btn)
+        s = self._simple_section("Advanced settings", 0, "Everything else, one topic at a time")
+        topics = FlowLayout(spacing=8)
+        for key, text, _ic in PLACES:
+            topics.addWidget(button(text.replace("&", "&&"), on_click=lambda k=key: self.show_advanced(k)))
+        s.lay.addSpacing(8)
+        s.lay.addLayout(topics)
+        s.lay.addSpacing(12)
+        for col in self.columns:
+            col.addStretch(1)
+        self.more_btn = topics.itemAt(0).widget()
 
     def _speed_picked(self, kbps) -> None:
         """One limit for everything: direct downloads and torrents."""
         if kbps is not None:
             self._save("http_speed_limit_kbps", kbps)
             self._save("torrent_download_limit_kbps", kbps)
+
+    def _play_slow_picked(self, on: bool) -> None:
+        """The speed itself is on the Advanced page; 5 MB/s to start with."""
+        self._save("play_speed_limit_kbps", self._play_limit if on else 0)
 
     def _updates_picked(self, how: str) -> None:
         self._save("auto_update_games", how == "auto")
@@ -760,9 +786,7 @@ class SettingsPage(QWidget):
             if typed or not w.hasFocus():
                 w.setText(str(v or ""))
         elif isinstance(w, QComboBox):
-            if w.findData(v) < 0:                        # set in couch mode or by config.toml: not one of the choices
-                w.addItem(w.other(v), v)
-            w.setCurrentIndex(w.findData(v))
+            w.show_value(v)
 
     def load(self, s: dict, info: bool = True, typed: bool = False) -> None:
         """Show these values (``info``: also refresh the system / cache / backup lines, which ask the core;
@@ -800,16 +824,15 @@ class SettingsPage(QWidget):
 
     def _show_simple_values(self, s: dict) -> None:
         direct, torrent = int(s.get("http_speed_limit_kbps") or 0), int(s.get("torrent_download_limit_kbps") or 0)
-        mixed = self.speed.findText("Different limits (Advanced)")
-        if direct != torrent:
-            if mixed < 0:
-                self.speed.addItem("Different limits (Advanced)", None)
-                mixed = self.speed.count() - 1
-            self.speed.setCurrentIndex(mixed)
-        else:
-            if mixed >= 0:
-                self.speed.removeItem(mixed)
-            self._show_value(self.speed, direct, False)
+        self.speed.show_limits(direct, torrent)
+        play = int(s.get("play_speed_limit_kbps") or 0)
+        self._play_limit = play or self._play_limit
+        self.play_slow.setChecked(bool(play))
+        self.play_row.set_text(f"Down to {speed_text(self._play_limit)}, then full speed again")
+        self.night.setChecked(bool(s.get("download_hours")))
+        for w, key in ((self.night_from, "download_from"), (self.night_to, "download_to")):
+            self._show_value(w, s.get(key) or "", False)
+            w.setEnabled(bool(s.get("download_hours")))
         self._show_value(self.updates, "off" if not s.get("check_game_updates") else
                          "auto" if s.get("auto_update_games") else "tell", False)
 
@@ -914,7 +937,7 @@ class SettingsPage(QWidget):
         self.version_row.set_text(note)
         self.version_btn.setText(text)
         self.version_btn.setProperty("variant", "primary" if latest.get("newer") else None)
-        self.version_btn.setIcon(icon(ic, "#ffffff" if latest.get("newer") else theme.CURRENT.text))
+        self.version_btn.setIcon(icon(ic, "#ffffff" if latest.get("newer") else theme.CURRENT.text, 17, 4))
         self.version_btn.style().unpolish(self.version_btn)
         self.version_btn.style().polish(self.version_btn)
 

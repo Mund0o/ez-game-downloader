@@ -36,11 +36,11 @@ Built with Python 3.12, PySide6 (Qt 6), SQLite, httpx, Beautiful Soup and libtor
 
 | Area | What it does |
 |---|---|
-| **Home** | Quick search, active downloads, recently added (live, cached fallback), *Popular on OnlineFix*, recently downloaded, per-source status cards with limitations. |
+| **Home** | Quick search, active downloads, recently added (live, cached fallback), the games you played last, and which sources answer. |
 | **All Games** | One search across enabled sources, search-as-you-type (400 ms debounce), filters (source, genre, platform, download method, library status), sorting (best match, recent, title, most sources), incremental loading, duplicate grouping (title normalisation + Steam App ID), per-source error banners with Retry / Report. |
-| **OnlineFix Picks** | The two curated carousels that online-fix.me really shows (“Популярное”/Popular and “Обновления”/Recently updated), cached for 1 h, manual refresh. |
-| **Game details** | Cover, metadata, description, source link, every download method labelled *Torrent · in-app*, *Direct · in-app* or *Browser only* with the reason; copy link; report a problem; switch between sources offering the same game. |
-| **Downloads** | Queued / active / paused / completed / failed, live progress, speed, ETA, size, peers/seeds, upload speed; pause, resume, cancel, retry, remove (optionally deleting files), priority, change destination, torrent re-check, selective torrent files; concurrency & speed limits; persistent across restarts. |
+| **Wishlist** | Games you wait for, also ones that are not out yet: the app looks on every site and tells you when one is there. *Popular right now* shows the games online-fix.me features on its home page. |
+| **Game details** | One Download button that takes the best link of the page (all parts of a set, the torrent, a direct link, else the site in the built-in browser); every other link, the facts and the full description fold out below. Switch between sites offering the same game. |
+| **Downloads** | Queued / active / paused / completed / failed, live progress, speed, ETA, size, peers/seeds, upload speed; pause, resume, cancel, retry, remove (optionally deleting files), priority, change destination, torrent re-check, selective torrent files; concurrency & speed limits; persistent across restarts. One graph of internet and disk-write speed, disk reading, drag to reorder, why it is slow, slower while you play, only at night, sleep or shut down when all is done. |
 | **Torrent engine** | libtorrent 2.1 inside the app: magnets and `.torrent` files, resume data, file selection, piece-hash verification, stall detection, disk-error reporting, DHT/LSD/UPnP toggles, rate limits. |
 | **HTTP engine** | Streaming, Range/If-Range resume, bounded exponential-backoff retries, shared bandwidth limit, `.part` files + atomic rename, disk-space checks, SHA-256 verification when a trusted checksum exists, rejection of HTML interstitials. |
 | **Extraction** | zip, 7z (incl. password), rar (via UnRAR/7-Zip), tar.*, gz/bz2/xz; staging folder, traversal/symlink protection, disk-space check, corruption detection, cancellation, nested archives reported but never auto-extracted. |
@@ -84,8 +84,8 @@ The parsers are tested against trimmed copies of the real pages
 * DataLife Engine site, windows-1251, posts in **Russian or English** (both are
   parsed). Listings: `/`, `/page/N/`, `/games/<genre>/page/N/`; search:
   `/index.php?do=search…` (21 per page, cp1251-encoded query).
-* **Picks:** there is no separate picks page; the *OnlineFix Picks* section shows
-  the home-page carousels “Популярное” (Popular) and “Обновления” (Updates).
+* **Picks:** the site has no separate picks page; *Popular right now* on the Wishlist page
+  shows its home-page carousels “Популярное” (Popular) and “Обновления” (Updates).
 * Download buttons on each game page and how the app treats them:
 
 | Button | Observed behaviour | In the app |
@@ -285,7 +285,7 @@ Linux desktop entry: copy `dist/EZGameDownloader` to e.g. `~/.local/opt/`, link
 
 ## Using the app
 
-1. **Find a game** in *Home*, *All Games* or *OnlineFix Picks* and open it.
+1. **Find a game** in *Home* or *All Games* and open it.
 2. **Choose a download method.** *In-app* methods open a confirmation dialog:
    destination (with free space), auto-extraction folder and, for torrents, the
    file list. *Browser only* methods open the host page and explain why.
@@ -1258,6 +1258,7 @@ started. Not every Windows game works under Proton (anti-cheat, some launchers).
 * **Execution**: nothing downloaded is executed automatically; launching needs
   confirmation; marking a Linux binary executable needs separate consent; no system
   security settings are changed.
+* **OnlineFix in English**: a Russian game text is replaced by the game's English text from Steam's store; when the game is not on Steam, the text (only the text) is sent to MyMemory's public translation service (`ezgd/catalog/translate.py`).
 * **Privacy/logs**: no cookies, accounts or passwords are stored. The one exception you choose yourself: a Steam Web API key (Steam friends) — stored in the local settings database, sent only to api.steampowered.com, kept out of the logs. Logs strip
   query strings, URL credentials and magnet trackers. Problem reports are local text files.
 * **Archive tools**: 7-Zip and UnRAR get `--` before the archive, so a member named like a switch (`-spf`, `@list`)

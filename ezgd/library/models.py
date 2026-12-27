@@ -54,7 +54,7 @@ class LibraryEntry:
     playtime_seconds: int = 0
     setup: dict[str, Any] = field(default_factory=dict)    # installer releases: see ezgd.library.repack
     release: dict[str, Any] = field(default_factory=dict)  # installed release + update check: see ezgd.library.updates
-    organize: dict[str, Any] = field(default_factory=dict) # {"favorite": bool, "hidden": bool, "collections": [...]}
+    organize: dict[str, Any] = field(default_factory=dict) # {"favorite": bool, "hidden": bool, "collections": [...], "note": str}
 
     COLUMNS = ("title", "dedup_key", "game_id", "source", "download_id", "cover_url", "download_path",
                "install_path", "executable", "executable_trusted", "launch_method", "proton_version",
@@ -83,6 +83,11 @@ class LibraryEntry:
     @property
     def favorite(self) -> bool:
         return bool((self.organize or {}).get("favorite"))
+
+    @property
+    def note(self) -> str:
+        """What the user wrote down about this game (``notes`` are the app's own)."""
+        return str((self.organize or {}).get("note") or "")
 
     @property
     def hidden(self) -> bool:

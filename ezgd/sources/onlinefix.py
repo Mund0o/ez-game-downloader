@@ -9,7 +9,7 @@ Verified against the live site on 2026-10-09:
   with 21 ``div.news`` results per page (``search_start``).
 * The home page exposes two curated carousels — "Популярное" (Popular) and
   "Обновления" (Updates). There is no separate "picks" page; these carousels
-  are what the OnlineFix Picks section shows.
+  are what *Popular right now* on the Wishlist page shows.
 * Game pages offer four buttons:
   - ``uploads.online-fix.me:2053/torrents/<Game>/`` – public nginx index with the
     ``.torrent`` file → supported (embedded torrent engine);
@@ -31,6 +31,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from ezgd.catalog import english
 from ezgd.catalog.models import DownloadMethod, Game, MethodKind
 from ezgd.catalog.normalize import canonical_genre, clean_title
 from ezgd.sources.base import (FeaturedSection, LayoutChangedError, ManualActionRequired, Page,
@@ -200,11 +201,11 @@ def parse_card(node: Tag, base: str = BASE) -> Game | None:
         if modes:
             extra["modes"] = [k for k, v in modes.items() if v]
     rel = re.search(L_RELEASE + r":\s*([\d.]+)", ptext_flat)
-    return Game(
+    return english.tidy(Game(
         source="onlinefix", source_game_id=m.group(1), title=title, raw_title=raw, url=url,
         cover_url=cover, genres=genres, release_date=rel.group(1) if rel else None, version=version,
         published_at=published, updated_at=parse_ru_datetime(edit_text), extra=extra,
-    )
+    ))
 
 
 def parse_listing(html: str, base: str = BASE) -> tuple[list[Game], bool, int | None]:
@@ -270,9 +271,9 @@ def parse_featured(html: str, base: str = BASE) -> list[FeaturedSection]:
                 extra["guide_closed"] = False
             if any(g.source_game_id == m.group(1) for g in games):
                 continue                          # the site sometimes lists a game twice in one carousel
-            games.append(Game(source="onlinefix", source_game_id=m.group(1), title=title, raw_title=raw,
+            games.append(english.tidy(Game(source="onlinefix", source_game_id=m.group(1), title=title, raw_title=raw,
                               url=url, cover_url=cover, genres=genres, extra=extra,
-                              updated_at=parse_ru_datetime(when.get_text(strip=True)) if when else None))
+                              updated_at=parse_ru_datetime(when.get_text(strip=True)) if when else None)))
         if games:
             sections.append(FeaturedSection(key, section_title, label, games))
     return sections
@@ -386,7 +387,7 @@ def parse_details(html: str, game: Game, base: str = BASE) -> Game:
         methods.append(_classify_button(href, a.get_text(" ", strip=True), password))
     game.download_methods = methods
     game.details_checked_at = time.time()
-    return game
+    return english.tidy(game)
 
 
 def parse_torrent_index(html: str, index_url: str) -> list[dict]:

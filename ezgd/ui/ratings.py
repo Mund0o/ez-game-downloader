@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-LEVEL_COLORS = {"great": "#22c55e", "good": "#84cc16", "mixed": "#eab308", "bad": "#ef4444", "few": "#8c95ab"}
+LEVEL_COLORS = {"great": "#22c55e", "good": "#84cc16", "mixed": "#eab308", "bad": "#ef4444", "few": "#959eb3"}
 
 
 def group_key(g) -> str:

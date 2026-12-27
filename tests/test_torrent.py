@@ -200,3 +200,26 @@ def test_disk_error_is_reported(tmp_path, swarm):
     drive(eng, task, lambda t, ev: t.status is DownloadStatus.FAILED, ses.listen_port(), timeout=20)
     assert task.error and ("error" in task.error.lower())
     eng.shutdown()
+
+
+def test_what_the_network_and_the_disk_do_is_counted(tmp_path, swarm):
+    from ezgd.downloads.activity import Activity
+    tor, ses, files = swarm
+    size, a = sum(len(d) for d in files.values()), Activity()
+    eng = TorrentEngine(LOCAL, tmp_path / "state", a)
+    task = make_task(tmp_path, tor, eng)
+    eng.add(task)
+    drive(eng, task, lambda t, ev: t.status is DownloadStatus.COMPLETED, ses.listen_port())
+    end = time.time() + 5
+    while a._written < size and time.time() < end:
+        eng.poll()
+        time.sleep(0.1)
+    assert size <= a._net <= size * 1.2 and size <= a._written <= size * 1.2 + 64 * 1024
+    before = a._read
+    eng.recheck(task)
+    end = time.time() + 10
+    while a._read - before < size * 0.8 and time.time() < end:
+        eng.poll()
+        time.sleep(0.02)
+    assert a._read - before >= size * 0.8            # checking reads it all
+    eng.shutdown()

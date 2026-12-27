@@ -14,6 +14,9 @@ import ctypes as C
 import logging
 import os
 import struct
+import threading
+import time
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 
@@ -114,3 +117,67 @@ class Repainter:
         if self._c is not None:
             self._x.xcb_disconnect(self._c)
             self._c = None
+
+
+class QuietWatch:
+    """Watches a test game's frame log (MangoHud's, written frame by frame) while it runs. A game that stops drawing is
+    asked to paint. One that then draws at once is well, it only had nothing new to show: ``alive``.
+
+    Only a quiet game is asked: "IT THINKS!" draws on for many seconds after one request, and asked all the time it
+    looked like a game that presents one frozen picture over and over. Frames that come back only later (a long load
+    that ended) are no answer. In a thread of its own: reading the game's screen can take the test seconds."""
+
+    ANSWER = 1.0                                    # s: a frame this soon after being asked is the answer
+
+    def __init__(self, folder: Path, start: float, every: float, quiet: float, last: float):
+        """``start``: seconds before it is asked at all; ``last``: seconds after which this ends by itself."""
+        self.folder, self.start, self.every, self.quiet, self.last = folder, start, every, quiet, last
+        self.pids: set[int] = set()                 # the test's processes, kept up to date by the test
+        self.answers = 0
+        self._unanswered = False
+        self._painter = Repainter()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="quiet-watch", daemon=True)
+        self._thread.start()
+
+    @property
+    def alive(self) -> bool:
+        """It answered, and left no later request unanswered."""
+        return self.answers > 0 and not self._unanswered
+
+    def _size(self) -> int:
+        """The largest log is the game's (a launcher may write one too)."""
+        try:
+            return max((p.stat().st_size for p in self.folder.glob("*.csv")), default=0)
+        except OSError:
+            return 0
+
+    def _run(self) -> None:
+        began = drew = time.monotonic()
+        first = asked = None                        # the first request of this quiet spell, and the latest
+        size = 0
+        try:
+            while not self._stop.wait(0.2):
+                now = time.monotonic()
+                if now - began > self.last:
+                    return
+                new = self._size()
+                if new != size:
+                    if first is not None and now - first <= self.ANSWER:
+                        self.answers += 1
+                    size, drew, first, asked, self._unanswered = new, now, None, None, False
+                elif now - began >= self.start and now - drew >= self.quiet and (
+                        asked is None or now - asked >= self.every):
+                    if self._painter.ask(set(self.pids)):
+                        asked = now
+                        first = now if first is None else first
+                if first is not None and now - first > self.ANSWER:       # (one just sent, as the test ends: open)
+                    self._unanswered = True
+        except Exception:
+            log.exception("quiet watch")
+        finally:
+            self._painter.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(5)

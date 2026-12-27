@@ -263,7 +263,7 @@ def test_reopened_guide_is_shown_again(db):
 
 
 def test_closed_notice_translation():
-    from ezgd.ui.dialogs.game_details import translate_closed_notice as t
+    from ezgd.catalog.english import notice as t
     assert t("Руководство закрыто, используйте версию от RUNE и Parsec.") == \
         "The guide is closed, use the version from RUNE and Parsec."
     assert t("Руководство закрыто, бесплатная игра по сети более невозможна, покупайте игру.") == \

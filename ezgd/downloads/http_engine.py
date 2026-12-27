@@ -29,6 +29,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from ezgd.core.fsutil import InsufficientSpaceError, ensure_free_space, safe_filename, unique_path
+from ezgd.downloads.activity import Activity
 from ezgd.downloads.models import DownloadStatus, DownloadTask, Verification
 from ezgd.net.client import SafeHttpClient
 from ezgd.net.ratelimit import TokenBucket
@@ -94,18 +95,21 @@ class SpeedMeter:
         self.samples.clear()
 
 
-def file_checksum(path: Path, algo: str) -> str:
+def file_checksum(path: Path, algo: str, on_read: Callable[[int], None] = lambda n: None) -> str:
     h = hashlib.new(algo)
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(4 * 1024 * 1024), b""):
             h.update(block)
+            on_read(len(block))
     return h.hexdigest()
 
 
 class HttpEngine:
     def __init__(self, client: SafeHttpClient, bucket: TokenBucket | None = None, *, max_retries: int = 5,
                  backoff_base: float = 2.0, backoff_max: float = 60.0,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                 activity: Activity | None = None):
+        self.activity = activity or Activity()
         self.client = client
         self.bucket = bucket or TokenBucket(0)
         self.max_retries = max_retries
@@ -303,7 +307,10 @@ class HttpEngine:
                 if not chunk:
                     continue
                 await self.bucket.consume(len(chunk))
+                t0 = time.perf_counter()
                 fh.write(chunk)
+                self.activity.received(len(chunk))
+                self.activity.wrote(len(chunk), time.perf_counter() - t0)
                 task.downloaded_bytes += len(chunk)
                 meter.add(len(chunk))
                 if task.total_bytes and task.downloaded_bytes > task.total_bytes:
@@ -343,7 +350,7 @@ class HttpEngine:
             task.status_detail = f"Verifying {algo.upper()} checksum"
             on_progress(task)
             on_checkpoint(task)
-            digest = await asyncio.to_thread(file_checksum, part, algo)
+            digest = await asyncio.to_thread(file_checksum, part, algo, self.activity.read)
             if digest.lower() != expected.lower():
                 task.verification = Verification.MISMATCH
                 part.unlink(missing_ok=True)

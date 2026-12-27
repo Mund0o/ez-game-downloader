@@ -20,6 +20,7 @@ from pathlib import Path
 import libtorrent as lt
 
 from ezgd import __version__
+from ezgd.downloads.activity import Activity
 from ezgd.downloads.models import DownloadStatus, DownloadTask, TorrentFile, Verification
 
 log = logging.getLogger(__name__)
@@ -116,7 +117,11 @@ def build_settings(cfg: dict) -> dict:
 
 
 class TorrentEngine:
-    def __init__(self, cfg: dict, torrents_dir: Path):
+    BLOCK = 16 * 1024                    # libtorrent counts disk traffic in blocks
+
+    def __init__(self, cfg: dict, torrents_dir: Path, activity: Activity | None = None):
+        self.activity = activity or Activity()
+        self._counted: dict[str, int] = {}
         self.torrents_dir = torrents_dir
         self.torrents_dir.mkdir(parents=True, exist_ok=True)
         self.cfg = dict(cfg)
@@ -293,6 +298,8 @@ class TorrentEngine:
         """Drain alerts and refresh task stats. Returns [(event, task)] where event ∈
         {"updated", "metadata", "completed", "failed", "resume_data"}; events raised by
         :meth:`flush_alerts` between polls are included."""
+        if self.handles:
+            self.session.post_session_stats()          # (answered by an alert: counted at the next poll)
         self._drain_alerts()
         for task_id, h in list(self.handles.items()):
             task = self.tasks.get(task_id)
@@ -325,7 +332,23 @@ class TorrentEngine:
             except Exception:
                 log.exception("error while handling libtorrent alert %s", type(a).__name__)
 
+    def _count(self, values: dict) -> None:
+        """What went over the network and to the disk since the last time, from libtorrent's own counters."""
+        def new(name: str) -> int:
+            now = int(values.get(name, 0))
+            before, self._counted[name] = self._counted.get(name, 0), now
+            return max(0, now - before)
+        self.activity.received(new("net.recv_payload_bytes"))
+        self.activity.wrote(new("disk.num_blocks_written") * self.BLOCK)
+        # (what is read to be checked — a re-check, a finished piece — is counted apart, as "read back")
+        self.activity.read((new("disk.num_blocks_read") + new("disk.num_read_back")) * self.BLOCK)
+        if values.get("peer.num_peers_down_disk"):
+            self.activity.disk_waited(1.0)       # peers have more to give, but the disk is behind
+
     def _handle_alert(self, a) -> None:
+        if isinstance(a, lt.session_stats_alert):
+            self._count(a.values)
+            return
         if isinstance(a, lt.listen_failed_alert):
             self.listen_error = a.message()
             log.warning("torrent listen failed: %s", a.message())

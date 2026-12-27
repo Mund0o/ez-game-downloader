@@ -129,7 +129,7 @@ def test_scrolling_the_page_never_changes_a_setting(page, qtbot):
 
 def test_a_short_page_first_the_rest_behind_advanced(page, qtbot):
     assert page.views.currentIndex() == 0 and not page.back_btn.isVisibleTo(page)
-    assert len(page.simple) + 2 <= 12                                 # (short enough to take in at a glance)
+    assert len(page.simple) + 4 <= 12                                 # (short enough to take in at a glance)
     qtbot.mouseClick(page.more_btn, Qt.LeftButton)
     assert page.views.currentIndex() == 1 and page.back_btn.isVisibleTo(page)
     seen = []
@@ -264,15 +264,16 @@ def test_the_log_level_applies_at_once(page):
 
 def test_hidden_games_show_up_everywhere_when_switched_on(page, qtbot, monkeypatch):
     win, core, loads = page.win, page.core, []
-    win.pages["picks"]._loaded_once = True
+    popular = win.pages["wishlist"].popular
+    popular._asked = True
     monkeypatch.setattr(win.pages["home"], "load", lambda *a: loads.append("home"))
-    monkeypatch.setattr(win.pages["picks"], "load", lambda *a: loads.append("picks"))
+    monkeypatch.setattr(popular, "load", lambda *a: loads.append("popular"))
     monkeypatch.setattr(win.pages["games"], "reload", lambda *a: loads.append("games"))
     for key, name in (("hide_adult_games", "hide_adult"), ("hide_withdrawn_games", "hide_withdrawn")):
         loads.clear()
         put(page, key, False)
         assert getattr(core.registry, name) is False
-        qtbot.waitUntil(lambda: sorted(loads) == ["games", "home", "picks"], timeout=5000)
+        qtbot.waitUntil(lambda: sorted(loads) == ["games", "home", "popular"], timeout=5000)
 
 
 def test_switching_a_site_leaves_the_others_alone(page, qtbot):
@@ -283,7 +284,7 @@ def test_switching_a_site_leaves_the_others_alone(page, qtbot):
     page.source_checks["steamrip"].click()
     qtbot.waitUntil(lambda: core.settings.get("sources_enabled")["steamrip"] is False, timeout=5000)
     assert core.settings.get("sources_enabled")["site:x"] is False
-    assert "steamrip" not in [a.id for a in core.registry.active()]
+    qtbot.waitUntil(lambda: "steamrip" not in [a.id for a in core.registry.active()], timeout=5000)   # (just after)
 
 
 @pytest.mark.skipif(not IS_LINUX, reason="Proton")
@@ -382,22 +383,39 @@ def test_the_app_version_row_offers_the_next_step(page):
     assert asked == ["_check_app_update", "_download_app_update", "_install_app_update", "_open_release_page"]
 
 
-def test_typing_a_number_on_the_downloads_page_counts_once(ui, qtbot):  # noqa: F811
-    """ "12" was "1" for a moment — which stopped every other download — and the speed's arrows were not saved."""
+def test_limits_on_the_downloads_page_are_saved_once(ui, qtbot):  # noqa: F811
+    """The speed is one limit for direct downloads and torrents; how many at once is another way to the same setting."""
     win, core, _ = ui
     win.navigate("downloads")
     seen = []
     core.settings.subscribe(lambda k, v: seen.append((k, v)))
-    box, limit = win.pages["downloads"].concurrency, win.pages["downloads"].limit
-    box.setFocus()
-    box.selectAll()
-    QTest.keyClicks(box, "12")
-    qtbot.wait(200)
-    QTest.keyClick(box, Qt.Key_Return)
-    qtbot.waitUntil(lambda: core.settings.get("max_concurrent_downloads") == 12, timeout=5000)
-    assert seen == [("max_concurrent_downloads", 12)]
-    limit.stepUp()
-    qtbot.waitUntil(lambda: core.settings.get("http_speed_limit_kbps") == 256, timeout=5000)
+    page = win.pages["downloads"]
+    page.concurrency.setCurrentIndex(page.concurrency.findData(5))
+    qtbot.waitUntil(lambda: core.settings.get("max_concurrent_downloads") == 5, timeout=5000)
+    assert seen == [("max_concurrent_downloads", 5)]
+    page.limit.setCurrentIndex(page.limit.findData(5120))
+    qtbot.waitUntil(lambda: core.settings.get("torrent_download_limit_kbps") == 5120, timeout=5000)
+    qtbot.waitUntil(lambda: len(seen) == 3, timeout=5000)
+    assert core.settings.get("http_speed_limit_kbps") == 5120
+    win.navigate("settings")                                       # … and Settings shows the same
+    qtbot.waitUntil(lambda: win.pages["settings"].speed.currentData() == 5120, timeout=5000)
+
+
+def test_night_and_playing_speed_on_the_short_page(page, qtbot):
+    core = page.core
+    assert not page.night_from.isEnabled()
+    page.night.click()
+    qtbot.waitUntil(lambda: core.settings.get("download_hours") is True and page.night_from.isEnabled(), timeout=5000)
+    page.night_from.setCurrentIndex(page.night_from.findData("23:00"))
+    qtbot.waitUntil(lambda: core.settings.get("download_from") == "23:00", timeout=5000)
+    page.play_slow.click()
+    qtbot.waitUntil(lambda: core.settings.get("play_speed_limit_kbps") == 5120, timeout=5000)
+    put(page, "play_speed_limit_kbps", 2048)                       # another speed, set on the Advanced page …
+    qtbot.waitUntil(lambda: "2 MB/s" in page.play_row.text.text(), timeout=5000)
+    page.play_slow.click()
+    qtbot.waitUntil(lambda: core.settings.get("play_speed_limit_kbps") == 0, timeout=5000)
+    page.play_slow.click()                                         # … is the one that comes back
+    qtbot.waitUntil(lambda: core.settings.get("play_speed_limit_kbps") == 2048, timeout=5000)
 
 
 def test_couch_mode_settings_are_short_too(ui, qtbot):  # noqa: F811

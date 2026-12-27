@@ -6,7 +6,7 @@ import time
 import httpx
 import pytest
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QLabel, QPushButton, QToolButton
 
 from conftest import fixture_bytes, make_torrent
 from ezgd.catalog.models import Game, GameGroup
@@ -70,27 +70,36 @@ def ui(qtbot, app_paths, routes, tmp_path):
 
 def test_navigation_and_home(ui, qtbot):
     win, core, _ = ui
-    for key in ("games", "picks", "downloads", "library", "settings", "home"):
+    for key in ("games", "wishlist", "downloads", "library", "settings", "home"):
         win.navigate(key)
         assert win.stack.currentWidget() is win.pages[key]
     home = win.pages["home"]
-    assert not hasattr(home, "popular")
+    assert "picks" not in win.pages
     qtbot.waitUntil(lambda: home.recent.model_.rowCount() > 0, timeout=10000)
 
 
-def test_picks_page_shows_real_sections(ui, qtbot):
-    from PySide6.QtWidgets import QScrollBar
-    win, *_ = ui
-    win.navigate("picks")
-    page = win.pages["picks"]
-    qtbot.waitUntil(lambda: len(page.grids) == 2, timeout=10000)
-    assert page.grids[0].model_.groups[0].title == "How to Fish"
-    assert not page.grids[0].findChildren(QScrollBar)
-    assert page.grids[0].auto_timer.isActive()
-    assert not page.grids[1].auto_timer.isActive()
-    page._select_section(1)
-    assert not page.grids[0].auto_timer.isActive()
-    assert page.grids[1].auto_timer.isActive()
+def test_popular_games_on_the_wishlist_page_with_hearts(ui, qtbot):
+    from PySide6.QtCore import Qt
+    from ezgd.ui.widgets.game_card import heart_rect
+    from ezgd.ui.widgets.game_grid import card_rect
+    win, core, _ = ui
+    popular = win.pages["wishlist"].popular
+    assert not popular._asked                                      # nothing is fetched before the page is opened
+    win.navigate("wishlist")
+    grid = popular.grid
+    qtbot.waitUntil(lambda: bool(grid.model_.groups), timeout=10000)
+    first = grid.model_.groups[0]
+    assert first.title == "How to Fish"
+    qtbot.wait(50)
+    assert grid.verticalScrollBar().maximum() == 0                 # as tall as its cards: the page scrolls
+    opened = []
+    popular.opened.connect(opened.append)
+    heart = heart_rect(card_rect(grid.visualRect(grid.model_.index(0)))).center().toPoint()
+    qtbot.mouseClick(grid.viewport(), Qt.LeftButton, pos=heart)
+    qtbot.waitUntil(lambda: win.actions.wishes.has(first), timeout=5000)
+    assert not opened and len(win.bridge.run_sync(core.wishlist_keys())["keys"]) == 1
+    qtbot.mouseClick(grid.viewport(), Qt.LeftButton, pos=heart)
+    qtbot.waitUntil(lambda: not win.actions.wishes.has(first), timeout=5000)
 
 
 def test_debounced_search_and_responsiveness(ui, qtbot):
@@ -127,23 +136,24 @@ def test_details_dialog_to_download(ui, qtbot, monkeypatch):
     dlg.show()
 
     def download_buttons():
-        return [b for b in dlg.findChildren(QPushButton) if b.text() == "Download" and b.isVisible()]
+        return [b for b in dlg.findChildren(QPushButton) if b.text() == "Download from OnlineFix" and b.isVisible()]
     qtbot.waitUntil(lambda: len(download_buttons()) >= 1, timeout=10000)
-    browser = [b for b in dlg.findChildren(QPushButton) if b.text() == "Open in browser"]
-    assert browser, "external methods must offer the browser fallback"
-    from ezgd.ui.widgets.common import PasswordBanner
-    banners = dlg.findChildren(PasswordBanner)
-    assert banners and "online-fix.me" in banners[0].text.text() and "OnlineFix" in banners[0].text.text()
+    assert len(download_buttons()) == 1, "one button; the other links are folded away"
+    assert "Goes into" in dlg.caption.text()
+    dlg.unfold()
+    others = dlg.ways_box.findChildren(QToolButton)
+    assert [b for b in others if b.toolTip() == "Open in your own browser"], "external links offer the user's own browser"
+    assert any("online-fix.me" in x.text() for x in dlg.findChildren(QLabel))              # the archive password
     captured = {}
 
     def fake_exec(self):
         captured["prep"] = self.prep
         return DownloadOptionsDialog.Accepted
     monkeypatch.setattr(DownloadOptionsDialog, "exec", fake_exec)
-    download_buttons()[0].click()             # the torrent (supported methods are listed first)
+    dlg.options.click()                       # the same download, with its options first
     qtbot.waitUntil(lambda: bool(win.pages["downloads"].rows), timeout=10000)
     assert captured["prep"]["kind"] == "torrent"
-    snap = next(iter(win.pages["downloads"].rows.values()))[1].snap
+    snap = next(iter(win.pages["downloads"].rows.values())).snap
     assert snap["title"] == "PEAK" and snap["kind"] == "torrent"
     assert snap["source"] == "onlinefix" and snap["archive_password"] == "online-fix.me"
     assert captured["prep"]["password"] == "online-fix.me"
@@ -162,7 +172,7 @@ def test_cards_name_the_source_and_password(ui, qtbot):
     assert "Available from: OnlineFix" in of_tip and "password: online-fix.me" in of_tip
     assert "Available from: SteamRIP" in sr_tip and "password" not in sr_tip
     chip = win.pages["games"].source_buttons["onlinefix"]
-    assert chip.text().startswith("🔒") and "online-fix.me" in chip.toolTip()
+    assert chip.text().strip() == "OnlineFix" and "online-fix.me" in chip.toolTip()
 
 
 def test_settings_ez_proton_install(ui, qtbot, monkeypatch, routes, tmp_path):
@@ -190,8 +200,8 @@ def test_settings_ez_proton_install(ui, qtbot, monkeypatch, routes, tmp_path):
 def test_settings_apply_live(ui, qtbot):
     win, core, _ = ui
     win.navigate("downloads")
-    spin = win.pages["downloads"].concurrency
-    spin.setValue(7)
+    at_once = win.pages["downloads"].concurrency
+    at_once.setCurrentIndex(at_once.findData(7))
     qtbot.waitUntil(lambda: core.settings.settings.max_concurrent_downloads == 7, timeout=5000)
     win.navigate("settings")
     qtbot.waitUntil(lambda: win.pages["settings"].widgets["max_concurrent_downloads"].value() == 7, timeout=5000)
@@ -258,8 +268,7 @@ def test_fixes_dialog_is_one_click_away(ui, qtbot, tmp_path):
     page = win.pages["library"]
     qtbot.waitUntil(lambda: page.list.count() == 1, timeout=5000)
     page.list.setCurrentRow(0)
-    qtbot.waitUntil(lambda: page._fixes_btn.text().strip().startswith("Fixes ("), timeout=5000)
-    assert "recommended" in page._fixes_btn.text()               # Vulkan is suggested, DLLs already on
+    qtbot.waitUntil(lambda: "recommended" in page.overview.fix_chip.text(), timeout=5000)    # Vulkan is suggested
     from ezgd.ui.dialogs.fixes import FixesDialog
     dlg = FixesDialog(win.actions, page.entries[entry.id], page)
     qtbot.addWidget(dlg)
@@ -283,7 +292,6 @@ def test_crackedgames_page_offers_import(ui, qtbot, monkeypatch, routes, tmp_pat
     import zipfile
     from PySide6.QtWidgets import QFileDialog
     from ezgd.ui.dialogs.game_details import GameDetailsDialog
-    from ezgd.ui.widgets.common import PasswordBanner
     win, core, _ = ui
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -302,12 +310,8 @@ def test_crackedgames_page_offers_import(ui, qtbot, monkeypatch, routes, tmp_pat
     def import_button():
         return next((b for b in dlg.findChildren(QPushButton) if b.text() == "Import downloaded file…"), None)
     qtbot.waitUntil(lambda: import_button() is not None, timeout=10000)
-    assert not [b for b in dlg.findChildren(QPushButton) if b.text() == "Download"]   # never in-app
-    banners = dlg.findChildren(PasswordBanner)
-    assert len(banners) == 1
-    text = banners[0].text.text()
-    assert "Every Cracked-Games archive is password-protected" in text and "cracked-games.org" in text
-    assert "download in your browser" in text            # not "the app enters it automatically"
+    assert not dlg.best.in_app and "Opens Cracked-Games" in dlg.caption.text()           # its page, never by itself
+    dlg.unfold()
     shown = []
     monkeypatch.setattr(win.actions.toasts, "show", lambda title, text="", kind="info", *a: shown.append(title))
     import ezgd.ui.dialogs.game_details as gd
@@ -365,7 +369,7 @@ def test_in_app_browser_download_to_library(ui, qtbot, server, tmp_path):
     assert d.path.parent.name == "Browser Game"                                      # the game's own folder   # the game's own folder
     qtbot.waitUntil(lambda: core.library.get(e.id).install_path is not None and not d.path.exists(),
                     timeout=20000)                       # extracted, then the archive is gone
-    qtbot.waitUntil(lambda: "added to your Library" in next(iter(page.browser_rows.values())).info.text(),
+    qtbot.waitUntil(lambda: "Added to your Library" in next(iter(page.browser_rows.values())).info._full,
                     timeout=5000)
     if os.environ.get("EZGD_SHOTS"):
         win.navigate("downloads")
@@ -560,11 +564,11 @@ def test_download_all_parts_button(ui, qtbot, monkeypatch, routes):
     dlg = GameDetailsDialog(win.actions, GameGroup(g.dedup_key, [g]), win)
     qtbot.addWidget(dlg)
     dlg.show()
-    qtbot.waitUntil(lambda: any(b.text() == "Download all 3 parts" for b in dlg.findChildren(QPushButton)),
-                    timeout=10000)
+    qtbot.waitUntil(lambda: dlg.best is not None, timeout=10000)
+    assert dlg.caption.text().startswith("3 parts from Pixeldrain")
     toasts = []
     monkeypatch.setattr(win.actions.toasts, "show", lambda *a, **k: toasts.append(a))
-    next(b for b in dlg.findChildren(QPushButton) if b.text() == "Download all 3 parts").click()
+    dlg.options.click()
     qtbot.waitUntil(lambda: len([t for t in core.downloads.tasks.values() if t.game_id == g.id]) == 3
                     or any(t[-1] == "error" for t in toasts if len(t) > 2), timeout=15000)
     assert not [t for t in toasts if len(t) > 2 and t[-1] == "error"], toasts
@@ -1063,60 +1067,28 @@ def test_garbage_collection_only_on_main_thread(qtbot):
         gc.callbacks.remove(cb)
 
 
-def test_rows_do_not_hijack_vertical_scrolling(ui, qtbot):
-    from PySide6.QtCore import QPoint, QPointF, Qt
-    from PySide6.QtGui import QWheelEvent
-    from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QVBoxLayout, QWidget
-    from ezgd.ui.widgets.game_grid import GameGridView
-    win, core, _ = ui
+def test_a_full_grid_leaves_the_wheel_to_the_page(ui, qtbot):
+    """The popular games are as tall as they need, in a page that scrolls: the wheel over them moves the page."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QScrollArea
+    from ezgd.ui.widgets.game_grid import FullGrid
+    win, _core, _ = ui
+    grid = FullGrid(win.actions.covers, win.actions.wishes)
     page = QScrollArea()
     page.setWidgetResizable(True)
-    body = QWidget()
-    lay = QVBoxLayout(body)
-    lay.addWidget(QLabel("top"))
-    row = GameGridView(win.actions.covers, horizontal=True)
-    games = [Game("steamrip", str(i), f"Game {i}", f"https://steamrip.com/{i}/") for i in range(40)]
-    row.set_groups([GameGroup(g.dedup_key, [g]) for g in games])
-    lay.addWidget(row)
-    spacer = QLabel("x")
-    spacer.setFixedHeight(3000)
-    lay.addWidget(spacer)
-    page.setWidget(body)
+    page.setWidget(grid)
     page.resize(900, 600)
     qtbot.addWidget(page)
+    games = [Game("steamrip", str(i), f"Game {i}", f"https://steamrip.com/{i}/") for i in range(40)]
+    grid.set_groups([GameGroup(g.dedup_key, [g]) for g in games])
     page.show()
-    qtbot.wait(200)
-    hsb, vsb = row.horizontalScrollBar(), page.verticalScrollBar()
-    assert hsb.maximum() > 0 and vsb.value() == 0
-
-    def wheel(dy, mods=Qt.NoModifier):
-        return QWheelEvent(QPointF(200, 40), QPointF(row.viewport().mapToGlobal(QPoint(200, 40))), QPoint(0, 0),
-                           QPoint(0, dy), Qt.NoButton, mods, Qt.NoScrollPhase, False)
-    ev = wheel(-240)
-    row.wheelEvent(ev)                                  # plain wheel over the row: the row declines it…
-    assert not ev.isAccepted() and hsb.value() == 0
-    QApplication.sendEvent(page.viewport(), wheel(-240))   # …so it reaches the page, which scrolls down
-    assert vsb.value() > 0
-    # over the row's scroll bar (2026-10-11: scrolling down Home got caught on it): the page scrolls, not the bar
-    before = vsb.value()
-    assert row.eventFilter(hsb, wheel(-240)) is True     # the bar never gets the plain wheel…
-    assert hsb.value() == 0 and vsb.value() > before    # …it goes to the page instead
-    QApplication.sendEvent(hsb, wheel(-240))            # and through Qt's own event delivery
-    assert hsb.value() == 0
-    assert "height: 14px" in hsb.styleSheet() and row.height() > row.delegate.card_size().height() + 16
-    hsb.setValue(hsb.maximum() // 2)                    # the bar itself still works by dragging/clicking
-    assert hsb.value() > 0
-    hsb.setValue(0)
-    ev = wheel(-240, Qt.ShiftModifier)                  # Shift + wheel: the row scrolls sideways
-    row.wheelEvent(ev)
-    assert ev.isAccepted() and hsb.value() > 0
-    hsb.setValue(0)
-    qtbot.wait(50)
-    left, right = row._arrows
-    assert right.isVisible() and not left.isVisible()
-    right.click()
-    qtbot.waitUntil(lambda: hsb.value() > 0, timeout=3000)
-    qtbot.waitUntil(lambda: left.isVisible(), timeout=3000)
+    qtbot.wait(100)
+    cell = grid.visualRect(grid.model_.index(39))
+    assert cell.isValid() and cell.bottom() <= grid.viewport().height() + 2 and grid.verticalScrollBar().maximum() == 0
+    at = grid.viewport().mapTo(page.window(), QPoint(200, 40))
+    QTest.wheelEvent(page.window().windowHandle(), at, QPoint(0, -240))         # (as the window system sends it)
+    qtbot.waitUntil(lambda: page.verticalScrollBar().value() > 0, timeout=3000)
 
 
 def test_slow_source_does_not_hold_up_the_others(ui, qtbot, routes):
@@ -1343,36 +1315,22 @@ def test_all_games_keeps_its_order_while_more_results_arrive():
 
 
 def test_download_progress_updates_rows_in_place(ui, qtbot, monkeypatch, tmp_path):
-    # every progress update rebuilt Home's rows and re-styled the Downloads page's (2.5× a second per download, the
+    # every progress update re-styled the Downloads page's (2.5× a second per download, the
     # window out of sight too: couch mode, the tray, a game) — now the same rows only change their numbers
     from ezgd.downloads.models import DownloadKind, DownloadStatus, DownloadTask
     win, _core, _ = ui
-    home, page = win.pages["home"], win.pages["downloads"]
+    page = win.pages["downloads"]
     task = DownloadTask(kind=DownloadKind.HTTP, title="Peak", uri="https://x.test/f", dest_dir=str(tmp_path),
                         id=9001, status=DownloadStatus.DOWNLOADING, total_bytes=1000, downloaded_bytes=100)
-    home.download_updated(task.snapshot())
     page.upsert(task.snapshot())
-    (_title, bar, _info), = home._active_rows.values()
-    item, row = page.rows[9001]
-    styles = []
-    monkeypatch.setattr(row.status, "setStyleSheet", styles.append)
+    row = page.rows[9001]
     task.downloaded_bytes = 600
-    home.download_updated(task.snapshot())
     page.upsert(task.snapshot())
-    assert home._active_rows[9001][1] is bar and bar.value() == 600
-    assert page.rows[9001] == (item, row) and row.bar.value() == 600 and not styles
-    # paused: off Home's list once; its update every second after that leaves the page alone
-    task.status = DownloadStatus.PAUSED
-    home.download_updated(task.snapshot())
-    assert home._active_ids == [] and not home._active_rows
-    rendered = []
-    monkeypatch.setattr(home, "_render_active", lambda: rendered.append(1))
-    home.download_updated(task.snapshot())
-    assert not rendered
+    assert page.rows[9001] is row and row.bar.value() == 600
 
 
 def test_home_recent_showcase_auto_rotates_without_scrollbars(ui, qtbot, monkeypatch):
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QScrollBar
     win, _core, _ = ui
@@ -1637,7 +1595,7 @@ def test_browser_recovers_from_homepage_bounce_and_spotlights_game_link(ui, qtbo
 @pytest.mark.skipif(not __import__("sys").platform.startswith("linux"), reason="Linux desktop opener")
 def test_installed_game_folder_uses_system_qt_and_reports_opener_failure(ui, qtbot, tmp_path, monkeypatch):
     import sys
-    from PySide6.QtWidgets import QMessageBox, QToolButton
+    from PySide6.QtWidgets import QMessageBox
 
     win, core, _ = ui
     root = tmp_path / "Games" / "A Game #1"
@@ -1651,7 +1609,7 @@ def test_installed_game_folder_uses_system_qt_and_reports_opener_failure(ui, qtb
     qtbot.waitUntil(lambda: page.list.count() == 1, timeout=5000)
     page.select(entry.id)
     qtbot.waitUntil(lambda: bool(_buttons(page, "Play")), timeout=5000)
-    button = next(b for b in page.findChildren(QToolButton) if b.isVisible() and b.toolTip() == "Open game folder")
+    [button] = _buttons(page, "Open folder")
 
     # A successful spawn followed by a desktop helper failure used to silently do nothing.
     opener = tmp_path / "xdg-open"

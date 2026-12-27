@@ -140,22 +140,33 @@ class DragStrip(QWidget):
 
 
 class WindowBar(DragStrip):
-    """Transparent top bar blended into the right-hand page canvas, holding the window controls on the far right."""
+    """The window controls, over the top right corner of ``parent`` (the pages leave room for them in their top line,
+    which moves the window: PageHead)."""
 
     def __init__(self, win: QWidget, parent: QWidget | None = None):
         super().__init__(win, parent)
         self.setObjectName("windowBar")
-        self.setFixedHeight(BAR_HEIGHT)
+        self.setFixedSize(3 * BTN_WIDTH, BAR_HEIGHT)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addStretch(1)
         self.min_btn = CaptionButton("winBtn", "minimize", "Minimize", win.showMinimized, self)
         self.max_btn = CaptionButton("winBtn", "maximize", "Maximize", lambda: toggle_maximize(win), self)
         self.close_btn = CaptionButton("winClose", "close", "Close", win.close, self)
         lay.addWidget(self.min_btn)
         lay.addWidget(self.max_btn)
         lay.addWidget(self.close_btn)
+        parent.installEventFilter(self)
+        self._place()
+
+    def _place(self) -> None:
+        self.move(self.parentWidget().width() - self.width(), 0)
+        self.raise_()
+
+    def eventFilter(self, obj, e) -> bool:                    # noqa: N802
+        if e.type() in (QEvent.Resize, QEvent.Show, QEvent.LayoutRequest) and obj is self.parentWidget():
+            self._place()
+        return False
 
     def sync_maximized(self, maximized: bool) -> None:
         self.max_btn.set_icon_name("restore" if maximized else "maximize", "Restore" if maximized else "Maximize")

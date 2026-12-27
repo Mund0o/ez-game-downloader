@@ -400,6 +400,7 @@ class BrowserDownload:
     started: float = field(default_factory=time.monotonic)
     speed: float = 0.0
     _last: tuple[float, int] = (0.0, 0)
+    counted: int = 0                    # bytes already counted for the Downloads page (_count)
     library: str = ""                   # "", "adding", "added", "failed: …"
     final: dict | None = None           # copied when finished: Qt deletes the request with its page
     note: str = ""                      # why it is not simply downloading (its connection dropped, …)
@@ -625,9 +626,20 @@ class BrowserDownloads(QObject):
                 d._last = (now, got)
             else:
                 d.speed = 0.0
+            if d.final is None:
+                self._count(d, d.req.receivedBytes())
         if not self.active():
             self._timer.stop()
         self.changed.emit()
+
+    def _count(self, d: BrowserDownload, got: int) -> None:
+        """What came in since the last look, for the Downloads page's speeds (the browser's engine writes it straight
+        to the disk). A download that starts over from the beginning counts from there."""
+        activity = getattr(getattr(self.actions.core, "downloads", None), "activity", None)
+        if activity is not None and got > d.counted:
+            activity.received(got - d.counted)
+            activity.wrote(got - d.counted)
+        d.counted = got
 
     @staticmethod
     def _drop_partial(d: BrowserDownload) -> None:
@@ -645,6 +657,7 @@ class BrowserDownloads(QObject):
 
     def _finished(self, d: BrowserDownload) -> None:
         d.freeze()
+        self._count(d, d.final["received"])
         d.note, d.retry_at = "", 0.0
         log.info("browser download: %s %s (%s%s)", d.name, d.state, format_bytes(d.final["received"]),
                  f" — {d.error}" if d.error else "")
@@ -823,6 +836,7 @@ class BrowserDownloadDialog(OwnAppId, QDialog):
         self.manager = manager(actions)
         self.started: list[BrowserDownload] = []
         self.opened_over = None                      # the modal window it was opened from (see show_clickable)
+        self.all_started = False                     # the whole game is on its way: the game page may close too
         self.setWindowTitle(f"{host_label} — {game.title}")
         self.resize(1100, 820)
         lay = QVBoxLayout(self)
@@ -1306,6 +1320,7 @@ class BrowserDownloadDialog(OwnAppId, QDialog):
         if self.isVisible():
             from ezgd.installation.volumes import volume_info
             v = volume_info(d.name)
+            self.all_started = v is None             # (a part: the page is needed for the others)
             if d.queued:
                 self.actions.toasts.show("Waiting for its turn", f"{d.name} starts by itself when a running download "
                                          "is done (Downloads → At once).", "success")
@@ -1352,7 +1367,8 @@ class BrowserDownloadDialog(OwnAppId, QDialog):
         page = self.opened_over
         self.opened_over = None
         if page is not None and shiboken6.isValid(page) and page.isVisible():
-            QTimer.singleShot(0, page, lambda: (page.raise_(), page.activateWindow()))
+            finished = getattr(page, "download_started", None) if self.all_started else None
+            QTimer.singleShot(0, page, finished or (lambda: (page.raise_(), page.activateWindow())))
 
     def couch_mode(self, zoom: float) -> None:
         """Opened from couch mode: no desktop toolbar (the controller does all of it), pages zoomed for the TV."""

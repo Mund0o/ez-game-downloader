@@ -1,7 +1,9 @@
-"""Confirm a download: destination, extraction and (for torrents) file selection."""
+"""A download's options: destination, extraction and (for torrents) file selection. Shown only when there is
+something to decide (see must_ask) or the user asks for it; otherwise its defaults are used as they are."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -11,6 +13,8 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 from ezgd.core.fsutil import format_bytes, free_space, safe_dirname
 from ezgd.ui import theme
 from ezgd.ui.widgets.common import Banner, PasswordBanner, button, chip, label, source_chip
+
+OPTIONAL_FILE = re.compile(r"(?:^|[-_. /\\])(?:optional|selective)(?:[-_. /\\]|$)", re.I)
 
 
 def folder_row(edit: QLineEdit, parent: QWidget, title: str) -> QWidget:
@@ -60,6 +64,7 @@ class DownloadOptionsDialog(QDialog):
         form.setSpacing(10)
         default_x = str(Path(settings.get("install_dir", "")) / safe_dirname(prep["title"]))
         one = bool(settings.get("downloads_in_game_folder", True))
+        self.base = str(settings.get("install_dir" if one else "download_dir") or "")
         # one folder: the download goes into the game's folder and is extracted right there
         self.dest = QLineEdit(default_x if one else settings.get("download_dir", ""))
         self.dest.textChanged.connect(self._update_space)
@@ -166,10 +171,18 @@ class DownloadOptionsDialog(QDialog):
             problem = "There is not enough free space in this folder."
         elif self.tree is not None and self.selected() == []:
             problem = "Select at least one file."
+        self.tight, self.free = tight, free
         self.warning.setVisible(bool(problem))
         if problem:
             self.warning.set_text(problem)
         self.ok.setEnabled(problem is None)
+
+    def must_ask(self) -> bool:
+        """Is there anything to decide? Not enough room (or not surely enough), a folder that is not there (never
+        used yet, or on a drive that is not connected: the download would fill the wrong disk), or files the
+        release itself calls optional, such as a repack's languages."""
+        return (not self.ok.isEnabled() or self.tight or self.free is None or not Path(self.base).is_dir()
+                or any(OPTIONAL_FILE.search(f["path"]) for f in self.prep.get("files") or []))
 
     def _accept(self) -> None:
         if self.ok.isEnabled():

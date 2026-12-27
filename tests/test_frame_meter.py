@@ -58,6 +58,62 @@ def test_frames_correct_the_picture():
     assert _with_meter(black, "unknown", "", True)[2] is True     # DXVK saw a swap chain present: that stands
 
 
+def test_an_unchanged_picture_of_a_game_that_answers_is_not_a_freeze():
+    still = "its picture did not change between 35s and 40s"
+    drawing = probes.frame_verdict({"frames": 400, "first": 6.0, "last": 44.0, "gap": 3}, 45, True, True)
+    assert _with_meter(drawing, "frozen", still, None, True)[0] == "unknown"
+    assert _with_meter(drawing, "frozen", still, None, False)[:2] == ("frozen", still)     # one picture on and on
+    stopped = probes.frame_verdict({"frames": 400, "first": 6.0, "last": 20.0, "gap": 3}, 45, True, True)
+    assert _with_meter(stopped, "frozen", still, None, True)[0] == "frozen"
+    for shown in ("error", "loading"):                                 # what it says on its screen stands
+        assert _with_meter(drawing, shown, "", None, True)[0] == shown
+
+
+@pytest.mark.parametrize("kind,alive", [("answers", True), ("draws on", True), ("hangs", False),
+                                        ("hangs later", False), ("one picture", False), ("long load", False)])
+def test_only_a_quiet_game_is_asked_and_only_a_prompt_answer_counts(tmp_path, monkeypatch, kind, alive):
+    from ezgd.platform import repaint
+    f = tmp_path / "Game.csv"
+    f.write_text("intro\n")
+    asked, until = [], [0.0]
+
+    def draw():
+        with open(f, "a") as fh:
+            fh.write("frame\n")
+
+    class Painter:
+        def ask(self, pids):
+            asked.append(time.monotonic())
+            if kind == "answers" or (kind == "hangs later" and len(asked) == 1):
+                draw()
+            if kind == "draws on":                                     # one request, and it draws to the end
+                until[0] = time.monotonic() + 60
+            return len(pids)
+
+        def close(self):
+            pass
+    monkeypatch.setattr(repaint, "Repainter", Painter)
+    w = repaint.QuietWatch(tmp_path, 0.5, 0.8, 0.8, 60)
+    w.pids = {1}
+    began = time.monotonic()
+    while time.monotonic() - began < 5:
+        t = time.monotonic() - began
+        if kind == "one picture" or time.monotonic() < until[0] or (kind == "long load" and t > 3.3):
+            draw()
+        time.sleep(0.05)
+    w.close()
+    assert w.alive is alive, (w.answers, asked)
+    assert {"one picture": not asked, "draws on": len(asked) == 1}.get(kind, len(asked) >= 2), asked
+
+
+def test_quit_game_next_to_settings_is_a_menu():
+    from ezgd.library.picture import menu_visible
+    assert menu_visible("Open the device Settings Feedback & contact [? More Games Ouit game")     # "IT THINKS!", as read
+    assert menu_visible("Options Exit the game")
+    assert not menu_visible("Could not connect. Retry Quit game")
+    assert not menu_visible("You can turn sharing off at any time in Settings. Share Don't share")
+
+
 GAME = """#!/bin/sh
 # a test "game": presents FRAMES frames over its first 2 seconds (MangoHud's log, where the frame meter's config says),
 # says it loaded DXGI like a Wine log would, then runs on
@@ -163,6 +219,7 @@ def test_a_game_that_draws_only_when_something_changes_is_not_frozen(core, tmp_p
     monkeypatch.setattr(core.library, "SCREEN_LOOKS", ())
     monkeypatch.setattr(core.library, "REPAINT_FROM", 2)
     monkeypatch.setattr(core.library, "REPAINT_EVERY", 1)
+    monkeypatch.setattr(core.library, "REPAINT_QUIET", 1)
     monkeypatch.setattr(probes, "STALL_SECONDS", 4)
     asked, closed, start = [], [], time.time()
 
@@ -172,6 +229,7 @@ def test_a_game_that_draws_only_when_something_changes_is_not_frozen(core, tmp_p
             for f in (core.paths.data / "measure").glob("frames-*/*.csv") if alive else ():
                 with open(f, "a") as fh:
                     fh.write(f"60,16,{int((time.time() - start) * 1e9)}\n")
+            return len(pids)
 
         def close(self):
             closed.append(1)
@@ -179,6 +237,62 @@ def test_a_game_that_draws_only_when_something_changes_is_not_frozen(core, tmp_p
     r = core.library.run_trial(e.id, {"label": "t", "overrides": {}}, 1)
     assert len(asked) >= 3 and all(asked) and closed == [1]          # only ever the test's own processes
     assert (r["picture"] != "frozen" and not r["stuck"]) if alive else (r["picture"] == "frozen" and r["stuck"]), r
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_a_quiet_menu_in_a_hidden_test_is_not_frozen(core, tmp_path, monkeypatch, alive):  # noqa: F811
+    """0.6.29 asked the game to paint, but a hidden test also compares pictures: a still menu stayed "frozen"."""
+    from PySide6.QtGui import QImage, qRgb
+    with_mangohud(monkeypatch)
+    e, _seen = game(core, tmp_path, 200)
+    monkeypatch.setattr(core.library, "TRIAL_SECONDS", 14)
+    monkeypatch.setattr(core.library, "SCREEN_LOOKS", (4, 8, 11))
+    monkeypatch.setattr(core.library, "REPAINT_FROM", 2)
+    monkeypatch.setattr(core.library, "REPAINT_EVERY", 2)
+    monkeypatch.setattr(core.library, "REPAINT_QUIET", 1)
+    monkeypatch.setattr(probes, "STALL_SECONDS", 8)
+    start, looked = time.time(), []
+
+    class Painter:
+        def ask(self, pids):
+            for f in (core.paths.data / "measure").glob("frames-*/*.csv") if alive else ():
+                with open(f, "a") as fh:
+                    fh.write(f"60,16,{int((time.time() - start) * 1e9)}\n")
+            return len(pids)
+
+        def close(self):
+            pass
+
+    class Hidden:
+        def __init__(self, names=None):
+            pass
+
+        def start(self):
+            return True
+
+        def check(self, ours):
+            return [{"pid": 1, "id": "w", "class": "steam_app_1", "away": True}]
+
+        def mute(self, pids):
+            pass
+
+        stop = close = lambda self: None
+
+    def capture(window_id):
+        looked.append(window_id)
+        img = QImage(320, 180, QImage.Format.Format_RGB32)
+        for y in range(180):
+            for x in range(320):
+                img.setPixel(x, y, qRgb(x % 256, y, 90))
+        return img
+    monkeypatch.setattr(manager_mod.repaint, "Repainter", Painter)
+    monkeypatch.setattr(manager_mod.hidden_mod, "available", lambda: True)
+    monkeypatch.setattr(manager_mod.hidden_mod, "HiddenSession", Hidden)
+    monkeypatch.setattr(manager_mod.hidden_mod, "capture", capture)
+    r = core.library.run_trial(e.id, {"label": "t", "overrides": {}}, 1, hidden=True)
+    assert len(looked) == 3, r
+    from ezgd.library import repairs
+    assert repairs.passed(r) is alive and (r["picture"] == "frozen") is not alive, r
 
 
 def test_without_a_display_nobody_is_asked(monkeypatch):

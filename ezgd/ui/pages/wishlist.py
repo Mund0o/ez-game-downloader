@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-                               QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+                               QVBoxLayout, QWidget)
 
 from ezgd.catalog.models import GameGroup
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_url
 from ezgd.ui.icons import icon
-from ezgd.ui.widgets.common import (EmptyState, FlowLayout, button, chip, clear_layout, label, relative_time,
-                                    source_chip)
+from ezgd.ui.widgets.common import FlowLayout, button, chip, clear_layout, label, relative_time, source_chip
+from ezgd.ui.widgets.page_head import GAP, SIDE, PageHead, SearchBox
+from ezgd.ui.widgets.picture import GamePicture
+from ezgd.ui.widgets.popular import PopularGames
 
 STATUS = {
     "available": ("Available", "success"),
@@ -24,43 +25,6 @@ FILTERS = [("all", "All"), ("available", "Available"), ("waiting", "Waiting"), (
 COVER_W, COVER_H = 104, 156
 
 
-def rounded(pm: QPixmap, w: int, h: int, radius: int = 10) -> QPixmap:
-    """``pm`` scaled to fill w×h, with rounded corners."""
-    out = QPixmap(w * 2, h * 2)
-    out.setDevicePixelRatio(2)
-    out.fill(Qt.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setRenderHint(QPainter.SmoothPixmapTransform)
-    path = QPainterPath()
-    path.addRoundedRect(0, 0, w, h, radius, radius)
-    p.setClipPath(path)
-    scaled = pm.scaled(QSize(w * 2, h * 2), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-    scaled.setDevicePixelRatio(2)
-    p.drawPixmap(int((w - scaled.width() / 2) / 2), int((h - scaled.height() / 2) / 2), scaled)
-    p.end()
-    return out
-
-
-def placeholder(title: str, w: int, h: int) -> QPixmap:
-    out = QPixmap(w * 2, h * 2)
-    out.setDevicePixelRatio(2)
-    out.fill(Qt.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.Antialiasing)
-    path = QPainterPath()
-    path.addRoundedRect(0, 0, w, h, 10, 10)
-    p.fillPath(path, QColor(theme.CURRENT.bg3))
-    p.setPen(QColor(255, 255, 255, 80))
-    f = p.font()
-    f.setPointSize(18)
-    f.setBold(True)
-    p.setFont(f)
-    p.drawText(0, 0, w, h, Qt.AlignCenter, "".join(x[0] for x in title.split()[:2] if x).upper() or "?")
-    p.end()
-    return out
-
-
 class WishlistPage(QWidget):
     available_changed = Signal(int)            # games a site has now (the sidebar's badge)
     def __init__(self, actions, parent=None):
@@ -69,60 +33,44 @@ class WishlistPage(QWidget):
         self.bridge = actions.bridge
         self.items: list[dict] = []
         self.kind = "all"
-        self._covers: dict[str, QLabel] = {}
-        actions.covers.ready.connect(self._cover_ready)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        # add a game: Steam's store knows every game, even ones no site has yet
+        head = PageHead("Wishlist")
+        self.search = head.add(SearchBox("Add a game, like Hollow Knight Silksong"), 1)
+        self.search.setToolTip("Looks in Steam's store: every game has one Steam ID, whatever the download sites call it, "
+                               "so the app recognises it on every site.")
+        self.search.returnPressed.connect(self._search_now)
+        self.search.textChanged.connect(lambda _t: self._debounce.start())
+        outer.addWidget(head)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body = QWidget()
         self.lay = QVBoxLayout(body)
-        self.lay.setContentsMargins(28, 6, 28, 28)
-        self.lay.setSpacing(14)
+        self.lay.setContentsMargins(SIDE, 0, SIDE, 18)
+        self.lay.setSpacing(GAP)
         scroll.setWidget(body)
-        outer.addWidget(scroll)
+        outer.addWidget(scroll, 1)
 
-        head = QHBoxLayout()
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(label("Wishlist", "title"))
-        self.summary = label("Games you want. The app keeps looking for them on every source and tells you when "
-                             "one has them.", "muted", wrap=True)
-        col.addWidget(self.summary)
-        head.addLayout(col, 1)
-        self.check_btn = button("Check now", "refresh", tooltip="Search every source for your wishlist now",
-                                on_click=self.check_now)
-        head.addWidget(self.check_btn, 0, Qt.AlignTop)
-        self.lay.addLayout(head)
-
-        # add a game: Steam's store knows every game, even ones no site has yet
-        add, al = self._card()
-        al.addWidget(label("Add a game", "h2"))
-        al.addWidget(label("Search Steam's store — every game has one Steam ID, whatever the download sites call "
-                           "it, so the app recognises it on every source.", "small", wrap=True))
-        row = QHBoxLayout()
-        self.search = QLineEdit()
-        self.search.setObjectName("search")
-        self.search.setPlaceholderText("Game name, e.g. Hollow Knight Silksong")
-        self.search.addAction(icon("search", theme.CURRENT.muted), QLineEdit.LeadingPosition)
-        self.search.returnPressed.connect(self._search_now)
-        self.search.textChanged.connect(lambda _t: self._debounce.start())
-        row.addWidget(self.search, 1)
-        al.addLayout(row)
+        self.results_card, rl = self._card()
         self.results_box = QVBoxLayout()
-        self.results_box.setSpacing(6)
-        al.addLayout(self.results_box)
-        self.lay.addWidget(add)
+        self.results_box.setSpacing(8)
+        rl.addLayout(self.results_box)
+        self.results_card.hide()
+        self.lay.addWidget(self.results_card)
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(500)
         self._debounce.timeout.connect(self._search_now)
         self._search_gen = 0
 
-        chips = QHBoxLayout()
-        chips.setSpacing(6)
+        self.bar = QWidget()
+        chips = QHBoxLayout(self.bar)
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setSpacing(10)
         self.filter_group = QButtonGroup(self)
         self.filter_group.setExclusive(True)
         self.filter_buttons: dict[str, QPushButton] = {}
@@ -137,11 +85,20 @@ class WishlistPage(QWidget):
             self.filter_buttons[key] = b
             chips.addWidget(b)
         chips.addStretch(1)
-        self.lay.addLayout(chips)
+        self.summary = label("", "small")
+        chips.addWidget(self.summary)
+        self.check_btn = button("Check now", "refresh", tooltip="Search every site for your wishlist now",
+                                on_click=self.check_now)
+        chips.addWidget(self.check_btn)
+        self.bar.hide()
+        self.lay.addWidget(self.bar)
 
         self.list_box = QVBoxLayout()
         self.list_box.setSpacing(10)
         self.lay.addLayout(self.list_box)
+        self.popular = PopularGames(actions)
+        self.popular.opened.connect(self._open_group)
+        self.lay.addWidget(self.popular)
         self.lay.addStretch(1)
 
     @staticmethod
@@ -149,7 +106,7 @@ class WishlistPage(QWidget):
         f = QFrame()
         f.setObjectName("card")
         lay = QVBoxLayout(f)
-        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setContentsMargins(18, 14, 18, 14)
         lay.setSpacing(8)
         return f, lay
 
@@ -161,9 +118,8 @@ class WishlistPage(QWidget):
         self.items = items
         n_av = sum(1 for i in items if i["status"] == "available")
         self.available_changed.emit(n_av)
-        if items:
-            self.summary.setText(f"{len(items)} game{'s' if len(items) != 1 else ''} · {n_av} available now · "
-                                 "checked every few hours on every source that allows it")
+        self.bar.setVisible(bool(items))
+        self.summary.setText("Looked for on every site, every few hours")
         for key, b in self.filter_buttons.items():
             n = len(items) if key == "all" else sum(1 for i in items if i["status"] == key or
                                                      (key == "waiting" and i["status"] == "closed"))
@@ -176,19 +132,12 @@ class WishlistPage(QWidget):
 
     def _render(self) -> None:
         clear_layout(self.list_box)
-        self._covers = {}
         shown = [i for i in self.items if self.kind == "all" or i["status"] == self.kind
                  or (self.kind == "waiting" and i["status"] == "closed")]
         order = {"available": 0, "waiting": 1, "closed": 2, "library": 3}
         shown.sort(key=lambda i: (order.get(i["status"], 9), -(i.get("added_at") or 0)))
         if not self.items:
-            e = EmptyState("heart", "Your wishlist is empty",
-                           "Search for a game above — even one that is not out yet, or one no site has. The app looks "
-                           "for it on every source and lets you know when it can be downloaded. You can also press "
-                           "♡ Wishlist on any game's page.")
-            e.text.setMinimumHeight(e.text.heightForWidth(520) + 8)      # wrapped text: room for every line
-            e.setMinimumHeight(300)
-            self.list_box.addWidget(e)
+            self.list_box.addWidget(self._nothing_yet())
             return
         if not shown:
             self.list_box.addWidget(label("Nothing here with this filter.", "muted"))
@@ -196,14 +145,33 @@ class WishlistPage(QWidget):
         for it in shown:
             self.list_box.addWidget(self._row(it))
 
+    def _nothing_yet(self) -> QFrame:
+        f, outer = self._card()
+        row = QHBoxLayout()
+        row.setContentsMargins(2, 4, 0, 4)
+        row.setSpacing(16)
+        heart = QLabel()
+        heart.setPixmap(icon("heart", theme.mix(theme.CURRENT.accent, "#ffffff", 0.68), 20).pixmap(20, 20))
+        row.addWidget(heart)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        name = label("Your wishlist is empty")
+        name.setStyleSheet("font-weight: 700; font-size: 11pt;")
+        col.addWidget(name)
+        col.addWidget(label("Search above, even for a game that isn't out yet. We keep looking on every site and tell you "
+                            "when it's there.", "muted", wrap=True))
+        row.addLayout(col, 1)
+        outer.addLayout(row)
+        return f
+
     def _row(self, it: dict) -> QFrame:
         f, outer = self._card()
         lay = QHBoxLayout()
         lay.setSpacing(16)
         outer.addLayout(lay)
-        cover = QLabel()
-        cover.setFixedSize(COVER_W, COVER_H)
-        self._set_cover(cover, it)
+        cover = GamePicture(self.actions.covers, COVER_W, COVER_H)
+        cover.set_game(it["title"], it.get("cover_url") or next((m.get("cover_url") for m in it["matches"]
+                                                                 if m.get("cover_url")), None))
         lay.addWidget(cover, 0, Qt.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(6)
@@ -270,34 +238,6 @@ class WishlistPage(QWidget):
             f.setStyleSheet(f"QFrame#card {{ border-color: {theme.CURRENT.success}; }}")
         return f
 
-    def _set_cover(self, lab: QLabel, it: dict) -> None:
-        url = it.get("cover_url") or next((m.get("cover_url") for m in it["matches"] if m.get("cover_url")), None)
-        pm = self.actions.covers.get(url) if url else None
-        if pm is not None and not pm.isNull():
-            lab.setPixmap(rounded(pm, COVER_W, COVER_H))
-        else:
-            lab.setPixmap(placeholder(it["title"], COVER_W, COVER_H))
-            if url:
-                self._covers[url] = lab
-                lab.setProperty("item", it["id"])
-
-    def _cover_ready(self, url: str) -> None:
-        lab = self._covers.get(url)
-        if lab is None:
-            return
-        try:
-            iid = lab.property("item")
-            if iid is None:                                     # a search result's small image
-                pm = self.actions.covers.get(url)
-                if pm is not None and not pm.isNull():
-                    lab.setPixmap(rounded(pm, lab.width(), lab.height(), 6))
-                return
-            it = next((i for i in self.items if i["id"] == iid), None)
-            if it is not None:
-                self._set_cover(lab, it)
-        except RuntimeError:                                    # the row was rebuilt meanwhile
-            self._covers.pop(url, None)
-
     # -------------------------------------------------------------- actions
     def _open(self, it: dict) -> None:
         ids = [m["game_id"] for m in it["matches"] if not m["withdrawn"]]
@@ -309,6 +249,16 @@ class WishlistPage(QWidget):
             from ezgd.ui.dialogs.game_details import GameDetailsDialog
             GameDetailsDialog(self.actions, GameGroup(games[0].dedup_key, games), self).exec()
         self.bridge.call(self.bridge.core.games_by_ids(ids), got, owner=self)
+
+    def _open_group(self, group) -> None:
+        from ezgd.ui.dialogs.game_details import GameDetailsDialog
+        GameDetailsDialog(self.actions, group, self).exec()
+
+    def apply_card_size(self, key: str) -> None:
+        self.popular.set_card_size(key)
+
+    def refresh_installed(self) -> None:
+        self.popular.set_installed(self.actions.installed_keys)
 
     def _remove(self, it: dict) -> None:
         self.bridge.call(self.bridge.core.wishlist_remove(it["id"]),
@@ -345,10 +295,10 @@ class WishlistPage(QWidget):
         term = self.search.text().strip()
         self._search_gen += 1
         gen = self._search_gen
-        if len(term) < 2:
-            clear_layout(self.results_box)
-            return
         clear_layout(self.results_box)
+        self.results_card.setVisible(len(term) >= 2)
+        if len(term) < 2:
+            return
         self.results_box.addWidget(label("Searching Steam…", "small"))
         self.bridge.call(self.bridge.core.steam_search(term),
                          lambda res: gen == self._search_gen and self._results(res),
@@ -372,16 +322,8 @@ class WishlistPage(QWidget):
         for r in res[:8]:
             row = QHBoxLayout()
             row.setSpacing(10)
-            img = QLabel()
-            img.setFixedSize(92, 34)
-            img.setStyleSheet(f"background: {theme.CURRENT.bg3}; border-radius: 6px;")
-            if r.get("image"):
-                pm = self.actions.covers.get(r["image"])
-                if pm is not None and not pm.isNull():
-                    img.setPixmap(rounded(pm, 92, 34, 6))
-                else:
-                    self._covers[r["image"]] = img
-                    img.setProperty("item", None)
+            img = GamePicture(self.actions.covers, 92, 34, 6)
+            img.set_game(r["name"], r.get("image"))
             row.addWidget(img)
             name = label(r["name"])
             name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -405,6 +347,7 @@ class WishlistPage(QWidget):
                                                                "source.", "success")
             self.search.clear()
             clear_layout(self.results_box)
+            self.results_card.hide()
             self.load()
         self.bridge.call(self.bridge.core.wishlist_add(appid, name), done, lambda e: self.actions.fail("Wishlist", e),
                          owner=self)

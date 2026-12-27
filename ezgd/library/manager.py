@@ -204,15 +204,19 @@ def _drew_frames(text: str) -> bool | None:
     return None         # OpenGL / native Vulkan / WineD3D / D3D12 (vkd3d-proton's swap chain logs nothing): unknown
 
 
-def _with_meter(fv: dict, shown: str, shown_why: str, frames: bool | None) -> tuple[str, str, bool | None]:
+def _with_meter(fv: dict, shown: str, shown_why: str, frames: bool | None,
+                answers: bool = False) -> tuple[str, str, bool | None]:
     """The picture's verdict and "drew frames", corrected by the frame meter (probes.frame_verdict): frames counted
     beat a black screenshot (Wildlands' hidden window was always captured black while it drew); frames that stopped
-    while it still ran are a freeze; no frames at all from a Vulkan game is a black screen."""
+    while it still ran are a freeze; no frames at all from a Vulkan game is a black screen. ``answers``: it draws when
+    asked (repaint.QuietWatch) — a quiet menu whose picture does not change ("IT THINKS!") is not frozen."""
     if fv["drawing"] is True:
         if fv["stalled"] and shown in ("unknown", "black"):
             return "frozen", fv["text"], True
         if not fv["stalled"] and shown == "black":
             return "unknown", "its window was captured black, but " + fv["text"], True
+        if not fv["stalled"] and shown == "frozen" and answers:
+            return "unknown", "its picture did not change, but it draws when asked", True
         return shown, shown_why, True
     if fv["drawing"] is False and frames is not True:
         return shown, shown_why, False
@@ -1052,6 +1056,12 @@ class LibraryManager:
         current = {s["key"] for s in self.fixes_for(entry_id) if s["enabled"]}
         return self.set_fixes(entry_id, sorted(current | {key}))
 
+    def switch_fix(self, entry_id: int, key: str, on: bool) -> LibraryEntry:
+        if on:
+            return self.enable_fix(entry_id, key)
+        current = {s["key"] for s in self.fixes_for(entry_id) if s["enabled"]}
+        return self.set_fixes(entry_id, sorted(current - {key}))
+
     def preview(self, entry_id: int, overrides: dict | None = None) -> dict:
         try:
             plan = self.launch_plan(entry_id, overrides)
@@ -1637,7 +1647,7 @@ class LibraryManager:
             log.exception("could not hand the controller layout back to Steam")
 
     BOX_CLOSE_AFTER = 2.0          # seconds an error pop-up of a diagnostic run stays before the game is closed
-    REPAINT_FROM, REPAINT_EVERY = 10, 3   # s: a test game is asked to draw a frame (platform.repaint)
+    REPAINT_FROM, REPAINT_EVERY, REPAINT_QUIET = 10, 3, 3     # s: a quiet test game is asked to draw (platform.repaint)
     SCREEN_LOOKS = (5, 10, 15, 20, 25, 30, 35, 40)     # seconds into a test / diagnostic run when the game's screen is read
 
     def _watch_error_box(self, entry_id: int, proc, log_path: Path, start: int) -> None:
@@ -2715,9 +2725,8 @@ class LibraryManager:
             run_pids: set[int] = set()
             probe = probes.Probe(symptom, hidden=use_hidden) if symptom in ("no_sound", "controller", "online") \
                 else None
-            # a game that draws only when something changes is asked to draw: else it looks frozen to the frame meter
-            painter = repaint.Repainter() if meter_dir is not None and meter_dir is not measure_dir else None
-            asked = 0.0
+            # a game that draws only when something changes is asked to draw: else it looks frozen
+            watch = None
             for attempt in (1, 2):
                 if cancel is not None and cancel.is_set():
                     return dict(result, outcome="cancelled", detail="Stopped", seconds=0)
@@ -2747,6 +2756,9 @@ class LibraryManager:
                 started = time.monotonic()  # exclude runtime installs and prefix setup
                 code = None
                 run_pids.add(proc.pid)
+                if meter_dir is not None and meter_dir is not measure_dir:
+                    watch = repaint.QuietWatch(meter_dir, self.REPAINT_FROM, self.REPAINT_EVERY, self.REPAINT_QUIET,
+                                               limit + 60)
                 box = _BoxWatch(run_log, offset)
                 if early and limit <= 30:              # a quick check: a look every few seconds
                     looks = [t for t in (6, 11, 16, 21) if t < limit - 1] + [limit - 2]
@@ -2786,10 +2798,8 @@ class LibraryManager:
                             wins = hs.check(ours)
                             hs.mute(ours)
                             saw_window = saw_window or any(w["class"].startswith("steam_app_") for w in wins)
-                        if painter is not None and time.monotonic() - started >= self.REPAINT_FROM \
-                                and time.monotonic() - asked >= self.REPAINT_EVERY:
-                            asked = time.monotonic()
-                            painter.ask(ours)
+                        if watch is not None:
+                            watch.pids = ours
                     if looks and time.monotonic() - started >= looks[0]:
                         at = int(time.monotonic() - started)
                         looks.pop(0)                       # errors Wine does not know: read the game's screen
@@ -2819,6 +2829,8 @@ class LibraryManager:
                                 break
                             loading_checks = loading_checks + 1 if "ezgd-loading" in lines else 0
                     time.sleep(0.5)
+                if watch is not None:
+                    watch.close()
                 if hs is not None:
                     hs.stop()
                 if box.notice and not box.found and attempt == 1 and not (cancel is not None and cancel.is_set()):
@@ -2832,8 +2844,6 @@ class LibraryManager:
                     continue
                 break
             secs = int(time.monotonic() - started)
-            if painter is not None:
-                painter.close()
             shown, shown_why = picture.judge(pics) if pics else ("unknown", "")
             if visible_menu:
                 shown, shown_why = "menu", "main menu detected"
@@ -2902,7 +2912,10 @@ class LibraryManager:
                 r'(DXVK: v\d|vkd3d-proton|Loaded L"[^"]*[\\/](d3d9|d3d11|d3d12|d3d12core|dxgi|vulkan-1|winevulkan)\.dll")',
                 text, re.I))
             fv = probes.frame_verdict(meter, min(secs, meter_end) if meter_end else secs, still, vulkan)
-            shown, shown_why, frames = _with_meter(fv, shown, shown_why, frames)
+            shown, shown_why, frames = _with_meter(fv, shown, shown_why, frames,
+                                                   watch is not None and watch.alive)
+            if shown == "unknown":                 # (its threads were read because it looked frozen or black)
+                result.pop("thread_state", None)
             result["picture"] = shown
             if meter is not None:
                 result["meter"] = {**meter, "stalled": fv["stalled"]}
@@ -3669,8 +3682,9 @@ class LibraryManager:
 
     # ------------------------------------------------- organising
     def organize(self, entry_id: int, *, favorite: bool | None = None, hidden: bool | None = None,
-                 collections: list[str] | None = None) -> LibraryEntry:
-        """Favourite / hide / put a game into collections (names are trimmed; an empty list takes it out of all)."""
+                 collections: list[str] | None = None, note: str | None = None) -> LibraryEntry:
+        """Favourite / hide / put a game into collections (names are trimmed; an empty list takes it out of all) /
+        keep the user's note about it."""
         e = self.get(entry_id)
         org = dict(e.organize or {})
         if favorite is not None:
@@ -3684,6 +3698,8 @@ class LibraryManager:
                 if c and c.casefold() not in {n.casefold() for n in names}:
                     names.append(c)
             org["collections"] = names
+        if note is not None:
+            org["note"] = note.strip()[:4000]
         e.organize = {k: v for k, v in org.items() if v}
         self.repo.update(e)
         self.emit("library_changed", e.id)

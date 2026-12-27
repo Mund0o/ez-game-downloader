@@ -5,41 +5,39 @@ from __future__ import annotations
 import logging
 import os
 
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QLineEdit, QMainWindow, QMessageBox,
-                               QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit, QMainWindow, QMessageBox, QStackedWidget,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from ezgd import APP_DISPLAY_NAME
-from ezgd.core.fsutil import format_speed
 from ezgd.ui import theme
 from ezgd.ui.actions import Actions
-from ezgd.ui.icons import app_icon, icon
+from ezgd.ui.icons import app_icon
 from ezgd.ui.pages.all_games import AllGamesPage
 from ezgd.ui.pages.downloads import DownloadsPage
 from ezgd.ui.pages.home import HomePage
 from ezgd.ui.pages.library import LibraryPage
-from ezgd.ui.pages.picks import PicksPage
 from ezgd.ui.pages.settings import SettingsPage
 from ezgd.ui.pages.wishlist import WishlistPage
-from ezgd.ui.widgets.common import ToastHost, label
+from ezgd.ui.sidebar import PAGES, Sidebar
+from ezgd.ui.widgets.common import ToastHost
+from ezgd.ui.widgets.countdown import CountdownBar
 from ezgd.ui.widgets.covers import CoverCache
 from ezgd.ui.dialogs import browser as _browser    # loaded up front: quitting must not import
 from ezgd.ui import dropin, taskbar
-from ezgd.ui.titlebar import DragStrip, FramelessResizeFilter, WindowBar
+from ezgd.ui.titlebar import FramelessResizeFilter, WindowBar
 
 log = logging.getLogger(__name__)
 
-NAV = [("home", "Home", "home"), ("games", "All Games", "grid"), ("picks", "OnlineFix Picks", "star"),
-       ("wishlist", "Wishlist", "heart"), ("downloads", "Downloads", "download"), ("library", "Library", "library"),
-       ("settings", "Settings", "settings")]
 THEME_KEYS = {"theme_accent", "theme_contrast"}
-SHORTCUTS = [("Ctrl+F", "Search (the page's own search, else All Games)"), ("Ctrl+1 … Ctrl+7", "Go to a page"),
+SHORTCUTS = [("Ctrl+F", "Search (the page's own search, else All Games)"), ("Ctrl+1 … Ctrl+6", "Go to a page"),
              ("Ctrl+N", "Add a download (magnet link, .torrent, file link)"), ("Ctrl+,", "Settings"),
              ("F5", "Refresh the page"), ("F11", "Couch mode"), ("Esc", "Clear the search box you are typing in"),
              ("Enter (Library list)", "Play the selected game"), ("F1", "This list"),
              ("Drag and drop", "A .torrent, a magnet / download link, a game folder or an archive onto the window")]
-REMEMBERED_PAGES = ("home", "games", "picks", "wishlist", "downloads", "library")
+NARROW_BELOW = 1160                       # px: a smaller window shows the sidebar as icons only
+REMEMBERED_PAGES = ("home", "games", "wishlist", "downloads", "library")
 
 
 class MainWindow(QMainWindow):
@@ -60,7 +58,7 @@ class MainWindow(QMainWindow):
         if geo is not None:
             self.restoreGeometry(geo)
         QShortcut(QKeySequence.Find, self, self._focus_search)                  # Ctrl+F
-        for n, (key, _t, _i) in enumerate(NAV, 1):                               # Ctrl+1 … Ctrl+7
+        for n, (key, _t, _i) in enumerate(PAGES, 1):                             # Ctrl+1 … Ctrl+6
             QShortcut(QKeySequence(f"Ctrl+{n}"), self, lambda k=key: self.navigate(k))
         QShortcut(QKeySequence(Qt.Key_F11), self, self.open_couch)               # couch mode
         QShortcut(QKeySequence("Ctrl+N"), self, lambda: self.actions.add_download_dialog(self))
@@ -97,17 +95,24 @@ class MainWindow(QMainWindow):
         rl.setContentsMargins(1, 1, 1, 1)
         rl.setSpacing(0)
         self._root_layout = rl
-        rl.addWidget(self._sidebar())
+        self.sidebar = Sidebar(self)
+        self.nav_buttons, self.couch_btn, self.bell = self.sidebar.buttons, self.sidebar.couch_btn, self.sidebar.bell
+        self.sidebar.navigate.connect(self.navigate)
+        self.sidebar.couch.connect(self.open_couch)
+        self.sidebar.notifications.connect(self._show_notifications)
+        self.bell.setToolTip("Every message of this session in full (pop-ups and desktop notifications can be short)")
+        rl.addWidget(self.sidebar)
         right = QWidget()
         right.setObjectName("rightPane")
         right_lay = QVBoxLayout(right)
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.setSpacing(0)
-        self.titlebar = WindowBar(self, right)
-        right_lay.addWidget(self.titlebar)
         self.stack = QStackedWidget()
         right_lay.addWidget(self.stack, 1)
+        self.countdown = CountdownBar()                  # "the computer shuts down in 58 seconds"
+        right_lay.addWidget(self.countdown)
         rl.addWidget(right, 1)
+        self.titlebar = WindowBar(self, right)           # over the pages' own top line, at its right end
         self.setCentralWidget(root)
         self._resize_filter = FramelessResizeFilter(self)
         self._sync_frame_state()
@@ -118,7 +123,7 @@ class MainWindow(QMainWindow):
         except Exception:
             log.exception("could not load the source list")
         self.pages = {
-            "home": HomePage(self.actions), "games": AllGamesPage(self.actions), "picks": PicksPage(self.actions),
+            "home": HomePage(self.actions), "games": AllGamesPage(self.actions),
             "wishlist": WishlistPage(self.actions), "downloads": DownloadsPage(self.actions),
             "library": LibraryPage(self.actions),
             "settings": SettingsPage(self.actions, paths),
@@ -135,6 +140,11 @@ class MainWindow(QMainWindow):
             self.tray.show()
         self.launcher = taskbar.LauncherEntry()            # progress on the taskbar icon
 
+        self.sidebar.downloads.opened.connect(self._download_box_clicked)
+        self.sidebar.downloads.pause.connect(self._download_box_pause)
+        self.pages["downloads"].changed.connect(self._show_download_box)
+        self.countdown.keep_on.connect(lambda: self.bridge.call(self.bridge.core.when_done.choose("nothing"), None,
+                                                                owner=self))
         bridge.event.connect(self._on_event)
         self._library_timer = QTimer(self)
         self._library_timer.setSingleShot(True)
@@ -156,70 +166,13 @@ class MainWindow(QMainWindow):
         self.pages["home"].load()
         self.pages["wishlist"].available_changed.connect(self._wishlist_badge)
         self.pages["wishlist"].load()
+        self.actions.wishes.load()
         for box in (self.pages["home"].search, self.pages["games"].search, self.pages["library"].filter,
                     self.pages["settings"].find):
             box.installEventFilter(self)                   # Esc clears it
         self._restore_view()
 
     # -------------------------------------------------------------- layout
-    def _sidebar(self) -> QWidget:
-        side = QWidget()
-        side.setObjectName("sidebar")
-        side.setFixedWidth(232)
-        lay = QVBoxLayout(side)
-        lay.setContentsMargins(14, 10, 14, 14)
-        lay.setSpacing(4)
-        logo_bar = DragStrip(self, side)
-        logo_bar.setObjectName("sidebarLogo")
-        logo = QHBoxLayout(logo_bar)
-        logo.setContentsMargins(2, 6, 2, 6)
-        logo.setSpacing(10)
-        ic = label()
-        ic.setPixmap(app_icon().pixmap(30, 30))
-        ic.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self._sidebar_icon = ic
-        title_lbl = label("EZ Games", "logo")
-        title_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        logo.addWidget(ic)
-        logo.addWidget(title_lbl, 1)
-        lay.addWidget(logo_bar)
-        lay.addSpacing(12)
-        self.nav_group = QButtonGroup(self)
-        self.nav_buttons: dict[str, QPushButton] = {}
-        for key, text, ic_name in NAV:
-            b = QPushButton(f"  {text}")
-            b.setObjectName("nav")
-            b.setCheckable(True)
-            b.setIcon(icon(ic_name, theme.CURRENT.muted))
-            b.setIconSize(QSize(20, 20))
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, k=key: self.navigate(k))
-            self.nav_group.addButton(b)
-            self.nav_buttons[key] = b
-            lay.addWidget(b)
-        lay.addStretch(1)
-        self.couch_btn = QPushButton("  Couch mode")
-        self.couch_btn.setObjectName("couch")
-        self.couch_btn.setIcon(icon("gamepad", "#ffffff"))
-        self.couch_btn.setIconSize(QSize(22, 22))
-        self.couch_btn.setCursor(Qt.PointingHandCursor)
-        self.couch_btn.setToolTip("Full-screen library for the TV or a controller, like Steam's Big Picture (F11). "
-                                  "The ✕ in its top-right corner brings you back.")
-        self.couch_btn.clicked.connect(lambda _=False: self.open_couch())
-        lay.addWidget(self.couch_btn)
-        lay.addSpacing(6)
-        self.bell = QPushButton("  Notifications")
-        self.bell.setObjectName("nav")
-        self.bell.setIcon(icon("info", theme.CURRENT.muted))
-        self.bell.setIconSize(QSize(20, 20))
-        self.bell.setCursor(Qt.PointingHandCursor)
-        self.bell.setToolTip("Every message of this session in full (pop-ups and desktop notifications can be short)")
-        self.bell.clicked.connect(self._show_notifications)
-        lay.addWidget(self.bell)
-        self.side_status = label("", "small", wrap=True)
-        lay.addWidget(self.side_status)
-        return side
-
     def _sync_frame_state(self) -> None:
         flush = self.isMaximized() or self.isFullScreen()
         m = 0 if flush else 1
@@ -325,8 +278,6 @@ class MainWindow(QMainWindow):
             page.load()
         elif key == "games":
             page.reload()
-        elif key == "picks":
-            page.load(force=True)
         elif key == "wishlist":
             page.load()
         elif key == "downloads":
@@ -346,7 +297,7 @@ class MainWindow(QMainWindow):
 
     def _wishlist_badge(self, n: int) -> None:
         try:
-            self.nav_buttons["wishlist"].setText(f"  Wishlist ({n} available)" if n else "  Wishlist")
+            self.nav_buttons["wishlist"].set_note(str(n) if n else "", f"{n} available now" if n else "")
         except RuntimeError:
             pass
 
@@ -404,7 +355,7 @@ class MainWindow(QMainWindow):
         from ezgd.ui.widgets.common import ToastHost
         n = sum(1 for h in ToastHost.history if not h.get("seen"))
         try:
-            self.bell.setText(f"  Notifications ({n})" if n else "  Notifications")
+            self.bell.set_note(str(n) if n else "", f"{n} new" if n else "")
         except RuntimeError:
             pass
 
@@ -426,15 +377,16 @@ class MainWindow(QMainWindow):
             SystemCheckDialog(self.actions, self).exec()
             return
         query = None
+        if key.startswith("library:"):
+            self.open_library_entry(int(key.split(":", 1)[1]))
+            return
         if key.startswith("games:"):
             key, query = "games", key.split(":", 1)[1]
         page = self.pages.get(key)
         if page is None:
             return
         self.stack.setCurrentWidget(page)
-        for k, b in self.nav_buttons.items():
-            b.setChecked(k == key)
-            b.setIcon(icon(dict((n[0], n[2]) for n in NAV)[k], "#ffffff" if k == key else theme.CURRENT.muted))
+        self.sidebar.show_page(key)
         if query is not None:
             page.set_query(query)
         if key == "settings":
@@ -450,10 +402,8 @@ class MainWindow(QMainWindow):
         pages = self.pages
         if name == "download_updated":
             pages["downloads"].upsert(payload)
-            pages["home"].download_updated(payload)
         elif name == "download_removed":
             pages["downloads"].removed(payload)
-            pages["home"].download_removed(payload)
         elif name == "download_completed":
             self._library_timer.start()
         elif name == "extraction":
@@ -471,7 +421,7 @@ class MainWindow(QMainWindow):
         elif name == "games_hidden":
             ids = set(payload)
             pages["games"].hide_ids(ids)
-            pages["picks"].hide_ids(ids)
+            pages["wishlist"].popular.hide_ids(ids)
             pages["home"].hide_ids(ids)
         elif name == "brain":
             if self.couch is not None:
@@ -485,8 +435,7 @@ class MainWindow(QMainWindow):
             if self.couch is not None:
                 self.couch.game_state(payload)
             self._watch_quick_button()
-            running = len(pages["library"].running)
-            self.nav_buttons["library"].setText(f"  Library  ● {running} playing" if running else "  Library")
+            self._library_note()
         elif name == "library_changed":
             self._library_timer.start()
         elif name == "notify":
@@ -523,6 +472,7 @@ class MainWindow(QMainWindow):
             self.bridge.call(self.bridge.core.get_settings(), lambda s: self._settings_loaded(s, payload), owner=self)
         elif name == "wishlist_changed":
             self._wishlist_timer.start()
+            self.actions.wishes.load()
         elif name == "saves_changed":
             pages["library"].saves_changed(payload)
         elif name == "ez_proton_install":
@@ -573,8 +523,7 @@ class MainWindow(QMainWindow):
                 self.tray.setIcon(app_icon())
             if hasattr(self, "titlebar"):
                 self.titlebar.refresh_icons()
-            if hasattr(self, "_sidebar_icon"):
-                self._sidebar_icon.setPixmap(app_icon().pixmap(30, 30))
+            self.sidebar.refresh_icons()
             self._register_launcher()
             self.navigate(next(k for k, b in self.nav_buttons.items() if b.isChecked()))
             self.toasts.show("Theme updated", "Some colours update fully after a restart.")
@@ -587,8 +536,7 @@ class MainWindow(QMainWindow):
             self._watch_quick_button()                    # the guide button / Shift+Tab: the quick menu's, or Steam's
         if changed_key in ("sources_enabled", "hide_withdrawn_games", "hide_adult_games"):
             self.pages["home"].load()                     # (every list of games, not only All Games)
-            if self.pages["picks"]._loaded_once:
-                self.pages["picks"].load()
+            self.pages["wishlist"].popular.reload()
             self.pages["games"].reload()
         elif changed_key in ("steam_root", "protons"):
             self.pages["library"].load_environment()
@@ -597,49 +545,80 @@ class MainWindow(QMainWindow):
 
     def _apply_settings_to_pages(self) -> None:
         s = self.settings
-        for key in ("home", "games", "picks"):
+        for key in ("home", "games", "wishlist"):
             self.pages[key].apply_card_size(s.get("card_size", "comfortable"))
         self.pages["games"].set_enabled_sources(s.get("sources_enabled", {}))
         self.pages["downloads"].load_settings(s)
-        self.toasts.reduce_motion = bool(s.get("reduce_motion"))
+        self.toasts.reduce_motion = self.sidebar.downloads.reduce_motion = bool(s.get("reduce_motion"))
+
+    def _library_note(self) -> None:
+        """The number of games, or that one is being played."""
+        lib = self.pages["library"]
+        n, running = sum(1 for e in lib.entries.values() if not e.hidden), len(lib.running)
+        if running:
+            self.nav_buttons["library"].set_note("● playing", f"{running} running now")
+        else:
+            self.nav_buttons["library"].set_note(str(n) if n else "", f"{n} games" if n else "")
 
     def _reload_library(self) -> None:
         def loaded(entries):
             self.pages["library"]._loaded(entries)
-            for key in ("home", "games", "picks"):
+            for key in ("home", "games", "wishlist"):
                 self.pages[key].refresh_installed()
+            self.pages["downloads"].refresh_facts()
+            self.pages["home"].set_library(entries)
+            self._library_note()
             if self.couch is not None:
                 self.couch.set_entries(entries)
         self.bridge.call(self.bridge.core.library_entries(), loaded, owner=self)
 
     def _poll_summary(self) -> None:
         def show(s: dict) -> None:
-            if not s["active"] and not s["queued"]:
-                text = "No downloads running"
-            else:
-                speed = format_speed(s["speed"]) if s["speed"] else "starting…" if s["active"] else "waiting"
-                text = f"↓ {speed}  ·  {s['active']} active, {s['queued']} queued"
-            if s.get("waits_until"):
-                text += f"\n⏾ Downloads wait until {s['waits_until']}"
-            elif s.get("limited_for_game"):
-                text += "\n🎮 Slower while you play"
-            if s.get("torrent_error"):
-                text += f"\n⚠ {s['torrent_error']}"
-            self.side_status.setText(text)
+            self._summary = s
             self.pages["downloads"].set_summary(s)
             n = s["active"] + s["queued"]
-            self.nav_buttons["downloads"].setText(f"  Downloads ({n})" if n else "  Downloads")
+            self.nav_buttons["downloads"].set_note(str(n) if n else "", f"{n} on the way" if n else "")
+            self._show_download_box()
             self.launcher.update(s.get("progress"), n)
             if self.tray:
                 tip = taskbar.tray_tooltip(APP_DISPLAY_NAME, s)
                 if tip != self.tray.toolTip():   # (Qt sends every call to the panel over D-Bus — unchanged ones too,
                     self.tray.setToolTip(tip)    #  once a second for as long as the app ran, during games too)
         self.bridge.call(self.bridge.core.summary(), show, owner=self)
+        if self.isVisible() and not self.isMinimized():          # (nobody sees it otherwise)
+            self.bridge.call(self.bridge.core.downloads_overview(), self._show_overview, owner=self)
+
+    def _show_overview(self, o: dict) -> None:
+        page = self.pages["downloads"]
+        page.show_overview(o)
+        self.countdown.show_state(o["when_done"], wanted=self.stack.currentWidget() is not page)
+
+    def _show_download_box(self) -> None:
+        s, now = getattr(self, "_summary", {}), self.pages["downloads"].main_download()
+        note = f"Waits until {s['waits_until']}" if s.get("waits_until") else ""
+        self.sidebar.downloads.show_download(now, note, s.get("active", 0) + s.get("queued", 0) - 1)
+
+    def _download_box_clicked(self, now: dict | None) -> None:
+        self.navigate("downloads")
+        self.pages["downloads"].show_download(now)
+
+    def _download_box_pause(self, now: dict | None) -> None:
+        page, paused = self.pages["downloads"], (now or {}).get("state") == "paused"
+        if now is None:
+            return
+        if now.get("browser"):
+            (page.browser().resume if paused else page.browser().pause)(now["browser"])
+        else:
+            page.command("resume" if paused else "pause", now["id"])
 
     # --------------------------------------------------------------- window
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         self.toasts.relayout()
+        narrow = self.width() < NARROW_BELOW
+        if narrow != self.sidebar.narrow:
+            self.sidebar.set_narrow(narrow)
+            self._show_download_box() if hasattr(self, "pages") else None
 
     def _watch_quick_key(self, playing: bool) -> None:
         """Shift+Tab over one of our games opens the quick menu (keyboard and mouse) — the focus is only followed

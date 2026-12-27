@@ -82,6 +82,7 @@ class PostProcessor:
         self._cancel: dict[int, threading.Event] = {}
         self._running: dict[int, asyncio.Task] = {}
         self._sets_extracting: set[tuple[int, str]] = set()     # multi-part sets being extracted
+        self.activity = None                 # downloads.activity.Activity: counts what unpacking reads and writes
         self.created = created                                  # CreatedPathsRepository (what the app made)
         self.choose_executable = None        # LibraryManager.auto_executable: Play works right after extracting
         self.on_ready = None                 # (entry id) a game is installed and has its executable: checked next
@@ -500,7 +501,9 @@ class PostProcessor:
                 except Exception as exc:
                     raise ar.ArchiveError(f"Patch stopped. Could not back up existing files: {exc}") from exc
             result = await asyncio.to_thread(ar.extract, archive, dest, password=password, progress=progress,
-                                             cancel=cancel, rar_tool=rar_tool)
+                                             cancel=cancel, rar_tool=rar_tool, meter=self.activity)
+            state.update(progress=1.0, phase="adding")
+            self.emit("extraction", dict(state))
         except Exception as exc:          # (anything: an error escaping here left the game "Extracting" for good)
             if isinstance(exc, ar.ExtractionCancelled) and getattr(self, "_shutting_down", False):
                 log.info("extraction of %s stopped because the app is closing; it resumes next time", archive.name)

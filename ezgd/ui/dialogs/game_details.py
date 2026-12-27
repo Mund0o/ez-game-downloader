@@ -1,43 +1,28 @@
-"""Game details: metadata, source link, and every download method with what the app can do with it."""
+"""A game's window: one Download button that takes the best link there is. The other links and the small print are
+folded away below it."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QButtonGroup, QDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QPushButton,
-                               QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QMenu, QScrollArea, QVBoxLayout,
+                               QWidget)
 
-from ezgd.catalog.models import Game, GameGroup, MethodKind
+from ezgd.catalog import english
+from ezgd.catalog.models import Game, GameGroup
 from ezgd.core.fsutil import format_bytes
-from ezgd.ui import theme
+from ezgd.downloads.ways import Way, ways
 from ezgd.sources.hosts import browser_url, refresh_method
+from ezgd.ui import theme
 from ezgd.ui.dialogs import browser
 from ezgd.ui.dialogs.misc import open_url
 from ezgd.ui.icons import icon
-from ezgd.ui.widgets.common import Banner, PasswordBanner, button, chip, clear_layout, label, relative_time
-
-KIND_ICON = {MethodKind.TORRENT: "magnet", MethodKind.DIRECT: "download", MethodKind.EXTERNAL: "external",
-             MethodKind.MIRRORS: "link"}
-
-
-_CLOSED_PHRASES = [  # phrases seen in OnlineFix closed-guide notices (2026-10-09)
-    ("Руководство закрыто", "The guide is closed"),
-    ("используйте версию от", "use the version from"),
-    ("бесплатная игра по сети более невозможна", "free online play is no longer possible"),
-    ("покупайте игру", "buy the game"),
-    (" и ", " and "),
-]
-
-
-def translate_closed_notice(text: str) -> str:
-    """English rendering of OnlineFix's closed-guide notice; generic if a phrase is unknown."""
-    out = text
-    for ru, en in _CLOSED_PHRASES:
-        out = out.replace(ru, en)
-    if any("Ѐ" <= ch <= "ӿ" for ch in out):       # something we could not translate
-        return "The guide is closed."
-    return out
+from ezgd.ui.widgets.common import Banner, button, chip, clear_layout, label, tool
+from ezgd.ui.widgets.download_ways import Fold, WaysBox
+from ezgd.ui.widgets.game_facts import FactsTable, facts, free_room, room, short_text, summary, usual_folder
+from ezgd.ui.widgets.game_overview import home_path
+from ezgd.ui.widgets.picture import GamePicture
+from ezgd.ui.widgets.source_pill import SourcePill
 
 
 class GameDetailsDialog(QDialog):
@@ -49,34 +34,37 @@ class GameDetailsDialog(QDialog):
         self.entries: list[Game] = list(group.entries)
         self.current: Game | None = None
         self.setWindowTitle(group.title)
-        self.resize(980, 760)
+        self.resize(940, 540)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(20, 14, 20, 0)
+        outer.setSpacing(0)
+        self.top = QWidget()
+        self.top.setObjectName("plain")
+        top = QHBoxLayout(self.top)
+        top.setContentsMargins(20, 14, 16, 2)
         self.tabs_box = QHBoxLayout()
         self.tabs_box.setSpacing(6)
         top.addLayout(self.tabs_box)
         top.addStretch(1)
-        self.refresh_btn = button("Refresh", "refresh", "ghost", on_click=lambda: self.load(self.current, True))
-        top.addWidget(self.refresh_btn)
-        outer.addLayout(top)
+        self.more_btn = tool("more", "More", self._more_menu)
+        self.more_btn.setAccessibleName("More")
+        top.addWidget(self.more_btn)
+        outer.addWidget(self.top)
         self.tab_group = QButtonGroup(self)
         self.tab_group.setExclusive(True)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.body = QWidget()
         self.body_lay = QVBoxLayout(self.body)
-        self.body_lay.setContentsMargins(20, 12, 20, 20)
-        self.body_lay.setSpacing(14)
-        scroll.setWidget(self.body)
-        outer.addWidget(scroll, 1)
-        self.actions.covers.ready.connect(self._cover_ready)
-        self._cover_label: QLabel | None = None
-        self._cover_url: str | None = None
+        self.body_lay.setContentsMargins(20, 10, 20, 18)
+        self.body_lay.setSpacing(12)
+        self.scroll.setWidget(self.body)
+        outer.addWidget(self.scroll, 1)
+        self._linux_info: dict = {}
+        self.ways_box: WaysBox | None = None
+        self.folds: list[Fold] = []
 
         self._build_tabs()
         self.load(group.primary)
@@ -88,15 +76,13 @@ class GameDetailsDialog(QDialog):
         clear_layout(self.tabs_box)
         for b in self.tab_group.buttons():
             self.tab_group.removeButton(b)
-        if len(self.entries) < 2:
-            return
-        self.tabs_box.addWidget(label("Available from:", "muted"))
         for g in self.entries:
-            b = QPushButton(theme.source_name(g.source))
-            b.setProperty("variant", "chip")
-            b.setCheckable(True)
-            b.setChecked(self.current is not None and g.id == self.current.id)
-            b.clicked.connect(lambda _=False, g=g: self.load(g))
+            same = [x for x in self.entries if x.source == g.source]       # (a site can have two versions of a game)
+            b = SourcePill(g.source, theme.source_name(g.source) + (f" {same.index(g) + 1}" if len(same) > 1 else ""), True)
+            b.setToolTip(" ".join(x for x in (g.title, g.version) if x))
+            b.setChecked(self.current is None or g.id == self.current.id)
+            if len(self.entries) > 1:
+                b.clicked.connect(lambda _=False, g=g: self.load(g))
             self.tab_group.addButton(b)
             self.tabs_box.addWidget(b)
 
@@ -114,12 +100,14 @@ class GameDetailsDialog(QDialog):
         self.current = game
         for b, g in zip(self.tab_group.buttons(), self.entries):
             b.setChecked(g.id == game.id)
-        clear_layout(self.body_lay)
-        self._render_header(game, loading=True)
-        self.loading = label("Loading the game page…", "muted")
-        self.body_lay.addWidget(self.loading)
+        self._clear()
+        self._render_header(game, None)
         self.body_lay.addStretch(1)
         self.bridge.call(self.bridge.core.details(game.id, force), self._loaded, self._failed, owner=self)
+
+    def _clear(self) -> None:
+        clear_layout(self.body_lay)
+        self.ways_box, self.folds, self.banner_box = None, [], None
 
     def _loaded(self, game: Game) -> None:
         if self.current is None or game.id != self.current.id:
@@ -128,40 +116,50 @@ class GameDetailsDialog(QDialog):
         idx = next((i for i, g in enumerate(self.entries) if g.id == game.id), None)
         if idx is not None:
             self.entries[idx] = game
-        clear_layout(self.body_lay)
-        self._render_header(game, loading=False)
-        if game.withdrawn:
-            notice = game.extra.get("closed_notice") or "Руководство закрыто."
-            english = translate_closed_notice(notice)
-            self.body_lay.addWidget(Banner(
-                "error", f"{theme.source_name(game.source)} has closed this guide, so the app does not offer it for "
-                         f"download and has removed it from your lists. The site says: “{notice}”"
-                         + (f" — “{english}”" if english != notice else "")))
-        else:
-            if self.update_info:
-                u = self.update_info
-                ver = f" from {u.get('installed')} to {u.get('latest')}" if u.get("installed") and u.get("latest") \
-                    else ""
-                self.body_lay.addWidget(Banner(
-                    "success", f"Updating {u.get('title') or game.title}{ver}. Download it below (or in your browser "
-                               "and import the file): it is extracted over your installed game"
-                               + (f" in {u['dest']}" if u.get("dest") else "") + ". Your saves are backed up first; "
-                               "settings, fixes and the Proton prefix stay as they are."))
-            if game.extra.get("warning"):
-                self.body_lay.addWidget(Banner("warning", game.extra["warning"]))
-            if game.extra.get("emulated"):
-                self.body_lay.addWidget(Banner("info", f"This repack is the {game.extra['emulated']} version of the "
-                                                       "game and comes with a console emulator to play it."))
-            if game.extra.get("installer"):
-                from ezgd.sources.fitgirl import INSTALL_NOTE
-                self.body_lay.addWidget(Banner("info", INSTALL_NOTE))
-            if game.extra.get("steam_base_game"):
-                self._steam_base_holder = QVBoxLayout()
-                self.body_lay.addLayout(self._steam_base_holder)
-                self.bridge.call(self.bridge.core.steam_base_info(game.id),
-                                 lambda info, gid=game.id: self._steam_base(gid, info), owner=self)
-            self._render_methods(game)
+        self._clear()
+        for m in game.download_methods or []:
+            refresh_method(m)
+        found = [] if game.withdrawn else ways(game.download_methods)
+        self._render_header(game, found)
+        self._render_notes(game, found)
+        if not game.withdrawn:
+            self._render_more(game, found)
         self.body_lay.addStretch(1)
+        self._fit()
+
+    def _fit(self) -> None:
+        """As tall as what it shows, as far as there is room; never smaller again (that would jump about)."""
+        self.body_lay.activate()
+        width = self.scroll.viewport().width()
+        want = self.top.sizeHint().height() + max(self.body_lay.totalHeightForWidth(width), 0) + 4
+        over = self.parentWidget().window() if self.parentWidget() is not None else None
+        most = max(540, over.height() - 60) if over is not None else 820
+        if min(want, most) > self.height():
+            self.resize(self.width(), min(want, most))
+
+    def download_started(self, *_snap) -> None:
+        """The download is on its way (Downloads shows it): nothing left to do on this page."""
+        try:
+            if self.isVisible():
+                self.accept()
+        except RuntimeError:          # already gone
+            pass
+
+    def _needs_browser(self, g: Game, index: int, reason: str, url: str) -> bool:
+        """The link turned out to work only in a browser: straight on in the in-app one, no question in between."""
+        try:
+            if not self.isVisible():
+                return False
+        except RuntimeError:
+            return False
+        self.load(self.current)                  # the link is now shown as browser-only
+        if not browser.AVAILABLE:
+            return False
+        m = g.download_methods[index]
+        browser.open_browser_download(self.actions, g, url or browser_url(m, g.url), m.label, self,
+                                      method_url=m.url)
+        self.actions.toasts.show("This one needs a click on the site", reason, "info")
+        return True
 
     def _password(self, g: Game) -> str | None:
         return g.extra.get("archive_password") or theme.source_password(g.source)
@@ -190,143 +188,281 @@ class GameDetailsDialog(QDialog):
 
     def _failed(self, err: BaseException) -> None:
         try:
-            self.loading.hide()
+            self.go.setText("No links")
+            self.caption.setText("")
         except RuntimeError:          # replaced by a newer load
             return
         b = Banner("error", f"Could not load the game page: {err}")
         b.add_action("Retry", lambda: self.load(self.current, True), "retry")
         b.add_action("Report", lambda: self.actions.report(self, self.current.source, self.current.url, str(err)),
                      "bug")
-        self.body_lay.insertWidget(self.body_lay.count() - 1, b)
+        self.body_lay.insertWidget(1, b)
 
     # -------------------------------------------------------------- render
-    def _render_header(self, g: Game, loading: bool) -> None:
-        row = QHBoxLayout()
-        row.setSpacing(18)
-        cover = QLabel()
-        cover.setFixedSize(360, 203)
-        cover.setStyleSheet(f"background: {theme.CURRENT.bg3}; border-radius: 12px;")
-        cover.setAlignment(Qt.AlignCenter)
-        self._cover_label, self._cover_url = cover, g.cover_url
-        self._set_cover()
-        row.addWidget(cover, 0, Qt.AlignTop)
-
+    def _render_header(self, g: Game, found: list[Way] | None) -> None:
+        """The picture, the name and the one button. ``found`` None: the page is still being read."""
+        hero = QFrame()
+        hero.setObjectName("hero")
+        row = QHBoxLayout(hero)
+        row.setContentsMargins(16, 16, 20, 16)
+        row.setSpacing(22)
+        cover = GamePicture(self.actions.covers, 384, 216)
+        cover.set_game(g.title, g.cover_url)
+        row.addWidget(cover, 0, Qt.AlignVCenter)
         col = QVBoxLayout()
-        col.setSpacing(8)
-        t = label(g.title, "title", wrap=True)
-        col.addWidget(t)
-        chips = QHBoxLayout()
-        chips.setSpacing(6)
-        chips.addWidget(chip(theme.source_name(g.source), theme.SOURCE_COLORS.get(g.source, theme.CURRENT.accent)))
-        for gen in g.genres[:4]:
-            chips.addWidget(chip(gen, theme.CURRENT.muted))
+        col.setSpacing(0)
+        col.addStretch(1)
+        self.chips = QHBoxLayout()
+        self.chips.setSpacing(6)
         if g.dedup_key in self.actions.installed_keys:
-            chips.addWidget(chip("In library", theme.CURRENT.success))
-        chips.addStretch(1)
-        col.addLayout(chips)
+            self.chips.addWidget(chip("In library", theme.CURRENT.success))
+        for genre in g.genres[:3]:
+            self.chips.addWidget(chip(genre, theme.CURRENT.muted))
+        self.chips.addStretch(1)
+        col.addLayout(self.chips)
+        col.addSpacing(8)
+        col.addWidget(label(g.title, "title", wrap=True))
+        col.addSpacing(3)
+        about = label(summary(g), "muted", wrap=True)
+        about.setHidden(not about.text())
+        col.addWidget(about)
+        col.addSpacing(18)
 
-        form = QFormLayout()
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(5)
-
-        def add(name, value):
-            if value:
-                v = label(str(value), wrap=True, selectable=True)
-                form.addRow(label(name, "muted"), v)
-        add("Version", g.version)
-        add("Release date", g.release_date)
-        if g.size_text:
-            add("Size", f"{g.size_text} (as stated by the source)")
-        from ezgd.core.fsutil import install_estimate
-        est = install_estimate(g, g.size_bytes)
-        if g.size_bytes and est["install_size"]:
-            approx = "about " if est["install_size_guessed"] else ""
-            add("Space needed", f"{approx}{format_bytes(g.size_bytes + est['install_size'])} "
-                                "(download + installed game)")
-        add("Platform", ", ".join(g.platforms))
-        add("Developer", g.extra.get("developer"))
-        add("Released by", g.extra.get("released_by") or g.extra.get("release_group"))
-        add("Uploaded", g.extra.get("uploaded"))
-        add("Repack", g.extra.get("repack_by"))
-        add("Languages", g.extra.get("languages"))
-        add("After install", g.extra.get("installed_size") or g.extra.get("original_size"))
-        add("Install time", g.extra.get("install_time"))
-        add("Multiplayer", g.extra.get("multiplayer"))
-        add("Play via", g.extra.get("network"))
-        modes = []
-        if g.extra.get("coop_players"):
-            modes.append(f"co-op up to {g.extra['coop_players']}")
-        if g.extra.get("multiplayer_players"):
-            modes.append(f"multiplayer up to {g.extra['multiplayer_players']}")
-        if not modes and g.extra.get("modes"):
-            modes = g.extra["modes"]
-        add("Modes", ", ".join(modes))
-        if g.extra.get("official_servers"):
-            add("Servers", "Plays on official servers")
-        add("Steam App ID", g.steam_app_id)
-        add("Page checked", relative_time(g.details_checked_at) if g.details_checked_at else None)
-        self._linux = label("", wrap=True, selectable=True)
-        self._linux_row = label("Runs on Linux", "muted")
-        form.addRow(self._linux_row, self._linux)
-        self._linux_row.hide()
-        self._linux.hide()
-        self._linux_info: dict = {}
-        self.bridge.call(self.bridge.core.linux_ratings([(g.steam_app_id, g.title)]),
-                         lambda r: self._show_linux(rating=r[0] if r else None), lambda _e: None, owner=self)
-        if g.steam_app_id:
-            self.bridge.call(self.bridge.core.protondb_summary(g.steam_app_id),
-                             lambda t: self._show_linux(tier=t), lambda _e: None, owner=self)
-        col.addLayout(form)
-        btns = QHBoxLayout()
-        btns.addWidget(button(f"Open on {theme.source_name(g.source)}", "external",
-                              on_click=lambda: self._open_page(g, g.url)))
-        btns.addWidget(button("Report a problem", "bug", "ghost",
-                              on_click=lambda: self.actions.report(self, g.source, g.url, "")))
-        self._wish_btn = button("  Wishlist", "heart", "ghost",
-                                tooltip="Keep track of this game: the app tells you when a source has it (or a newer "
-                                        "version)", on_click=lambda: self._toggle_wishlist(g))
-        btns.addWidget(self._wish_btn)
+        self.best = found[0] if found else None
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        site = theme.source_name(g.source)
+        in_app = self.best is None or self.best.in_app or browser.AVAILABLE
+        self.go = button("Getting the links…" if found is None else f"Download from {site}" if in_app else f"Open on {site}",
+                         "download" if in_app else "external", "primary", on_click=lambda: self._start(self.best, False))
+        self.go.setMinimumHeight(44)
+        self.go.setEnabled(self.best is not None)
+        self.go.setDefault(True)
+        self.go.setHidden(found is not None and self.best is None)
+        buttons.addWidget(self.go)
+        self.options = tool("folder", "Choose the folder and files first", lambda: self._start(self.best, True))
+        self.options.setAccessibleName("Download options")
+        self.options.setVisible(self.best is not None and self.best.in_app)
+        buttons.addWidget(self.options)
+        self._wish_btn = tool("heart", "", lambda: self._toggle_wishlist(g))
+        self._wish_state(False)
         self.bridge.call(self.bridge.core.wishlist_item_for(g.id), lambda it: self._wish_state(it is not None),
                          lambda _e: None, owner=self)
-        btns.addStretch(1)
-        col.addLayout(btns)
+        buttons.addWidget(self._wish_btn)
+        buttons.addStretch(1)
+        col.addLayout(buttons)
+        col.addSpacing(8)
+        self.caption = label(self._caption(g), "small", wrap=True)
+        col.addWidget(self.caption)
         col.addStretch(1)
         row.addLayout(col, 1)
-        self.body_lay.addLayout(row)
-        if not loading and not g.withdrawn and self._password(g):
-            browser = not any(m.supported for m in (g.download_methods or []))
-            self.body_lay.addWidget(PasswordBanner(g.source, self._password(g), browser=browser))
-        if g.description and not loading:
-            d = label(g.description, wrap=True, selectable=True)
-            d.setStyleSheet(f"color: {theme.CURRENT.text}; line-height: 140%;")
-            self.body_lay.addWidget(d)
+        self.body_lay.addWidget(hero)
+        self._ask_linux(g)
 
-    def _show_linux(self, rating: dict | None = None, tier: dict | None = None) -> None:
+    def _caption(self, g: Game) -> str:
+        """What the button is going to do."""
+        w = self.best
+        if w is None:
+            return ""
+        if w.in_app:
+            how = f"{len(w.indices)} parts from {w.name}" if w.kind == "parts" else w.name
+            where = home_path(usual_folder(self.actions.settings))
+            size = f", {format_bytes(w.size)}" if w.size and not g.size_bytes else ""
+            return how + size + (f". Goes into {where}" if where else "")
+        m = g.download_methods[w.indices[0]]
+        site = theme.source_name(g.source) if browser_url(m, g.url) != m.url or m.url == g.url else w.name
+        part = f" for part 1 of {len(w.indices)}" if w.kind == "browser_parts" else ""
+        there = f"click “{w.name}” there" if site != w.name and w.name != "Download in your browser" \
+            else "click the download button there"
+        return f"Opens {site}{part}" + (" here in the app" if browser.AVAILABLE else "") + f": {there}."
+
+    def _render_notes(self, g: Game, found: list[Way]) -> None:
+        """Only what changes what you do now."""
+        def add(kind: str, text: str) -> Banner:
+            b = Banner(kind, text)
+            self.body_lay.addWidget(b)
+            return b
+        if g.withdrawn:
+            notice = g.extra.get("closed_notice") or "The guide is closed."
+            add("error", f"{theme.source_name(g.source)} has closed this guide, so the app does not offer it for "
+                         f"download and has removed it from your lists. The site says: “{notice}”")
+            return
+        if self.update_info:
+            u = self.update_info
+            ver = f" from {u['installed']} to {u['latest']}" if u.get("installed") and u.get("latest") else ""
+            add("success", f"Updating {u.get('title') or g.title}{ver}. It goes over your installed game"
+                           + (f" in {home_path(u['dest'])}" if u.get("dest") else "") + ". Your saves are backed up "
+                           "first; settings and fixes stay.")
+        free = free_room(self.actions.settings)
+        needs, too_much = room(g, free)
+        if too_much:
+            b = add("warning", f"Not enough space: it needs {needs}, and you have {format_bytes(free)} free.")
+            if self.best is not None and self.best.in_app:
+                b.add_action("Choose another folder…", lambda: self._start(self.best, True), "folder")
+        if g.extra.get("warning"):
+            add("warning", g.extra["warning"])
+        if not found:
+            add("warning", "No download links were found on this game page. The page may require signing in on the "
+                           "website, or its layout changed.").add_action(
+                f"Open on {theme.source_name(g.source)}", lambda: self._open_page(g, g.url), "external")
+        if g.extra.get("steam_base_game"):
+            self._steam_base_holder = QVBoxLayout()
+            self.body_lay.addLayout(self._steam_base_holder)
+            self.bridge.call(self.bridge.core.steam_base_info(g.id),
+                             lambda info, gid=g.id: self._steam_base(gid, info), owner=self)
+
+    def _render_more(self, g: Game, found: list[Way]) -> None:
+        """What is there for who wants it: the text, the facts, the other links."""
+        text = english.description(g)
+        self._text = text if text is not None else "Putting the text into English…"
+        if text is None:
+            self.bridge.call(self.bridge.core.english.description(g.id), lambda t: self._show_text(g, t),
+                             lambda _e: self._show_text(g, None), owner=self)
+        more = QWidget()
+        more.setObjectName("plain")
+        lay = QVBoxLayout(more)
+        lay.setContentsMargins(0, 0, 0, 6)
+        lay.setSpacing(12)
+        notes = []
+        if g.extra.get("emulated"):
+            notes.append(f"This is the {g.extra['emulated']} version of the game. It comes with a console emulator to "
+                         "play it.")
+        if g.extra.get("installer"):
+            from ezgd.sources.fitgirl import INSTALL_NOTE
+            notes.append(INSTALL_NOTE)
+        for n in notes:
+            lay.addWidget(label(n, "muted", wrap=True))
+        lay.addWidget(FactsTable(facts(g, free_room(self.actions.settings), self._password(g))))
+        self.about = label(short_text(self._text), wrap=True, selectable=True)
+        self.about.setHidden(not self._text)
+        self._fold("About this game", more, self.about)
+        self.folds[-1].toggled.connect(lambda on: self.about.setText(self._text if on else short_text(self._text)))
+        tips = {}
+        for i, m in enumerate(g.download_methods or []):
+            tips[i] = "\n".join(x for x in (m.file_name, m.note, "The site itself warns about deceptive ads there."
+                                            if m.flagged_dangerous else "") if x)
+        box = WaysBox(found, tips, self.best, browser.AVAILABLE)
+        if box.empty:
+            box.deleteLater()
+            return
+        self.ways_box = box
+        box.chosen.connect(self._start)
+        box.part.connect(self._open_link)
+        box.imported.connect(lambda: self.actions.import_downloaded(self, g))
+        self._fold("Other ways to download", box)
+
+    def _show_text(self, g: Game, text: str | None) -> None:
+        """The text came in English — or did not (``None``): then it is shown as the site has it."""
+        if self.current is None or self.current.id != g.id or not self.folds:
+            return
+        self._text = text or g.description
+        try:
+            self.about.setText(self._text if self.folds[0].isChecked() else short_text(self._text))
+        except RuntimeError:                  # the page was drawn anew
+            return
+        QTimer.singleShot(0, self, self._fit)
+
+    def _fold(self, text: str, box: QWidget, always: QWidget | None = None) -> None:
+        """``always``: stands between the line and the box, open or not."""
+        f = Fold(text, box)
+        f.toggled.connect(lambda _on: QTimer.singleShot(0, f, self._fit))      # (once it is laid out)
+        self.folds.append(f)
+        self.body_lay.addWidget(f, 0, Qt.AlignLeft)
+        if always is not None:
+            self.body_lay.addWidget(always)
+        self.body_lay.addWidget(box)
+
+    def unfold(self) -> None:
+        for f in self.folds:
+            f.setChecked(True)
+
+    # ------------------------------------------------------------- download
+    def _start(self, w: Way | None, ask: bool) -> None:
+        g = self.current
+        if w is None or g is None:
+            return
+        if not w.in_app:
+            self._open_link(w.indices[0], not browser.AVAILABLE)
+            return
+        go, options, box = self.go, self.options, self.ways_box
+
+        def enable(on: bool) -> None:
+            """Off until it is over, so a second click does not start the same download twice."""
+            try:
+                go.setEnabled(on)
+                options.setEnabled(on)
+                if box is not None:
+                    box.set_enabled(on)
+            except RuntimeError:          # the page was drawn anew in the meantime
+                pass
+        enable(False)
+        if w.kind == "parts":
+            self.actions.start_download_set(self, g.id, list(w.indices), f"{g.title} ({w.name})", self.download_started,
+                                            ask=ask, total=w.size, on_stop=lambda: enable(True))
+        else:
+            i = w.indices[0]
+            self.actions.start_download(self, g.id, i, self.download_started, ask=ask, on_stop=lambda: enable(True),
+                                        on_manual=lambda why, url: self._needs_browser(g, i, why, url))
+
+    def _open_link(self, index: int, outside: bool) -> None:
+        """A link that needs the site itself: in the app's browser, or (``outside``) in the user's own."""
+        g = self.current
+        m = g.download_methods[index]
+        target = browser_url(m, g.url)
+        (self._open_via if outside else self._download_in_app)(g, m, target)
+
+    def _more_menu(self) -> None:
+        g, m = self.current, QMenu(self)
+        m.addAction(f"Open on {theme.source_name(g.source)}", lambda: self._open_page(g, g.url))
+        if self.best is not None:
+            url = g.download_methods[self.best.indices[0]].url
+            m.addAction("Copy download link", lambda: QGuiApplication.clipboard().setText(url))
+        pw = self._password(g)
+        if pw:
+            m.addAction("Copy archive password", lambda: QGuiApplication.clipboard().setText(pw))
+        m.addAction("Import downloaded file…", lambda: self.actions.import_downloaded(self, g))
+        m.addSeparator()
+        m.addAction("Read the page again", lambda: self.load(self.current, True))
+        m.addAction("Report a problem…", lambda: self.actions.report(self, g.source, g.url, ""))
+        m.exec(self.more_btn.mapToGlobal(self.more_btn.rect().bottomLeft()))
+
+    # ------------------------------------------------------------- linux, wishlist
+    def _ask_linux(self, g: Game) -> None:
         """How well it runs under Proton: the players' reports (offline index) and ProtonDB's own tier."""
+        self._linux_info = {}
+        self._linux = None
+        self.bridge.call(self.bridge.core.linux_ratings([(g.steam_app_id, g.title)]),
+                         lambda r: self._show_linux(g.id, rating=r[0] if r else None), lambda _e: None, owner=self)
+        if g.steam_app_id:
+            self.bridge.call(self.bridge.core.protondb_summary(g.steam_app_id),
+                             lambda t: self._show_linux(g.id, tier=t), lambda _e: None, owner=self)
+
+    def _show_linux(self, game_id: str, rating: dict | None = None, tier: dict | None = None) -> None:
         from ezgd.ui.ratings import LEVEL_COLORS
+        if self.current is None or self.current.id != game_id:
+            return
         if rating is not None:
             self._linux_info["rating"] = rating
         if tier and tier.get("tier"):
             self._linux_info["tier"] = tier
-        parts = []
         r, t = self._linux_info.get("rating"), self._linux_info.get("tier")
-        if r:
-            parts.append(f"<span style='color:{LEVEL_COLORS[r['level']]}'>●</span> {r['text']}")
-        if t:
-            parts.append(f"ProtonDB: <b>{str(t['tier']).capitalize()}</b>"
-                         + (f" ({t['total']} reports)" if t.get("total") else ""))
+        if not r:
+            return
         try:
-            if parts:
-                self._linux.setText(" · ".join(parts))
-                self._linux.show()
-                self._linux_row.show()
+            if self._linux is None:
+                self._linux = chip(r["label"], LEVEL_COLORS[r["level"]])
+                self.chips.insertWidget(0, self._linux)
+            self._linux.setToolTip(r["text"] + (f"\nProtonDB: {str(t['tier']).capitalize()}"
+                                                + (f" ({t['total']} reports)" if t.get("total") else "") if t else ""))
         except RuntimeError:
             pass
 
     def _wish_state(self, on: bool) -> None:
-        from ezgd.ui.icons import icon
+        text = "On your wishlist: press to take it off" if on else \
+            "Put it on your wishlist: the app tells you when there is a newer version"
         try:
-            self._wish_btn.setText("  On your wishlist" if on else "  Wishlist")
+            self._wish_btn.setToolTip(text)
+            self._wish_btn.setAccessibleName("On your wishlist" if on else "Wishlist")
             self._wish_btn.setIcon(icon("heart-filled" if on else "heart",
                                         theme.CURRENT.danger if on else theme.CURRENT.text))
         except RuntimeError:
@@ -339,93 +475,6 @@ class GameDetailsDialog(QDialog):
                                      "success" if on else "info")
         self.bridge.call(self.bridge.core.wishlist_toggle(g.id), done, lambda e: self.actions.fail("Wishlist", e),
                          owner=self)
-
-    def _set_cover(self) -> None:
-        if self._cover_label is None:
-            return
-        pm = self.actions.covers.get(self._cover_url)
-        if pm is not None and not pm.isNull():
-            self._cover_label.setPixmap(pm.scaled(QSize(360, 203), Qt.KeepAspectRatioByExpanding,
-                                                  Qt.SmoothTransformation).copy(0, 0, 360, 203))
-        else:
-            self._cover_label.setText("No cover" if not self._cover_url else "")
-
-    def _cover_ready(self, url: str) -> None:
-        if url == self._cover_url and self._cover_label is not None:
-            try:
-                self._set_cover()
-            except RuntimeError:
-                pass
-
-    def _render_methods(self, g: Game) -> None:
-        self.body_lay.addWidget(label(f"Download options — from {theme.source_name(g.source)}", "h2"))
-        methods = g.download_methods or []
-        if not methods:
-            self.body_lay.addWidget(Banner("warning", "No download links were found on this game page. The page may "
-                                                      "require signing in on the website, or its layout changed."))
-            return
-        supported = [m for m in methods if m.supported]
-        if not supported:
-            self.body_lay.addWidget(Banner("info", "None of this game's links can be downloaded inside the app — "
-                                                   "they need a browser (captcha, login, signed form or Cloudflare "
-                                                   "check). Download it in your browser, then bring the file back "
-                                                   "with “Import downloaded file” below."))
-        for card in self._part_sets(g, methods):
-            self.body_lay.addWidget(card)
-        grouped = self._browser_part_groups(methods)        # dozens of part links → one card per host
-        done: set[int] = set()
-        for i, m in enumerate(methods):
-            if i in done:
-                continue
-            group = next((idx for idx in grouped if i in idx), None)
-            if group:
-                done.update(group)
-                self.body_lay.addWidget(self._browser_parts_card(g, group, methods))
-            else:
-                self.body_lay.addWidget(self._method_row(g, i, m))
-        if not supported:
-            self.body_lay.addWidget(self._import_row(g))
-
-    def _part_sets(self, g: Game, methods) -> list[QFrame]:
-        """Multi-part archives: one 'download all parts' card per host (in-app) and a note for browser hosts."""
-        from ezgd.installation.volumes import volume_info
-        groups: dict[tuple[str, str], list[tuple[int, int]]] = {}
-        for i, m in enumerate(methods):
-            name = m.file_name or m.label.split("—")[-1].strip()
-            v = volume_info(name)
-            if v is not None:
-                groups.setdefault((m.label.split("—")[0].strip(), v.set_key), []).append((v.index, i))
-        cards, browser_note = [], False
-        for (host, _key), parts in groups.items():
-            if len(parts) < 2:
-                continue
-            parts.sort()
-            idx = [i for _, i in parts]
-            if all(methods[i].supported for i in idx):
-                f = QFrame()
-                f.setProperty("card", True)
-                lay = QHBoxLayout(f)
-                lay.setContentsMargins(14, 10, 12, 10)
-                col = QVBoxLayout()
-                head = label(f"{host}: this game comes in {len(idx)} parts", wrap=True)
-                head.setStyleSheet("font-weight: 650;")
-                col.addWidget(head)
-                total = sum(methods[i].size_bytes or 0 for i in idx)
-                col.addWidget(label("Downloads every part in the app" + (f" ({format_bytes(total)} in total)"
-                                                                          if total else "")
-                                    + "; the game is extracted once the last part is in.", "small", wrap=True))
-                lay.addLayout(col, 1)
-                lay.addWidget(button(f"Download all {len(idx)} parts", "download", "primary",
-                                     on_click=lambda _=False, idx=idx, host=host: self.actions.start_download_set(
-                                         self, g.id, idx, f"{g.title} ({host})")))
-                cards.append(f)
-            else:
-                browser_note = True
-        if browser_note:
-            cards.append(Banner("info", "Some links below are single parts of a multi-part archive. Download every "
-                                        "part (part 1, part 2, …) — in any order — and the app collects them into "
-                                        "one game and extracts it when the last part is in."))
-        return cards
 
     def _steam_base(self, game_id: str, info: dict | None) -> None:
         """Fix-only pages: the game itself is free on Steam; the fix goes into its folder."""
@@ -458,132 +507,3 @@ class GameDetailsDialog(QDialog):
             holder.addWidget(b)
         except RuntimeError:
             pass
-
-    @staticmethod
-    def _browser_part_groups(methods) -> list[list[int]]:
-        from ezgd.installation.volumes import volume_info
-        groups: dict[tuple[str, str], list[tuple[int, int]]] = {}
-        for i, m in enumerate(methods):
-            if m.supported:
-                continue
-            v = volume_info(m.file_name or m.label.split("—")[-1].strip())
-            if v is not None:
-                groups.setdefault((m.label.split("—")[0].strip(), v.set_key), []).append((v.index, i))
-        return [[i for _, i in sorted(parts)] for parts in groups.values() if len(parts) >= 2]
-
-    def _browser_parts_card(self, g: Game, idx: list[int], methods) -> QFrame:
-        first = methods[idx[0]]
-        host = first.label.split("—")[0].strip()
-        f = QFrame()
-        f.setProperty("card", True)
-        lay = QHBoxLayout(f)
-        lay.setContentsMargins(14, 10, 12, 10)
-        ic = QLabel()
-        ic.setPixmap(icon("external", theme.CURRENT.muted, 22).pixmap(22, 22))
-        lay.addWidget(ic, 0, Qt.AlignTop)
-        col = QVBoxLayout()
-        col.setSpacing(6)
-        head = QHBoxLayout()
-        name = label(f"{host} — {len(idx)} parts", wrap=True)
-        name.setStyleSheet("font-weight: 650;")
-        head.addWidget(name, 1)
-        head.addWidget(chip("Browser only", theme.CURRENT.muted))
-        col.addLayout(head)
-        if first.note:
-            col.addWidget(label(first.note, "small", wrap=True))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
-        for n, i in enumerate(idx):
-            m = methods[i]
-            target = browser_url(m, g.url)
-            b = button(f"Part {n + 1}", "download" if browser.AVAILABLE else "external", "ghost",
-                       tooltip=(m.file_name or m.url) + ("\nOpens in the in-app browser; the file joins this game in "
-                                                         "your Library." if browser.AVAILABLE else ""),
-                       on_click=lambda _=False, m=m, t=target: (self._download_in_app(g, m, t) if browser.AVAILABLE
-                                                                else self._open_via(g, m, t)))
-            grid.addWidget(b, n // 8, n % 8)
-        col.addLayout(grid)
-        lay.addLayout(col, 1)
-        return f
-
-    def _import_row(self, g: Game) -> QFrame:
-        f = QFrame()
-        f.setProperty("card", True)
-        lay = QHBoxLayout(f)
-        lay.setContentsMargins(14, 10, 12, 10)
-        ic = QLabel()
-        ic.setPixmap(icon("download", theme.CURRENT.accent, 22).pixmap(22, 22))
-        lay.addWidget(ic, 0, Qt.AlignTop)
-        col = QVBoxLayout()
-        col.setSpacing(3)
-        name = label("Already downloaded it in your browser?", wrap=True)
-        name.setStyleSheet("font-weight: 650;")
-        col.addWidget(name)
-        sha = g.extra.get("sha256")
-        text = ("Pick the file: the app adds it to your Library linked to this page"
-                + (", checks it against the SHA-256 the site publishes" if sha else "")
-                + (f" and extracts it with the password “{self._password(g)}”" if self._password(g)
-                   else " and extracts it") + ". Nothing is run.")
-        col.addWidget(label(text, "small", wrap=True))
-        if sha:
-            s = label(f"Published SHA-256: {sha}" + (f"   CRC32: {g.extra['crc32']}" if g.extra.get("crc32") else ""),
-                      "small", wrap=True, selectable=True)
-            s.setStyleSheet("font-family: monospace;")
-            col.addWidget(s)
-        lay.addLayout(col, 1)
-        lay.addWidget(button("Import downloaded file…", "folder", "primary",
-                             on_click=lambda: self.actions.import_downloaded(self, g)))
-        return f
-
-    def _method_row(self, g: Game, index: int, m) -> QFrame:
-        refresh_method(m)
-        f = QFrame()
-        f.setProperty("card", True)
-        lay = QHBoxLayout(f)
-        lay.setContentsMargins(14, 10, 12, 10)
-        ic = QLabel()
-        ic.setPixmap(icon(KIND_ICON.get(m.kind, "link"),
-                          theme.CURRENT.accent if m.supported else theme.CURRENT.muted, 22).pixmap(22, 22))
-        lay.addWidget(ic, 0, Qt.AlignTop)
-        col = QVBoxLayout()
-        col.setSpacing(3)
-        head = QHBoxLayout()
-        head.setSpacing(6)
-        name = label(m.label, wrap=True)
-        name.setStyleSheet("font-weight: 650;")
-        name.setMinimumWidth(120)
-        head.addWidget(name, 1)
-        kind_text = {MethodKind.TORRENT: "Torrent · in-app", MethodKind.DIRECT: "Direct · in-app",
-                     MethodKind.EXTERNAL: "Browser only", MethodKind.MIRRORS: "Mirror list"}[m.kind]
-        head.addWidget(chip(kind_text, theme.CURRENT.success if m.supported else theme.CURRENT.muted))
-        if m.flagged_dangerous:
-            head.addWidget(chip("Source warns about deceptive ads", theme.CURRENT.warning))
-        if m.size_bytes:
-            head.addWidget(label(format_bytes(m.size_bytes), "small"))
-        col.addLayout(head)
-        if m.note:
-            col.addWidget(label(m.note, "small", wrap=True))
-        lay.addLayout(col, 1)
-        if m.supported and m.kind in (MethodKind.TORRENT, MethodKind.DIRECT):
-            lay.addWidget(button("Download", "download", "primary",
-                                 on_click=lambda: self.actions.start_download(
-                                     self, g.id, index, on_manual=lambda: self.load(self.current))))
-        else:
-            target = browser_url(m, g.url)
-            via_page = target != m.url
-            if via_page and not (m.note or "").startswith(m.label + " only opens"):
-                col.addWidget(label(f"{m.label} only opens when you click it on the {theme.source_name(g.source)} "
-                                    f"page, so this opens that page — click “{m.label}” there.", "small", wrap=True))
-            if browser.AVAILABLE:
-                lay.addWidget(button("Download in app", "download", "primary",
-                                     tooltip="Opens the page in a browser window inside the app: do any check "
-                                             "yourself and click the site's download button — the file is then "
-                                             "added to your Library.",
-                                     on_click=lambda: self._download_in_app(g, m, target)))
-            lay.addWidget(button(f"Open on {theme.source_name(g.source)}" if via_page else "Open in browser",
-                                 "external", "ghost" if browser.AVAILABLE else None, tooltip=f"Opens {target}",
-                                 on_click=lambda: self._open_via(g, m, target)))
-        lay.addWidget(button("", "link", "ghost", tooltip="Copy link",
-                             on_click=lambda: QGuiApplication.clipboard().setText(m.url)))
-        return f

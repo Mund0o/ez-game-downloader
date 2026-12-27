@@ -19,6 +19,7 @@ from typing import Callable
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout
 
+from ezgd.catalog import english
 from ezgd.core.fsutil import format_bytes, free_space, safe_dirname
 from ezgd.platform import IS_WINDOWS
 from ezgd.ui import theme
@@ -1541,6 +1542,7 @@ class GamePage(Page):
         self.steam_base = None
         self.wishlisted = None
         self.linux = None
+        self.text = ""                       # the game's text, when the page itself has it in Russian
         self._settled = False
         self._gen += 1
         gen = self._gen
@@ -1561,6 +1563,10 @@ class GamePage(Page):
             if g.extra.get("steam_base_game"):
                 b.call(b.core.steam_base_info(g.id), lambda info: self._base(gen, info), lambda _e: None,
                        owner=self.w)
+            self.text = ""
+            if english.description(g) is None:           # Russian: shown once it is English, or as it is if it cannot be
+                b.call(b.core.english.description(g.id), lambda t: self._english(gen, t or g.description),
+                       lambda _e: self._english(gen, g.description), owner=self.w)
             self._build()
             self.w.refresh_bg()
             self.w.update()
@@ -1575,6 +1581,11 @@ class GamePage(Page):
         b.call(b.core.details(game.id, force), loaded, failed, owner=self.w)
         b.call(b.core.wishlist_item_for(game.id), lambda it: self._wish(gen, it is not None), lambda _e: None,
                owner=self.w)
+
+    def _english(self, gen: int, text: str) -> None:
+        if gen == self._gen:
+            self.text = text
+            self.w.update()
 
     def _base(self, gen: int, info) -> None:
         if gen == self._gen:
@@ -1761,7 +1772,7 @@ class GamePage(Page):
         col_w = W * 0.46 - left
         # left column: what the game is — the same until the page loads, so it is drawn once and then copied
         source = ("UPDATE  ·  " if self.update_info else "") + theme.source_name(g.source).upper()
-        facts = [x for x in (g.version and f"Version {g.version}", g.size_text, g.release_date,
+        facts = [x for x in (g.version and f"Version {g.version}", g.size_text, english.date(g.release_date),
                              ", ".join(g.genres[:3])) if x]
         if g.dedup_key in w.actions.installed_keys:
             facts.insert(0, "In your library")
@@ -1775,7 +1786,7 @@ class GamePage(Page):
         if self.linux is not None:
             from ezgd.ui.ratings import LEVEL_COLORS
             notes.insert(0, (LEVEL_COLORS[self.linux["level"]], self.linux["text"] + "."))
-        desc = " ".join(g.description.split()) if g.description and not self.loading else ""
+        desc = " ".join((english.description(g) or self.text or "").split()) if not self.loading else ""
         key = ("gameinfo", W, H, round(s, 3), theme.CURRENT.accent, source, g.title, "  ·  ".join(facts),
                tuple(notes), hash(desc))
         w.blit(p, left, top, key, col_w, bottom - top,
@@ -1902,8 +1913,21 @@ def _confirm_lines(prep: dict, v: dict) -> tuple[list[tuple[str, str]], str | No
     return lines, problem
 
 
+def _must_ask(w, prep: dict, v: dict) -> bool:
+    """Something to decide before it starts (as on the desktop, see DownloadOptionsDialog.must_ask): not surely
+    enough room, or the usual folder is not there (its drive may not be connected)."""
+    st = w.actions.settings
+    base = Path(st.get("install_dir" if st.get("downloads_in_game_folder", True) else "download_dir") or "")
+    try:
+        free = free_space(Path(v["dest_dir"]))
+    except OSError:
+        return True
+    need = (prep.get("size") or 0) + ((prep.get("install_size") or 0) if v["auto_extract"] else 0)
+    return need > free or not base.is_absolute() or not base.is_dir()
+
+
 def start_download(w, game, index: int, on_done=None) -> None:
-    """Prepare → confirm (full screen) → start. Browser-only links offer the in-app browser instead."""
+    """Prepare → start, with a full-screen question only when there is something to decide. Browser-only links offer the in-app browser instead."""
     from ezgd.sources.base import ManualActionRequired
     b = w.bridge
     w.busy("Preparing the download…", f"Asking {theme.source_name(game.source)} for the file.")
@@ -1918,6 +1942,9 @@ def start_download(w, game, index: int, on_done=None) -> None:
                                          auto_extract=v["auto_extract"], extract_dest=v["extract_dest"]),
                    lambda snap: _added(w, snap, on_done), lambda e: w.message("Could not start the download", str(e)),
                    owner=w)
+        if not problem and not _must_ask(w, prep, v):
+            go()
+            return
         buttons = [] if problem else [("Download", go, "play")]
         w.show_overlay(f"Download {prep.get('title') or game.title}?", problem or "", buttons + [
             ("Cancel", w.close_overlay, "ghost")], lines=lines)
@@ -1935,7 +1962,7 @@ def start_download(w, game, index: int, on_done=None) -> None:
 
 
 def start_download_set(w, game, indices: list[int], host: str) -> None:
-    """Every part of a multi-part archive: confirm once, then queue the parts one after another."""
+    """Every part of a multi-part archive, queued one after another (asked once, if there is something to decide)."""
     b = w.bridge
     w.busy("Preparing the download…", f"{game.title}: {len(indices)} parts from {host}.")
 
@@ -1957,9 +1984,14 @@ def start_download_set(w, game, indices: list[int], host: str) -> None:
 
     def first(prep: dict) -> None:
         v = _defaults(w, prep.get("title") or game.title)
+        sizes = [game.download_methods[i].size_bytes for i in indices]
+        total, one = sum(x or 0 for x in sizes), prep.get("size")
+        if all(sizes):                    # the room is needed for all of them, not for the first
+            prep = dict(prep, size=total)
+            if one and prep.get("install_size") and prep.get("install_size_guessed"):
+                prep["install_size"] = int(prep["install_size"] / one * total)
         lines, problem = _confirm_lines(prep, v)
         lines[0] = ("Parts", f"{len(indices)} from {host}")
-        total = sum((game.download_methods[i].size_bytes or 0) for i in indices)
         if total:
             lines[1] = ("Size", format_bytes(total))
 
@@ -1969,6 +2001,9 @@ def start_download_set(w, game, indices: list[int], host: str) -> None:
                                          extract_dest=v["extract_dest"]),
                    lambda snap: (w.actions.download_added.emit(snap), queue(v, indices[1:], 1)),
                    lambda e: w.message("Could not start the download", str(e)), owner=w)
+        if not problem and not _must_ask(w, prep, v):
+            go()
+            return
         w.show_overlay(f"Download {game.title}?", problem or "", ([] if problem else [("Download all parts", go,
                                                                                       "play")])
                        + [("Cancel", w.close_overlay, "ghost")], lines=lines)

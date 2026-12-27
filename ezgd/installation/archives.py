@@ -41,6 +41,7 @@ from typing import Callable
 
 from ezgd.core.fsutil import dir_size, ensure_free_space
 from ezgd.platform import IS_WINDOWS
+from ezgd.platform.procio import io_counts
 
 log = logging.getLogger(__name__)
 
@@ -450,7 +451,9 @@ def _parse_7z_slt(text: str) -> list[Member]:
 
 # ------------------------------------------------------------------- extract
 class _Progress:
-    def __init__(self, total: int | None, cb: ProgressCb | None, cancel: threading.Event | None):
+    def __init__(self, total: int | None, cb: ProgressCb | None, cancel: threading.Event | None, meter=None):
+        self.meter = meter                       # ezgd.downloads.activity.Activity: what the disk is doing
+        self._io = (0, 0)
         self.total = total or 0
         self.done = 0
         self.cb = cb
@@ -461,7 +464,17 @@ class _Progress:
         if self.cancel is not None and self.cancel.is_set():
             raise ExtractionCancelled("Extraction cancelled")
 
+    def watch(self, proc: subprocess.Popen) -> None:
+        """Counts what the unpacker's own process has read and written since the last time."""
+        now = io_counts(proc) if self.meter is not None else None
+        if now is not None:
+            self.meter.read(max(0, now[0] - self._io[0]))
+            self.meter.wrote(max(0, now[1] - self._io[1]))
+            self._io = now
+
     def add(self, n: int, item: str = "") -> None:
+        if self.meter is not None:
+            self.meter.wrote(n)
         self.done += n
         self.report(item)
 
@@ -476,7 +489,7 @@ class _Progress:
 
 def extract(archive: Path, dest: Path, *, password: str | None = None, progress: ProgressCb | None = None,
             cancel: threading.Event | None = None, rar_tool: str | None = None,
-            overwrite: bool = True, only: set[str] | None = None) -> ExtractResult:
+            overwrite: bool = True, only: set[str] | None = None, meter=None) -> ExtractResult:
     """Extract ``archive`` into ``dest`` safely. ``only``: member names to (re-)extract — used to repair a game."""
     archive = Path(archive)
     dest = Path(dest)
@@ -493,7 +506,7 @@ def extract(archive: Path, dest: Path, *, password: str | None = None, progress:
     ensure_free_space(dest, declared or archive.stat().st_size)
     staging = Path(os.path.realpath(dest)) / f"{STAGING_PREFIX}{os.getpid()}-{int(time.time() * 1000)}"
     staging.mkdir()
-    prog = _Progress(declared or None, progress, cancel)
+    prog = _Progress(declared or None, progress, cancel, meter)
     try:
         if fmt is ArchiveFormat.ZIP:
             _extract_zip(archive, staging, password, prog, only)
@@ -572,10 +585,12 @@ def _extract_with_7zip(exe: str, archive: Path, staging: Path, password: str | N
     reader = threading.Thread(target=lambda: output.append(proc.stdout.read() if proc.stdout else b""),
                               daemon=True)
     reader.start()
+    prog._io = (0, 0)
     try:
         while proc.poll() is None:
             time.sleep(0.4)
             prog.done = dir_size(staging)
+            prog.watch(proc)
             prog.report()
     except ExtractionCancelled:
         proc.kill()
@@ -703,7 +718,10 @@ def _extract_7z_builtin(archive: Path, staging: Path, password: str | None, prog
         def report_start(self, processing_file_path, processing_bytes): pass
         def report_update(self, decompressed_bytes):
             try:
-                prog.done += int(decompressed_bytes)
+                n = int(decompressed_bytes)
+                prog.done += n
+                if prog.meter is not None:
+                    prog.meter.wrote(n)
             except (TypeError, ValueError):
                 pass
         def report_end(self, processing_file_path, wrote_bytes): pass
@@ -758,10 +776,12 @@ def _extract_rar(archive: Path, staging: Path, password: str | None, prog: _Prog
     reader = threading.Thread(target=lambda: output.append(proc.stdout.read() if proc.stdout else b""),
                               daemon=True)
     reader.start()
+    prog._io = (0, 0)
     try:
         while proc.poll() is None:
             time.sleep(0.4)
             prog.done = dir_size(staging)
+            prog.watch(proc)
             prog.report()
     except ExtractionCancelled:
         proc.kill()

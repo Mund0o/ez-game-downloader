@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from ezgd.catalog.models import Game
 from ezgd.catalog.search import Filters, InstallFilter, SortKey, facet_values, filter_and_group
 from ezgd.ui import theme
-from ezgd.ui.icons import icon
-from ezgd.ui.widgets.common import Banner, EmptyState, button, clear_layout, label
+from ezgd.ui.widgets.common import Banner, EmptyState, FlowLayout, button, clear_layout, label
 from ezgd.ui.widgets.game_grid import GameGridView
+from ezgd.ui.widgets.page_head import SIDE, PageHead, SearchBox
+from ezgd.ui.widgets.setting_rows import Choice
+from ezgd.ui.widgets.source_pill import SourcePill
 
 DEBOUNCE_MS = 400
 
@@ -33,63 +34,59 @@ class AllGamesPage(QWidget):
         self.known_genres: list[str] = []
         self.enabled_sources: list[str] = list(theme.SOURCE_NAMES)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 6, 28, 12)
-        lay.setSpacing(12)
-        head = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.addWidget(label("All Games", "title"))
-        title_col.addWidget(label("One search across every enabled source. Results are fetched live and cached.",
-                                  "muted"))
-        head.addLayout(title_col, 1)
-        head.addWidget(button("Add download", "plus", on_click=lambda: self.actions.add_download_dialog(self)))
-        lay.addLayout(head)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        head = PageHead("All Games")
+        self.search = head.add(SearchBox("Search all your sites"), 1)
+        add = head.add(button("Add download", "plus", on_click=lambda: self.actions.add_download_dialog(self)))
+        add.setFixedHeight(44)
+        add.setStyleSheet("padding: 0px 20px; font-size: 10.8pt;")
+        outer.addWidget(head)
+        lay = QVBoxLayout()
+        lay.setContentsMargins(SIDE, 0, 0, 0)             # (the scroll bar is in the right margin)
+        lay.setSpacing(10)
+        outer.addLayout(lay, 1)
 
-        search_wrap = QWidget()
-        sw = QHBoxLayout(search_wrap)
-        sw.setContentsMargins(0, 0, 0, 0)
-        self.search = QLineEdit()
-        self.search.setObjectName("search")
-        self.search.setPlaceholderText("Search " + ", ".join(theme.SOURCE_NAMES.values()) + "…")
-        self.search.setClearButtonEnabled(True)
-        sw.addWidget(self.search)
-        ic = QLabel(self.search)
-        ic.setPixmap(icon("search", theme.CURRENT.muted, 18).pixmap(18, 18))
-        ic.move(12, 12)
-        lay.addWidget(search_wrap)
-
-        # sources on their own row: chips keep their full names however many sites there are
-        source_row = QHBoxLayout()
-        source_row.setSpacing(8)
-        source_row.addWidget(label("Sources", "muted"))
+        # the sites (switched on and off here), then what to show of them; it wraps when there is no room
+        filters = FlowLayout(spacing=10)
         self.source_buttons: dict[str, QPushButton] = {}
-        self.source_box = QHBoxLayout()
-        self.source_box.setSpacing(8)
-        source_row.addLayout(self.source_box)
-        source_row.addStretch(1)
+        self.filters_lay = filters
         self._build_source_chips()
-        lay.addLayout(source_row)
-        filters = QHBoxLayout()
-        filters.setSpacing(8)
         self.genre = self._combo(["All genres"], self._genre_changed)
         self.platform = self._combo(["Any platform"], self._refilter)
-        self.method = self._combo(["Any download method", "In-app torrent", "In-app direct", "Browser only"],
-                                  self._refilter)
+        self.method = self._combo(["Any download", "In-app torrent", "In-app direct", "Browser only"], self._refilter)
         self.method.setToolTip("Download methods are known after a game's page has been opened once.")
         self.install = self._combo(["Any status", "In library", "Not in library"], self._refilter)
-        self.sort = self._combo(["Best match", "Recently added", "Title A–Z", "Most sources"], self._refilter)
-        for w in (self.genre, self.platform, self.method, self.install):
-            filters.addWidget(w)
-        filters.addStretch(1)
-        filters.addWidget(label("Sort", "muted"))
-        filters.addWidget(self.sort)
-        lay.addLayout(filters)
+        self.sort = self._combo(["Best match", "Newest first", "Title A–Z", "Most sites"], self._refilter)
+        self.status = label("", "small")
+        right = QWidget()
+        rl = QHBoxLayout(right)
+        rl.setContentsMargins(0, 0, SIDE, 0)
+        rl.setSpacing(8)
+        self.more_filters = button("", "sliders", tooltip="More filters: platform, kind of download, in your library")
+        self.more_filters.setCheckable(True)
+        self.more_filters.setAccessibleName("More filters")
+        self.more_filters.setFixedSize(38, 36)
+        self.more_filters.setStyleSheet("padding: 0px;")
+        self.more_filters.toggled.connect(self._show_more_filters)
+        for c in (self.platform, self.method, self.install):
+            c.currentIndexChanged.connect(lambda _i: self._show_more_filters(self.more_filters.isChecked()))
+        for w in (self.platform, self.method, self.install, self.genre, self.sort, self.more_filters):
+            rl.addWidget(w)
+        bar = QHBoxLayout()
+        bar.setSpacing(10)
+        bar.addLayout(filters, 1)
+        self.status.setFixedHeight(34)
+        bar.addWidget(self.status, 0, Qt.AlignTop)
+        bar.addWidget(right, 0, Qt.AlignTop)
+        lay.addLayout(bar)
+        self._show_more_filters(False)
 
         self.banners = QVBoxLayout()
         self.banners.setSpacing(6)
+        self.banners.setContentsMargins(0, 0, SIDE, 0)
         lay.addLayout(self.banners)
-        self.status = label("", "muted")
-        lay.addWidget(self.status)
 
         self.stack = QStackedWidget()
         self.grid = GameGridView(actions.covers)
@@ -110,11 +107,18 @@ class AllGamesPage(QWidget):
         self.search.returnPressed.connect(self._search_now)
         self._started = False
 
+    def _show_more_filters(self, on: bool) -> None:
+        """The three that are rarely wanted; one that is in use stays."""
+        for c in (self.platform, self.method, self.install):
+            c.setVisible(on or c.currentIndex() > 0)
+
     def _combo(self, items: list[str], slot) -> QComboBox:
-        c = QComboBox()
+        c = Choice()
         c.addItems(items)
         c.currentIndexChanged.connect(slot)
-        c.setMinimumWidth(130)
+        c.setMinimumWidth(122)
+        c.setMaximumWidth(190)
+        c.setFixedHeight(36)
         return c
 
     # ---------------------------------------------------------------- state
@@ -161,22 +165,18 @@ class AllGamesPage(QWidget):
         self.source_buttons.clear()
         for sid, name in theme.SOURCE_NAMES.items():
             pw = theme.source_password(sid)
-            b = QPushButton(f"🔒 {name}" if pw else name)
+            b = SourcePill(sid, name)
             b.setToolTip(f"Show games from {name}." + (f" All {name} archives are password-protected "
                                                        f"(password: {pw})." if pw else ""))
-            b.setProperty("variant", "chip")
-            b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-            b.setCheckable(True)
             b.setChecked(True)
             b.toggled.connect(self._source_toggled)
             self.source_buttons[sid] = b
-            self.source_box.addWidget(b)
+            self.filters_lay.addWidget(b)
 
     def sources_changed(self) -> None:
         """A site was added or removed: new chips, fresh results."""
         self._build_source_chips()
         self.enabled_sources = list(theme.SOURCE_NAMES)
-        self.search.setPlaceholderText("Search " + ", ".join(theme.SOURCE_NAMES.values()) + "…")
         self.reload()
 
     def set_enabled_sources(self, enabled: dict) -> None:
@@ -238,6 +238,7 @@ class AllGamesPage(QWidget):
                              lambda err, s=sid: self._failed(gen, err, s), owner=self)
         self.page = max(self.pages.values())
         self.loading = True
+        self.stack.setCurrentWidget(self.grid)
         self._update_status(loading=True)
 
     def _loaded(self, gen: int, res, sid: str | None = None) -> None:
@@ -337,12 +338,8 @@ class AllGamesPage(QWidget):
     def _update_status(self, loading: bool = False) -> None:
         n = self.grid.model_.rowCount()
         dupes = sum(1 for g in self.grid.model_.groups if g.is_duplicate)
-        parts = [f"{n} game{'s' if n != 1 else ''}"]
-        if dupes:
-            parts.append(f"{dupes} offered by several sources")
-        if loading or self.loading:
-            parts.append("loading…")
-        self.status.setText(" · ".join(parts))
+        self.status.setText(f"{n} game{'s' if n != 1 else ''}" + (", loading…" if loading or self.loading else ""))
+        self.status.setToolTip(f"{dupes} of them on more than one site" if dupes else "")
         self.more_btn.setVisible(any(self.has_more.get(s) and s not in self.inflight for s in self._selected_sources()))
 
     def _render_banners(self) -> None:
@@ -354,10 +351,11 @@ class AllGamesPage(QWidget):
             if sid in theme.SOURCE_NAMES:
                 b.add_action("Report", lambda s=sid, m=msg: self.actions.report(self, s, None, m), "bug")
             self.banners.addWidget(b)
-        for sid in self.stale:
-            if sid not in self.errors:
-                self.banners.addWidget(Banner("info", f"{theme.SOURCE_NAMES.get(sid, sid)} is unreachable — showing "
-                                                      f"cached results."))
+        old = [theme.SOURCE_NAMES.get(sid, sid) for sid in theme.SOURCE_NAMES if sid in self.stale - set(self.errors)]
+        if old:
+            who = old[0] if len(old) == 1 else f"{', '.join(old[:-1])} and {old[-1]}"
+            self.banners.addWidget(Banner("info", f"{who} {'does' if len(old) == 1 else 'do'} not answer right now. "
+                                                  "You see the games from last time."))
 
     def hide_ids(self, ids: set[str]) -> None:
         for i in ids:

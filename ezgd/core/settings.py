@@ -102,7 +102,7 @@ class Settings:
     start_with_session: bool = False             # start (in the tray) when the computer starts / you sign in
     # ui
     theme_accent: str = "violet"
-    theme_contrast: str = "dark"                 # dark | midnight
+    theme_contrast: str = "midnight"             # dark | midnight
     card_size: str = "comfortable"               # compact | comfortable | large
     reduce_motion: bool = False
     # couch mode display (when the automatic full screen does not fit a setup)

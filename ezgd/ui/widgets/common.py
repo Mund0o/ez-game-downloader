@@ -16,8 +16,9 @@ def button(text: str = "", icon_name: str | None = None, variant: str | None = N
            on_click=None) -> QPushButton:
     b = QPushButton(text)
     if icon_name:
-        b.setIcon(icon(icon_name, "#ffffff" if variant == "primary" else theme.CURRENT.text))
-        b.setIconSize(QSize(16, 16))
+        gap = 4 if text and not text.startswith(" ") else 0
+        b.setIcon(icon(icon_name, "#ffffff" if variant == "primary" else theme.CURRENT.text, 17, gap))
+        b.setIconSize(QSize(17 + gap, 17))
     if variant:
         b.setProperty("variant", variant)
     if tooltip:
@@ -94,16 +95,81 @@ class PathLabel(QLabel):
         return QSize(min(self.fontMetrics().horizontalAdvance(self._full), 520), super().sizeHint().height())
 
 
+def clear_now(layout) -> None:
+    """Remove and hide layout items immediately so replaced rows never overlap for a frame."""
+    while layout.count():
+        item = layout.takeAt(0)
+        w = item.widget()
+        if w is not None:
+            w.hide()
+            w.setParent(None)
+            w.deleteLater()
+        elif item.layout() is not None:
+            clear_now(item.layout())
+
+
+class ElidedLabel(QLabel):
+    """Single-line label that elides smoothly instead of forcing its parent layout wider."""
+
+    def __init__(self, text: str = "", role: str | None = None, parent: QWidget | None = None):
+        super().__init__(parent)
+        if role:
+            self.setProperty("role", role)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(20)
+        self.setText(text)
+
+    def full_text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:                   # noqa: N802 (Qt API)
+        self._full = text or ""
+        self._apply_elide()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        avail = max(20, self.width())
+        fm = self.fontMetrics()
+        elided = fm.elidedText(self._full, Qt.ElideRight, avail)
+        super().setText(elided)
+        if elided != self._full and not self.toolTip():
+            super().setToolTip(self._full)
+        elif elided == self._full and self.toolTip() == self._full:
+            super().setToolTip("")
+
+
+class FitLabel(ElidedLabel):
+    """As wide as its text (what follows stays next to it), shortened only when there is no room."""
+
+    def __init__(self, text: str = "", role: str | None = None, parent: QWidget | None = None):
+        super().__init__(text, role, parent)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+
+    def sizeHint(self) -> QSize:                            # noqa: N802
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 3, super().sizeHint().height())
+
+    def setText(self, text: str) -> None:                   # noqa: N802
+        if text != self._full or not text:
+            super().setText(text)
+            self.updateGeometry()
+
+
 class FlowLayout(QLayout):
     """Lays its items out left to right and wraps to the next line when the width runs out (Qt's flow layout)."""
 
     def __init__(self, parent: QWidget | None = None, spacing: int = 8):
         super().__init__(parent)
         self._items = []
+        self._heights: dict[int, int] = {}              # width → height, until something changes (Qt asks very often)
         self._spacing = spacing
         self.setContentsMargins(0, 0, 0, 0)
 
     def addItem(self, item) -> None:                    # noqa: N802 (Qt API)
+        self._heights.clear()
         self._items.append(item)
 
     def count(self) -> int:
@@ -113,6 +179,7 @@ class FlowLayout(QLayout):
         return self._items[i] if 0 <= i < len(self._items) else None
 
     def takeAt(self, i):                                # noqa: N802
+        self._heights.clear()
         return self._items.pop(i) if 0 <= i < len(self._items) else None
 
     def expandingDirections(self):                      # noqa: N802
@@ -122,7 +189,13 @@ class FlowLayout(QLayout):
         return True
 
     def heightForWidth(self, w: int) -> int:            # noqa: N802
-        return self._layout(w, False)
+        if w not in self._heights:
+            self._heights[w] = self._layout(w, False)
+        return self._heights[w]
+
+    def invalidate(self) -> None:                       # noqa: N802
+        self._heights.clear()
+        super().invalidate()
 
     def setGeometry(self, rect) -> None:                # noqa: N802
         super().setGeometry(rect)
@@ -199,7 +272,7 @@ class Banner(QFrame):
         self.text = QLabel(text)
         self.text.setWordWrap(True)
         self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        lay.addWidget(self.icon, 0, Qt.AlignTop)
+        lay.addWidget(self.icon, 0, Qt.AlignVCenter)
         lay.addWidget(self.text, 1)
         self.actions = QHBoxLayout()
         self.actions.setSpacing(6)
@@ -246,7 +319,7 @@ class EmptyState(QWidget):
         self.title.setAlignment(Qt.AlignCenter)
         self.text = label(text, "muted", wrap=True)
         self.text.setAlignment(Qt.AlignCenter)
-        self.text.setMaximumWidth(520)
+        self.text.setFixedWidth(440)
         lay.addWidget(ic)
         lay.addWidget(self.title)
         lay.addWidget(self.text, 0, Qt.AlignCenter)
@@ -257,6 +330,16 @@ class EmptyState(QWidget):
     def set(self, title: str, text: str = "") -> None:
         self.title.setText(title)
         self.text.setText(text)
+        self._fit()
+
+    def _fit(self) -> None:
+        """A wrapped text's height is not asked for in a centred column: its last lines were cut off."""
+        self.text.ensurePolished()
+        self.text.setMinimumHeight(self.text.heightForWidth(self.text.width()) if self.text.text() else 0)
+
+    def showEvent(self, e) -> None:                                              # noqa: N802
+        super().showEvent(e)
+        self._fit()
 
 
 class SectionHeader(QWidget):

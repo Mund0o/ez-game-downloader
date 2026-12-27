@@ -31,10 +31,14 @@ from ezgd.core.logging_setup import set_level
 from ezgd.core.play_watch import PlayWatch
 from ezgd.core.settings import SettingsStore, download_folder
 from ezgd.core.sharing import SharedFixes
+from ezgd.core.download_facts import DownloadFacts
+from ezgd.core.in_english import InEnglish
+from ezgd.core.when_done import WhenDone
 from ezgd.database.db import Database
 from ezgd.database.repositories import (CreatedPathsRepository, CustomSourceRepository, DownloadRepository,
                                         ExtractionRepository, GameRepository, HttpCacheRepository, LibraryRepository,
                                         SourceRepository, WishlistRepository)
+from ezgd.downloads.activity import Activity
 from ezgd.downloads.http_engine import HttpEngine, file_checksum
 from ezgd.downloads.manager import DownloadCommandError, DownloadManager
 from ezgd.downloads.models import DownloadStatus
@@ -114,6 +118,9 @@ class AppCore:
         self.fixing = Fixing(self)
         self.investigator = Investigator(self)
         self.play = PlayWatch(self)
+        self.when_done = WhenDone(self)
+        self.download_facts = DownloadFacts(self)
+        self.english = InEnglish(self)
         self.db: Database | None = None
         self.started = False
         self._library_order, self._wishlist_order = asyncio.Lock(), asyncio.Lock()
@@ -169,7 +176,9 @@ class AppCore:
 
         self.bucket = TokenBucket(s.http_speed_limit_kbps * 1024)
         self._ez_proton_lock = asyncio.Lock()
-        self.http_engine = HttpEngine(self.client, self.bucket, max_retries=s.http_max_retries)
+        self.activity = Activity(self.paths.data / "download_usage.json")
+        self.http_engine = HttpEngine(self.client, self.bucket, max_retries=s.http_max_retries,
+                                      activity=self.activity)
         self.torrents: TorrentEngine | None = None
         self.torrent_error: str | None = None
         if self._enable_torrents:
@@ -179,7 +188,7 @@ class AppCore:
                    "enable_lsd": s.torrent_enable_lsd, "enable_upnp": s.torrent_enable_upnp,
                    "stall_minutes": s.torrent_stall_minutes, **self._torrent_overrides}
             try:
-                self.torrents = TorrentEngine(cfg, self.paths.torrents)
+                self.torrents = TorrentEngine(cfg, self.paths.torrents, self.activity)
             except Exception as exc:     # e.g. broken libtorrent install: keep the rest working
                 self.torrent_error = f"Torrent engine unavailable: {exc}"
                 log.exception("torrent engine failed to start")
@@ -193,6 +202,7 @@ class AppCore:
                                    attempts=lambda: self.fixing._attempts_path(), soon=self._soon)
         self.post = PostProcessor(self.library_repo, self.extraction_repo, self.games, self.settings, self.emit,
                                   created=self.created_paths)
+        self.post.activity = self.activity
         self.game_updates = GameUpdates(self.settings, self.library, self.games, self.registry, self.post, self.emit,
                                         prepare=lambda *x: self.prepare_download(*x),
                                         start=lambda *x, **k: self.start_prepared(*x, **k),
@@ -252,6 +262,7 @@ class AppCore:
         # nothing new is started from here on, and "Fix my game" stops testing (a test start after "shutting down"
         # left a game running; its next step then found the database closed)
         self.library.closing = True
+        self.when_done.stop()
         self.brain.closed = True
         await self.brain.cancel()
         ev = getattr(self.fixing, "_trial_cancel", None)
@@ -591,7 +602,7 @@ class AppCore:
 
     async def download_command(self, command: str, task_id: int, *args) -> Any:
         allowed = {"pause", "resume", "retry", "cancel", "remove", "set_priority", "set_files", "recheck",
-                   "change_destination"}
+                   "change_destination", "move", "first"}
         if command not in allowed:
             raise DownloadCommandError(f"unknown command {command}")
         if command in ("remove", "cancel") and args and args[0]:
@@ -627,6 +638,17 @@ class AppCore:
         d["extracting"] = self.post.running_count()
         d["torrent_error"] = self.torrent_error or (self.torrents.listen_error if self.torrents else None)
         d["listen_port"] = self.torrents.listen_port if self.torrents else None
+        return d
+
+    async def downloads_overview(self) -> dict:
+        """The top of the Downloads page (and the box in the sidebar)."""
+        d = self.downloads.overview(self.post.running_count())
+        d["order"], d["when_done"] = self.downloads.order(), self.when_done.state()
+        folder = self.settings.settings.install_dir
+        try:
+            d["free"] = await asyncio.wait_for(asyncio.to_thread(free_space, folder), 2)
+        except (OSError, asyncio.TimeoutError):      # a drive that is not there, or does not answer
+            d["free"] = None
         return d
 
     # -------------------------------------------------------------- library
@@ -877,7 +899,7 @@ class AppCore:
                    "remove", "import_folder", "duplicates", "allow_execute", "launch_plan", "get", "preview",
                    "stop", "running_ids", "suggest_overrides", "protonfix_status", "prefix_info", "prefix_tool",
                    "suggestions", "apply_suggestion", "fixes_for", "set_fixes",
-                   "diagnose", "apply_diagnosis_fix", "enable_fix",
+                   "diagnose", "apply_diagnosis_fix", "enable_fix", "switch_fix",
                    "reset_prefix", "installer_info", "verify_repack", "run_installer", "delete_repack",
                    "steam_overlay_status", "prepare_steam_shortcuts", "launch_via_steam",
                    "remove_steam_shortcuts", "last_run_status", "start_steam", "stop_completely",

@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from ezgd.core.fsutil import InsufficientSpaceError, ensure_free_space, format_bytes, is_within, safe_filename
 from ezgd.database.repositories import DownloadRepository
+from ezgd.downloads import activity as act, queue_order
 from ezgd.downloads.http_engine import DownloadError, HttpEngine
 from ezgd.downloads.models import DownloadKind, DownloadStatus, DownloadTask, TorrentFile
 from ezgd.downloads.torrent_engine import TorrentEngine, TorrentError, inspect_torrent, magnet_info_hash
@@ -81,6 +82,8 @@ class DownloadManager:
         self._limit_changed = False
         self.on_gone: Callable[[DownloadTask], Any] | None = None    # a download was cancelled, or removed unfinished
         self._held: set[int] = set()              # downloads put back in the queue outside the download hours
+        self._start_now = False                   # "Start now": these hours do not count until they come round again
+        self._bytes_before: dict[int, int] = {}   # (for each download's own average)
 
     # ------------------------------------------------------------ lifecycle
     @property
@@ -143,6 +146,7 @@ class DownloadManager:
             await asyncio.gather(*self._jobs.values(), return_exceptions=True)
         if self.torrents:
             await asyncio.to_thread(self.torrents.save_all_resume_data)
+        self.activity.save()
         for task in self.tasks.values():
             self.repo.update(task)
         if self.torrents:
@@ -164,12 +168,29 @@ class DownloadManager:
         inside = a <= cur < b if a < b else (cur >= a or cur < b)
         return not inside
 
+    def waits_for_hours(self) -> bool:
+        """Outside the download hours, and the user has not said "Start now"."""
+        if not self.outside_hours():
+            self._start_now = False                # (used up: the next time they wait again)
+            return False
+        return not self._start_now
+
+    async def start_now(self) -> None:
+        """Download now although it is outside the download hours, until they start by themselves."""
+        self._start_now = True
+        for t in self.tasks.values():
+            if t.status is DownloadStatus.QUEUED and t.status_detail == self._hours_text():
+                t.status_detail = None
+                self._publish(t, force=True)
+        self._held.clear()
+        self.wake()
+
     def _hours_text(self) -> str:
         s = self.settings.settings
         return f"Waits for the download hours ({s.download_from}–{s.download_to})"
 
     def _apply_hours(self) -> None:
-        if not self.outside_hours():
+        if not self.waits_for_hours():
             if self._held:
                 self._held.clear()
                 for t in self.tasks.values():
@@ -236,6 +257,7 @@ class DownloadManager:
                 self._schedule()
                 if self.torrents:
                     self._poll_torrents()
+                self._measure()
             except Exception:
                 log.exception("download scheduler error")
             self._wake.clear()
@@ -243,6 +265,50 @@ class DownloadManager:
                 await asyncio.wait_for(self._wake.wait(), 1.0)
             except asyncio.TimeoutError:
                 pass
+
+    @property
+    def activity(self) -> act.Activity:
+        return self.http.activity
+
+    def _measure(self) -> None:
+        dt = self.activity.tick()
+        if not dt:
+            return
+        for t in self.tasks.values():
+            before, self._bytes_before[t.id] = self._bytes_before.get(t.id), t.downloaded_bytes
+            if t.status is DownloadStatus.DOWNLOADING and before is not None and t.downloaded_bytes >= before:
+                if t.downloaded_bytes > before or t.moved:
+                    t.seconds += dt
+                t.moved += t.downloaded_bytes - before
+                t.fastest = max(t.fastest, t.speed)
+
+    def _speed_limit(self) -> tuple[int, bool]:
+        """The limit in force for what is downloading now, in bytes/s (0: none), and whether a game being played is
+        what sets it."""
+        s = self.settings.settings
+        kinds = {t.kind for t in self.tasks.values() if t.status in ACTIVE}
+        limits = [k for kind, k in ((DownloadKind.HTTP, s.http_speed_limit_kbps),
+                                    (DownloadKind.TORRENT, s.torrent_download_limit_kbps)) if kind in kinds]
+        play = int(s.play_speed_limit_kbps or 0) if self._playing else 0
+        each = [min(x for x in (k, play) if x > 0) if (k or play) else 0 for k in limits]
+        by_game = bool(play) and any(not k or play < k for k in limits)
+        return (0 if not each or 0 in each else sum(each) * 1024), by_game
+
+    def _why(self, active: list[DownloadTask], waits_until: str | None, unpacking: int) -> dict | None:
+        now = time.time()
+        limit, for_game = self._speed_limit()
+        return act.reason(act.Situation(
+            net=self.activity.speeds()[0], fastest=self.activity.fastest, disk_wait=self.activity.disk_wait,
+            active=len(active), waits_until=waits_until, unpacking=unpacking, limit=limit,
+            from_sites=sum(1 for t in active if t.kind is DownloadKind.HTTP and now - (t.started_at or now) > 15
+                           and t.status is DownloadStatus.DOWNLOADING),
+            for_game=for_game))
+
+    def overview(self, unpacking: int = 0) -> dict:
+        """What the Downloads page's top shows: the speeds, their last two minutes, and why it is not faster."""
+        s = self.summary()
+        active = [t for t in self.tasks.values() if t.status in ACTIVE]
+        return {**self.activity.snapshot(), "reason": self._why(active, s["waits_until"], unpacking)}
 
     def wake(self) -> None:
         self._wake.set()
@@ -257,13 +323,13 @@ class DownloadManager:
                 self._limit_changed = False
                 self._trim(self._active_count() + slots.browser_running - self.max_concurrent)
             slots.queue_running = self._active_count()
-            if self.outside_hours():
+            if self.waits_for_hours():
                 return                            # nothing starts outside the download hours
             free = self.max_concurrent - slots.queue_running - slots.browser_running - slots.browser_waiting
             if free <= 0:
                 return
-            queued = sorted((t for t in self.tasks.values() if t.status is DownloadStatus.QUEUED
-                             and t.id not in self._jobs), key=lambda t: (-t.priority, t.id))
+            queued = queue_order.in_order(t for t in self.tasks.values() if t.status is DownloadStatus.QUEUED
+                                          and t.id not in self._jobs)
             for task in queued[:free]:
                 self._start(task)
             slots.queue_running = self._active_count()
@@ -661,6 +727,33 @@ class DownloadManager:
         self.wake()
         return task.snapshot()
 
+    def _unfinished(self) -> list[DownloadTask]:
+        return [t for t in self.tasks.values() if not t.status.is_finished]
+
+    async def move(self, task_id: int, to: int) -> dict:
+        """Give a download another place in the list (0: first). What is running keeps running; the order says what
+        starts next."""
+        task = self._get(task_id)
+        if task.status.is_finished:
+            raise DownloadCommandError("This download has already finished.")
+        for t in queue_order.move(self._unfinished(), task, int(to)):
+            self._persist(t, force=True)
+            self._publish(t, force=True)
+        self.wake()
+        return task.snapshot()
+
+    async def first(self, task_id: int) -> dict:
+        """ "Do this first": to the top of the list, and started now — the last one running makes room for it."""
+        task = self._get(task_id)
+        await self.move(task_id, 0)
+        if task.status is DownloadStatus.PAUSED:
+            await self.resume(task_id)
+        if task.status is DownloadStatus.QUEUED and not self.waits_for_hours():
+            with self.slots.lock:
+                self._trim(self._active_count() + self.slots.browser_running + 1 - self.max_concurrent)
+        self.wake()
+        return task.snapshot()
+
     async def set_files(self, task_id: int, selected: list[int] | None) -> dict:
         task = self._get(task_id)
         if task.kind is not DownloadKind.TORRENT:
@@ -708,6 +801,10 @@ class DownloadManager:
     def snapshot_all(self) -> list[dict]:
         return [t.snapshot() for t in sorted(self.tasks.values(), key=lambda t: t.id)]
 
+    def order(self) -> list[int]:
+        """The unfinished downloads, first to last."""
+        return [t.id for t in queue_order.in_order(self._unfinished())]
+
     def summary(self) -> dict:
         active = [t for t in self.tasks.values() if t.status in ACTIVE]
         pending = active + [t for t in self.tasks.values() if t.status is DownloadStatus.QUEUED]
@@ -721,7 +818,7 @@ class DownloadManager:
                 "progress": done / total if total else None,
                 "eta": (total - done) / speed if total and speed > 0 else None,
                 # downloads wait for the download hours (Settings → Advanced settings → Downloads)
-                "waits_until": self.settings.settings.download_from if pending and self.outside_hours() else None,
+                "waits_until": self.settings.settings.download_from if pending and self.waits_for_hours() else None,
                 "limited_for_game": bool(self._playing and getattr(self.settings.settings,
                                                                    "play_speed_limit_kbps", 0))}
 

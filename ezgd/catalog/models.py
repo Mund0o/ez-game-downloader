@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from ezgd.catalog import english
 from ezgd.catalog.normalize import dedup_key
 
 
@@ -129,7 +130,7 @@ class Game:
     def from_row(cls, row) -> "Game":
         r = dict(row)
         methods = r.get("download_methods")
-        return cls(
+        return english.tidy(cls(
             source=r["source"], source_game_id=r["source_game_id"], title=r["title"], url=r["url"],
             raw_title=r.get("raw_title"), cover_url=r.get("cover_url"), description=r.get("description"),
             genres=json.loads(r.get("genres") or "[]"), platforms=json.loads(r.get("platforms") or "[]"),
@@ -140,7 +141,7 @@ class Game:
             extra=json.loads(r.get("extra") or "{}"), published_at=r.get("published_at"),
             updated_at=r.get("updated_at"), details_checked_at=r.get("details_checked_at"),
             cached_at=r.get("cached_at") or time.time(),
-        )
+        ))
 
     def merge_listing(self, newer: "Game") -> "Game":
         """Combine a fresh listing record with cached details (details are kept)."""

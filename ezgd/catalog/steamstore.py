@@ -6,6 +6,7 @@ for big artwork (portrait capsule, hero banner) in the Library and couch mode.
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 from urllib.parse import quote
@@ -92,6 +93,26 @@ async def items(client, appids: list[int]) -> dict[int, dict]:
             "early_access": bool(rel.get("is_early_access")),
             "controller": controller_support(it.get("categories")),
         }
+    return out
+
+
+async def descriptions(client, appids: list[int]) -> dict[int, str]:
+    """{appid: the short text at the top of its store page, in English}"""
+    payload = {"ids": [{"appid": int(a)} for a in appids][:50],
+               "context": {"language": "english", "country_code": "US"}, "data_request": {"include_basic_info": True}}
+    res = await client.fetch(ITEMS.format(payload=quote(json.dumps(payload, separators=(",", ":")))),
+                             max_bytes=2 * 1024 * 1024, headers={"Accept": "application/json"})
+    if res.status != 200:
+        raise RuntimeError(f"Steam answered HTTP {res.status}")
+    try:
+        data = json.loads(res.content).get("response", {}).get("store_items") or []
+    except (ValueError, AttributeError):
+        data = []
+    out = {}
+    for it in data:
+        text = ((it.get("basic_info") or {}).get("short_description") if isinstance(it, dict) else None) or ""
+        if text and isinstance(it.get("appid"), int):
+            out[it["appid"]] = " ".join(html.unescape(text).split())
     return out
 
 

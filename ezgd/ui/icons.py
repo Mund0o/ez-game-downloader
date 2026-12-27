@@ -94,6 +94,18 @@ def _draw(name: str, p: QPainter, c: str) -> None:
         p.setBrush(QColor(c))
         for x in (6, 12, 18):
             p.drawEllipse(QPointF(x, 12), 1.5, 1.5)
+    elif name in ("up", "down"):
+        d = 3.5 if name == "up" else -3.5
+        p.drawPolyline([QPointF(6, 12 + d / 2), QPointF(12, 12 - d * 1.2), QPointF(18, 12 + d / 2)])
+    elif name in ("back", "next"):
+        d = 3.5 if name == "back" else -3.5
+        p.drawPolyline([QPointF(12 + d * 0.8, 5.5), QPointF(12 - d, 12), QPointF(12 + d * 0.8, 18.5)])
+    elif name == "sliders":
+        for y, x in ((7, 15), (12, 9), (17, 14)):
+            p.drawLine(QPointF(4, y), QPointF(20, y))
+            p.setBrush(QColor(c))
+            p.drawEllipse(QPointF(x, y), 2, 2)
+            p.setBrush(Qt.NoBrush)
     elif name == "check":
         path = QPainterPath(QPointF(5, 12.5)); path.lineTo(10, 17.5); path.lineTo(19, 7); p.drawPath(path)
     elif name == "warning":
@@ -189,8 +201,9 @@ def _draw(name: str, p: QPainter, c: str) -> None:
 
 
 @lru_cache(maxsize=256)
-def icon(name: str, color: str = "#c9cfdd", size: int = 24) -> QIcon:
-    pm = QPixmap(size * 2, size * 2)
+def icon(name: str, color: str = "#c9cfdd", size: int = 24, gap: int = 0) -> QIcon:
+    """``gap``: empty px on its right, between it and a button's text."""
+    pm = QPixmap((size + gap) * 2, size * 2)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)

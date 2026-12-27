@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from ezgd.sources.base import ManualActionRequired
+from ezgd.ui.wishes import Wishes
 from ezgd.ui import theme
 from ezgd.ui.dialogs.download_options import DownloadOptionsDialog
 from ezgd.ui.dialogs.misc import AddDownloadDialog, ConfirmLaunchDialog, ReportDialog, open_folder, open_url
@@ -34,35 +35,58 @@ class Actions(QObject):
         self.settings = settings
         self.installed_keys: set[str] = set()
         self._told_in_steam: set[int] = set()
+        self.wishes = Wishes(self)                  # the hearts on game cards
 
     # ------------------------------------------------------------ downloads
+    def _download_values(self, parent: QWidget, prep: dict, ask: bool) -> dict | None:
+        """The folder, files and extraction for a download: the usual ones, without a window, unless the user asked
+        for the options or there is something to decide. None: cancelled."""
+        dlg = DownloadOptionsDialog(prep, self.settings, parent)
+        try:
+            if (ask or dlg.must_ask()) and dlg.exec() != DownloadOptionsDialog.Accepted:
+                return None
+            return dlg.values()
+        finally:
+            dlg.deleteLater()
+
     def start_download(self, parent: QWidget, game_id: str, method_index: int, on_done=None,
-                       on_manual=None) -> None:
+                       on_manual=None, ask: bool = False, on_stop=None) -> None:
+        """``on_manual(reason, url)``: the link turned out to need a browser; true when the caller opened one.
+        ``on_stop()``: it ended without a download (cancelled, or an error the user has been told about)."""
         self.toasts.show("Preparing download…", "Fetching the download reference from the source.")
+        stop = on_stop or (lambda: None)
 
         def prepared(prep: dict) -> None:
-            dlg = DownloadOptionsDialog(prep, self.settings, parent)
-            if dlg.exec() != DownloadOptionsDialog.Accepted:
+            v = self._download_values(parent, prep, ask)
+            if v is None:
+                stop()
                 return
-            v = dlg.values()
             self.bridge.call(self.core.start_prepared(prep["token"], v["dest_dir"], selected_files=v["selected_files"],
                                                       auto_extract=v["auto_extract"], extract_dest=v["extract_dest"]),
-                             lambda snap: self._added(snap, on_done), lambda e: self.fail("Could not start", e))
+                             lambda snap: self._added(snap, on_done, v["dest_dir"]),
+                             lambda e: (self.fail("Could not start", e), stop()))
 
         def failed(err: BaseException) -> None:
+            stop()
             if isinstance(err, ManualActionRequired):
-                if on_manual:
-                    on_manual()               # e.g. re-render the game page: the method is now browser-only
-                self.manual(parent, str(err), err.url)
+                if not (on_manual and on_manual(str(err), err.url)):
+                    self.manual(parent, str(err), err.url)
             else:
                 self.fail("Could not prepare the download", err)
         self.bridge.call(self.core.prepare_download(game_id, method_index), prepared, failed, owner=parent)
 
-    def start_download_set(self, parent: QWidget, game_id: str, indices: list[int], label_text: str) -> None:
-        """All parts of a multi-part archive: confirm the options once, then queue every part with them."""
+    def start_download_set(self, parent: QWidget, game_id: str, indices: list[int], label_text: str,
+                           on_done=None, ask: bool = False, total: int | None = None, on_stop=None) -> None:
+        """All parts of a multi-part archive: the options are settled once, then every part is queued with them.
+        ``total``: the size of all parts together, so the room is checked for all of them."""
         if not indices:
             return
         self.toasts.show("Preparing download…", f"{label_text}: {len(indices)} parts.")
+
+        def failed(title: str, err: BaseException) -> None:
+            self.fail(title, err)
+            if on_stop:
+                on_stop()
 
         def queue_rest(v: dict, rest: list[int], queued: list[dict]) -> None:
             if not rest:
@@ -70,30 +94,38 @@ class Actions(QObject):
                                                      "part has downloaded.", "success")
                 for s in queued:
                     self.download_added.emit(s)
+                if on_done:
+                    on_done(queued)
                 return
 
             def prepared(prep: dict) -> None:
                 self.bridge.call(self.core.start_prepared(prep["token"], v["dest_dir"], auto_extract=v["auto_extract"],
                                                           extract_dest=v["extract_dest"]),
                                  lambda snap: queue_rest(v, rest[1:], queued + [snap]),
-                                 lambda e: self.fail(f"Could not queue part {len(queued) + 1}", e))
+                                 lambda e: failed(f"Could not queue part {len(queued) + 1}", e))
             self.bridge.call(self.core.prepare_download(game_id, rest[0]), prepared,
-                             lambda e: self.fail(f"Could not prepare part {len(queued) + 1}", e))
+                             lambda e: failed(f"Could not prepare part {len(queued) + 1}", e))
 
         def first(prep: dict) -> None:
-            dlg = DownloadOptionsDialog(prep, self.settings, parent)
-            if dlg.exec() != DownloadOptionsDialog.Accepted:
+            if total:
+                size = prep.get("size")
+                prep = dict(prep, size=total)
+                if size and prep.get("install_size") and prep.get("install_size_guessed"):
+                    prep["install_size"] = int(prep["install_size"] / size * total)    # (guessed from one part)
+            v = self._download_values(parent, prep, ask)
+            if v is None:
+                if on_stop:
+                    on_stop()
                 return
-            v = dlg.values()
             self.bridge.call(self.core.start_prepared(prep["token"], v["dest_dir"], selected_files=v["selected_files"],
                                                       auto_extract=v["auto_extract"], extract_dest=v["extract_dest"]),
                              lambda snap: queue_rest(v, indices[1:], [snap]),
-                             lambda e: self.fail("Could not start", e))
+                             lambda e: failed("Could not start", e))
         self.bridge.call(self.core.prepare_download(game_id, indices[0]), first,
-                         lambda e: self.fail("Could not prepare the download", e), owner=parent)
+                         lambda e: failed("Could not prepare the download", e), owner=parent)
 
-    def _added(self, snap: dict, on_done) -> None:
-        self.toasts.show("Added to downloads", snap["title"], "success")
+    def _added(self, snap: dict, on_done, folder: str = "") -> None:
+        self.toasts.show("Added to downloads", snap["title"] + (f" goes into {folder}" if folder else ""), "success")
         self.download_added.emit(snap)
         if on_done:
             on_done(snap)

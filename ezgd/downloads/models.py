@@ -93,6 +93,9 @@ class DownloadTask:
     seeds: int = 0
     files: list[TorrentFile] = field(default_factory=list)
     hash_failures: int = 0
+    moved: int = 0                      # bytes that came in since the app was opened, and the seconds it took
+    seconds: float = 0.0
+    fastest: float = 0.0
     resumable: bool | None = None       # http: the host can continue a stopped download (None: not known yet)
 
     PERSISTED = ("kind", "title", "game_id", "source", "source_url", "uri", "referer", "dest_dir",
@@ -144,6 +147,7 @@ class DownloadTask:
         d.update(id=self.id, kind=str(self.kind), status=str(self.status),
                  verification=str(self.verification), progress=self.progress, speed=self.speed,
                  upload_speed=self.upload_speed, eta=self.eta, peers=self.peers, seeds=self.seeds,
-                 hash_failures=self.hash_failures,
+                 hash_failures=self.hash_failures, resumable=self.resumable, fastest=self.fastest,
+                 average=self.moved / self.seconds if self.seconds >= 3 else 0.0,
                  files=[f.__dict__.copy() for f in self.files])
         return d

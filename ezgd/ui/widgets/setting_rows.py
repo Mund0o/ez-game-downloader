@@ -74,6 +74,13 @@ def _arrow(p: QPainter, x: float, y: float, d: int, color: str) -> None:
 class Choice(QComboBox):
     """A list to choose from, with the arrow that says so (the app's style leaves Qt's out)."""
 
+    other = staticmethod(str)              # how a value that is not in the list is written when it is set
+
+    def show_value(self, v) -> None:
+        if self.findData(v) < 0:                        # set in couch mode or by config.toml: not one of the choices
+            self.addItem(self.other(v), v)
+        self.setCurrentIndex(self.findData(v))
+
     def paintEvent(self, e) -> None:                                        # noqa: N802
         super().paintEvent(e)
         p = QPainter(self)
@@ -82,6 +89,34 @@ class Choice(QComboBox):
             p.setOpacity(0.4)
         _arrow(p, self.width() - 16, self.height() / 2, 1, theme.CURRENT.muted)
         p.end()
+
+
+class SpeedLimit(Choice):
+    """One limit for all downloads, direct ones and torrents alike."""
+
+    other = staticmethod(speed_text)
+    MIXED = "Different limits (Advanced)"
+
+    def __init__(self, on_pick):
+        super().__init__()
+        for k in SPEEDS:
+            self.addItem(speed_text(k), k)
+        self.currentIndexChanged.connect(lambda _i: None if self.currentData() is None else on_pick(self.currentData()))
+
+    def show_limits(self, direct: int, torrent: int) -> None:
+        self.blockSignals(True)
+        mixed = self.findText(self.MIXED)
+        if direct != torrent:
+            if mixed < 0:
+                self.addItem(self.MIXED, None)
+                mixed = self.count() - 1
+            self.setCurrentIndex(mixed)
+        else:
+            if mixed >= 0:
+                self.removeItem(mixed)
+            self.show_value(direct)
+        self.blockSignals(False)
+        self.update()
 
 
 class Number(QSpinBox):
@@ -137,7 +172,7 @@ class SettingRow(QFrame):
         lay.setContentsMargins(0, 11, 0, 11)
         lay.setSpacing(8 if wide else 18)
         self.title = label(title, "setting", wrap=True)
-        self.text = label(text, "small", wrap=True)
+        self.text = label(self._plain(text), "small", wrap=True)
         if title or text:
             left = QVBoxLayout()
             left.setSpacing(3)
@@ -155,8 +190,13 @@ class SettingRow(QFrame):
             self.setCursor(Qt.PointingHandCursor)
 
     def set_text(self, text: str) -> None:
-        self.text.setText(text)
+        self.text.setText(self._plain(text))
         self.text.setVisible(bool(text))
+
+    @staticmethod
+    def _plain(text: str) -> str:
+        """One short line stands without its full stop."""
+        return text[:-1] if text.endswith(".") and text.count(".") == 1 and len(text) < 90 else text
 
     def mousePressEvent(self, e) -> None:                                    # noqa: N802
         if isinstance(self.control, Switch) and e.button() == Qt.LeftButton:

@@ -123,7 +123,7 @@ def test_view_is_remembered(ui, qtbot):  # noqa: F811
 def test_wishlist_badge_and_shortcut_list(ui, qtbot):  # noqa: F811
     win, _core, _ = ui
     win.pages["wishlist"].available_changed.emit(2)
-    assert "2 available" in win.nav_buttons["wishlist"].text()
+    assert "2 available" in win.nav_buttons["wishlist"].accessibleName()
     win.pages["wishlist"].available_changed.emit(0)
     assert win.nav_buttons["wishlist"].text().strip() == "Wishlist"
     assert any(k == "Ctrl+N" for k, _ in __import__("ezgd.ui.main_window", fromlist=["SHORTCUTS"]).SHORTCUTS)

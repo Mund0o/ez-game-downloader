@@ -3,6 +3,8 @@ with our overlay on (Shift+Tab is everyone's otherwise: reverse Tab, Steam's ove
 import os
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
@@ -106,6 +108,10 @@ def test_the_game_ids_steams_overlay_runs_under_in_our_games(core, monkeypatch):
         {"SteamGameId": "999", "NOTE": "gameoverlayrenderer"},         # Steam's overlay not preloaded
     )]
     try:
+        for p in procs:                       # (a program that is just being started has no environment for a moment)
+            end = time.monotonic() + 5
+            while not Path(f"/proc/{p.pid}/environ").read_bytes() and time.monotonic() < end:
+                time.sleep(0.01)
         monkeypatch.setattr(lib, "running_ids", lambda: [1, 2])
         monkeypatch.setattr(lib, "game_processes", lambda eid: [p.pid for p in procs[:2]] if eid == 1 else
                             [p.pid for p in procs[2:]] + [999999999])

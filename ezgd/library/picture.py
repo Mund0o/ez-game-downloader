@@ -21,13 +21,14 @@ MENU = re.compile(r"\b(press any (key|button)|press (start|enter|a)\b|new game|c
                   r"main menu|single ?player|multi ?player|campaign|click to (start|continue|play)|"
                   r"tap to start|press .{1,12} to (start|continue))\b", re.I)
 MENU_WEAK = re.compile(r"\b(play|options|settings|quit|exit|credits|extras|online|co-?op)\b", re.I)
-
-
+MENU_QUIT = re.compile(r"\b([qo0]uit|exit)( the)? game\b", re.I)      # (tesseract reads some fonts' Q as O)
 LOADING = re.compile(r"\b(?:loading(?:\s+(?:game|level|world|map|save|assets))?|please wait|compiling shaders)\b", re.I)
 
 
 def menu_visible(text):
-    return bool(MENU.search(text)) or len({m.group().lower() for m in MENU_WEAK.finditer(text)}) >= 3
+    weak = {m.group().lower() for m in MENU_WEAK.finditer(text)}
+    # "Quit game" next to the settings is a menu; alone it is not (an error's screen offers it too)
+    return bool(MENU.search(text)) or len(weak) >= 3 or bool(MENU_QUIT.search(text) and weak & {"settings", "options"})
 
 
 @dataclass

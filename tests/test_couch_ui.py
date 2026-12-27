@@ -897,8 +897,8 @@ def test_a_torrent_from_the_couch_browser_shows_once_on_the_desktop(ui, qtbot, s
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)
     win.navigate("downloads")
     qtbot.wait(200)
-    assert [r.snap["title"] for _i, r in page.rows.values()] == ["T Game"] and not page.browser_rows
-    item, row = next(iter(page.rows.values()))
+    assert [r.snap["title"] for r in page.rows.values()] == ["T Game"] and not page.browser_rows
+    row = next(iter(page.rows.values()))
     qtbot.waitUntil(lambda: row.height() >= row.sizeHint().height(), timeout=3000)   # (not squashed)
 
 
