@@ -127,20 +127,26 @@ def test_scrolling_the_page_never_changes_a_setting(page, qtbot):
     assert page.core.settings.as_dict() == before
 
 
-def test_a_short_page_first_the_rest_behind_advanced(page, qtbot):
-    assert page.views.currentIndex() == 0 and not page.back_btn.isVisibleTo(page)
-    assert len(page.simple) + 4 <= 12                                 # (short enough to take in at a glance)
-    qtbot.mouseClick(page.more_btn, Qt.LeftButton)
-    assert page.views.currentIndex() == 1 and page.back_btn.isVisibleTo(page)
+def test_one_page_with_the_everyday_settings_first(page, qtbot):
+    everyday = [s for s in page._first if s.isVisibleTo(page)]
+    assert len(everyday) == 3 and len(page.simple) + 4 <= 12          # (short enough to take in at a glance)
+    assert not any(s.isVisibleTo(page) for s in page._sections)       # every topic closed
     seen = []
-    for key, title, _ic in PLACES:                                    # one topic at a time, and every card is on one
+    for key, title, _ic in PLACES:                                    # one topic at a time, in place, every setting in one
         page.nav_buttons[key].click()
         shown = [s for s in page._sections if s.isVisibleTo(page)]
-        assert shown and {s.place for s in shown} == {title}
-        seen += shown
-    assert len(seen) == len(page._sections)
-    page.back_btn.click()
-    assert page.views.currentIndex() == 0
+        assert shown and {s.place for s in shown} == {title} and everyday[0].isVisibleTo(page)
+        seen += [r for s in shown for r in s.rows if r.isVisibleTo(page)]
+    assert set(seen) == {r for s in page._sections for r in s.rows} - page._twice     # nothing is on the page twice
+    page.nav_buttons[PLACES[-1][0]].click()                           # a second click closes it
+    assert page.place is None and not any(s.isVisibleTo(page) for s in page._sections)
+
+
+def test_an_opened_topic_comes_into_view(page, qtbot):
+    page.win.resize(1100, 700)
+    page.show_advanced("couch")
+    line = page.topics["couch"].line
+    qtbot.waitUntil(lambda: 0 <= line.mapTo(page.view.viewport(), QPoint(0, 0)).y() < 200, timeout=3000)
 
 
 def test_find_reaches_settings_from_the_short_page(page):
@@ -151,7 +157,7 @@ def test_find_reaches_settings_from_the_short_page(page):
         assert not page.rows["max_concurrent_downloads"].isVisibleTo(page), words
         assert not page.rows["http_max_retries"].isVisibleTo(page) or key == "http_max_retries", words
         page.find.clear()
-        assert page.views.currentIndex() == 0
+        assert page._first[0].isVisibleTo(page) and not page.rows[key].isVisibleTo(page)
 
 
 def test_one_speed_limit_for_everything_on_the_short_page(page, qtbot):

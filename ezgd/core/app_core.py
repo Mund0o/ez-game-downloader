@@ -32,6 +32,7 @@ from ezgd.core.play_watch import PlayWatch
 from ezgd.core.settings import SettingsStore, download_folder
 from ezgd.core.sharing import SharedFixes
 from ezgd.core.download_facts import DownloadFacts
+from ezgd.core.download_list import DownloadList
 from ezgd.core.in_english import InEnglish
 from ezgd.core.when_done import WhenDone
 from ezgd.database.db import Database
@@ -120,6 +121,7 @@ class AppCore:
         self.play = PlayWatch(self)
         self.when_done = WhenDone(self)
         self.download_facts = DownloadFacts(self)
+        self.download_list = DownloadList(self)
         self.english = InEnglish(self)
         self.db: Database | None = None
         self.started = False

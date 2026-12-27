@@ -67,6 +67,7 @@ class DownloadManager:
         self.client = client
         self.on_completed = on_completed
         self.log_event = log_event or (lambda *a: None)
+        self.finishing: set[int] = set()          # downloaded, now being put into the Library
         self.tasks: dict[int, DownloadTask] = {}
         self._jobs: dict[int, asyncio.Task] = {}
         self._post_jobs: set[asyncio.Task] = set()
@@ -443,10 +444,13 @@ class DownloadManager:
         self.emit("notify", ("Download finished", task.title))
         self.log_event("info", "download", f"Completed: {task.title}", str(task.id))
         if self.on_completed:
+            self.finishing.add(task.id)
             try:
                 await self.on_completed(task, content)
             except Exception:
                 log.exception("post-processing failed for download %s", task.id)
+            finally:
+                self.finishing.discard(task.id)
             self._persist(task, force=True)       # (a part's file may have been given its proper name)
         self.wake()
 

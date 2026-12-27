@@ -107,6 +107,7 @@ QPushButton#winClose:pressed {{ background: {_shift(p.danger, 0.85)}; }}
 QLabel {{ background: transparent; }}
 QLabel[role="title"] {{ font-size: 19pt; font-weight: 700; }}
 QLabel[role="h2"] {{ font-size: 13pt; font-weight: 700; }}
+QLabel[role="h3"] {{ font-size: 10.5pt; font-weight: 700; color: {p.muted}; }}
 QLabel[role="number"] {{ font-size: 18pt; font-weight: 700; }}
 QLabel[role="muted"] {{ color: {p.muted}; }}
 QLabel[role="small"] {{ color: {p.muted}; font-size: 9.2pt; }}
@@ -163,10 +164,9 @@ QPushButton#nav {{ text-align: left; padding: 11px 14px; border: none; border-ra
     color: {p.muted}; font-size: 10.5pt; font-weight: 600; }}
 QPushButton#nav:hover {{ background: {p.bg3}; color: {p.text}; }}
 QPushButton#nav:checked {{ background: {sel}; color: white; }}
-QPushButton#settingsNav {{ text-align: left; padding: 9px 12px; border: none; border-radius: 9px;
-    background: transparent; color: {p.muted}; font-weight: 600; }}
-QPushButton#settingsNav:hover, QPushButton#settingsNav:focus {{ background: {p.bg3}; color: {p.text}; }}
-QPushButton#settingsNav:checked {{ background: {p.bg3}; color: {p.text}; border-left: 3px solid {p.accent}; }}
+QPushButton#topic {{ background: transparent; border: none; border-radius: 8px; padding: 0; }}
+QPushButton#topic:hover, QPushButton#topic:focus {{ background: {p.bg3}; }}
+QPushButton#topic .QLabel {{ background: transparent; }}
 QPushButton#couch {{ text-align: left; padding: 11px 14px; border-radius: 12px; color: white; font-size: 10.5pt;
     font-weight: 700; border: 1px solid {p.accent}; background: {p.accent}; }}
 QPushButton#couch:hover {{ background: {p.accent_hover}; }}

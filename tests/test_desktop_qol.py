@@ -148,7 +148,7 @@ def test_find_a_setting(ui, qtbot):  # noqa: F811
     page.find.setText("qqqzzzx")
     assert not any(s.isVisibleTo(page) for s in page._sections) and page.no_match.isVisibleTo(page)
     page.find.clear()
-    assert page.simple_view.isVisibleTo(page) and not page.no_match.isVisibleTo(page)      # the short page again
+    assert page._first[0].isVisibleTo(page) and not page.no_match.isVisibleTo(page)      # the short page again
 
 
 def test_closing_the_window_ends_the_app_whatever_couch_mode_left(ui, qtbot, monkeypatch):  # noqa: F811

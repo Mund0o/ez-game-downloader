@@ -1,15 +1,16 @@
-"""Settings: a short page of what most people ever change, and everything else behind "Advanced settings" (one topic
-at a time). Find a setting looks through all of it. Every change is saved immediately and applied live."""
+"""Settings: one page. What most people ever change comes first; everything else is below it under "Advanced settings",
+where each topic opens in place. Find a setting looks through all of it. Every change is saved immediately and applied
+live."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
                                QInputDialog, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider,
-                               QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from ezgd.platform import IS_WINDOWS
 from ezgd.core.fsutil import format_bytes
@@ -18,14 +19,21 @@ from ezgd.platform import ez_proton
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import EventsDialog, open_folder
 from ezgd.ui.icons import icon
-from ezgd.ui.widgets.common import FlowLayout, being_typed, button, label, relative_time
+from ezgd.ui.widgets.common import being_typed, button, card, label, relative_time
 from ezgd.ui.widgets.page_head import GAP, SIDE, PageHead, SearchBox
 from ezgd.ui.widgets.setting_rows import Choice, NoWheel, Number, Section, SettingRow, SpeedLimit, Switch, speed_text
+from ezgd.ui.widgets.setting_topic import Topic
 
 PLACES = [("downloads", "Downloads", "download"), ("torrents", "Torrents", "magnet"),
           ("sources", "Game sources", "search"), ("playing", "Playing", "gamepad"),
           ("saves", "Updates & saves", "save"), ("fixing", "Fixing games", "wrench"),
           ("look", "Look & window", "star"), ("couch", "Couch mode", "tv"), ("app", "App & maintenance", "settings")]
+ABOUT = {"downloads": "Folders, speed, download hours, unpacking", "torrents": "Speed, sharing, connections",
+         "sources": "Which sites are used, your own sites, ad blocking",
+         "playing": "Controllers and overlay" if IS_WINDOWS else "Controllers, overlay, Steam, Proton",
+         "saves": "Game updates, where saves are backed up", "fixing": "Finding problems, fixes from other players",
+         "look": "Background, picture size, GPU acceleration", "couch": "Screen, intro, sounds",
+         "app": "App updates, database backup, logs"}
 # a setting that does nothing while another one is off (or not at a value): greyed out then
 NEEDS = {
     "download_from": ("download_hours", bool),
@@ -66,8 +74,7 @@ class SettingsPage(QWidget):
         self._loading = False
         self._no_wheel = NoWheel(self)
         self._play_limit = 5120                          # KB/s while a game runs, when that is switched on
-        self.advanced = False
-        self.place = PLACES[0][0]
+        self.place: str | None = None                    # the topic that is open
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -75,82 +82,43 @@ class SettingsPage(QWidget):
         self.title = head.title
         self.find = head.add(SearchBox("Find a setting, like speed or folder"), 1)
         self.find.textChanged.connect(self._filter)
-        self.back_btn = head.add(button("Simple settings", "back", on_click=self.show_simple))
-        self.back_btn.setFixedHeight(44)
         outer.addWidget(head)
-        self.views = QStackedWidget()
-        outer.addWidget(self.views, 1)
-        self._sections: list[Section] = []
-        self.simple_view, self.columns = self._two_columns()
-        self.views.addWidget(self.simple_view)
-        adv = QWidget()
-        al = QHBoxLayout(adv)
-        al.setContentsMargins(SIDE, 0, 0, 0)
-        al.setSpacing(0)
-        self.nav = QWidget()
-        self.nav.setFixedWidth(178)
-        nl = QVBoxLayout(self.nav)
-        nl.setContentsMargins(0, 4, 0, 0)
-        nl.setSpacing(3)
-        self.nav_group = QButtonGroup(self)
-        self.nav_buttons: dict[str, QPushButton] = {}
-        for key, text, ic in PLACES:
-            b = QPushButton("  " + text.replace("&", "&&"))
-            b.setObjectName("settingsNav")
-            b.setCheckable(True)
-            b.setIcon(icon(ic, theme.CURRENT.muted))
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, k=key: self.show_advanced(k))
-            self.nav_group.addButton(b)
-            self.nav_buttons[key] = b
-            nl.addWidget(b)
-        nl.addStretch(1)
-        al.addWidget(self.nav)
-        self.advanced_view, self.lay = self._scroll(left=18)
-        al.addWidget(self.advanced_view, 1)
-        self.views.addWidget(adv)
+        self.view, self.lay = self._scroll()
+        outer.addWidget(self.view, 1)
+        self._sections: list[Section] = []               # the ones inside the topics
+        self._first: list[Section] = []                  # the everyday ones
         self.no_match = label("No setting matches that.", "muted")
         self.no_match.hide()
         self.lay.addWidget(self.no_match)
         self._app_update: dict = {}
         self._build_simple()
+        self.more, ml = card(margins=(20, 16, 20, 8), spacing=0)
+        self.more_head = label("Advanced settings", "h2")
+        ml.addWidget(self.more_head)
+        ml.addSpacing(6)
+        self.topics: dict[str, Topic] = {}
+        self.nav_buttons: dict[str, QPushButton] = {}
+        for key, text, ic in PLACES:
+            t = self.topics[key] = Topic(text, ABOUT[key], ic, first=not self.topics)
+            t.line.clicked.connect(lambda _=False, k=key: self.show_simple() if self.place == k else self.show_advanced(k))
+            self.nav_buttons[key] = t.line
+            ml.addWidget(t)
+        self.lay.addWidget(self.more)
         self._build()
         self.lay.addStretch(1)
         self._ask_core()
         self.show_simple()
 
-    def _two_columns(self) -> tuple[QScrollArea, list[QVBoxLayout]]:
-        """The short page: two columns next to each other, under each other in a small window."""
-        area = QScrollArea()
-        area.setWidgetResizable(True)
-        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        body = QWidget()
-        self._pair = QBoxLayout(QBoxLayout.LeftToRight, body)
-        self._pair.setContentsMargins(SIDE, 0, SIDE, 20)
-        self._pair.setSpacing(GAP)
-        cols = []
-        for _ in range(2):
-            col = QVBoxLayout()
-            col.setSpacing(GAP)
-            self._pair.addLayout(col, 1)
-            cols.append(col)
-        area.setWidget(body)
-        return area, cols
-
-    def resizeEvent(self, e) -> None:                                            # noqa: N802
-        super().resizeEvent(e)
-        self._pair.setDirection(QBoxLayout.LeftToRight if self.width() >= 880 else QBoxLayout.TopToBottom)
-
     @staticmethod
-    def _scroll(left: int = SIDE) -> tuple[QScrollArea, QVBoxLayout]:
+    def _scroll() -> tuple[QScrollArea, QVBoxLayout]:
         area = QScrollArea()
         area.setWidgetResizable(True)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body = QWidget()
         side = QHBoxLayout(body)                         # (rows stay readable on a wide window)
-        side.setContentsMargins(left, 0, SIDE, 20)
+        side.setContentsMargins(SIDE, 0, SIDE, 20)
         col = QWidget()
-        col.setMaximumWidth(860)
+        col.setMaximumWidth(1180)
         lay = QVBoxLayout(col)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(GAP)
@@ -159,37 +127,49 @@ class SettingsPage(QWidget):
         area.setWidget(body)
         return area, lay
 
-    # -------------------------------------------------------- simple / advanced
+    # -------------------------------------------------------------- what is shown
     def show_simple(self) -> None:
-        self.advanced = False
+        """Every topic closed."""
+        self.place = None
         self._show_view()
 
-    def show_advanced(self, place: str | None = None) -> None:
-        self.advanced = True
-        self.place = place or self.place
+    def show_advanced(self, place: str) -> None:
+        """This topic open, the others closed, and its line at the top of the window."""
+        self.place = place
         self._show_view()
-        self.advanced_view.verticalScrollBar().setValue(0)
+        QTimer.singleShot(0, self, self._to_topic)
+
+    def _to_topic(self) -> None:
+        if self.place is None or self.find.text().strip():
+            return
+        self.view.widget().layout().activate()
+        line = self.topics[self.place].line
+        self.view.verticalScrollBar().setValue(line.mapTo(self.view.widget(), QPoint(0, 0)).y() - 8)
 
     def _show_view(self) -> None:
-        """The short page, one Advanced topic, or — while something is typed in Find — every setting that matches."""
+        """The page with at most one topic open, or — while something is typed in Find — every setting that matches."""
         words = self.find.text().casefold().split()
-        self.views.setCurrentIndex(1 if words or self.advanced else 0)
-        self.nav.setVisible(not words)
-        self.back_btn.setVisible(self.advanced and not words)
-        self.title.setText("Search results" if words else "Advanced settings" if self.advanced else "Settings")
-        self.nav_buttons[self.place].setChecked(True)
+        self.title.setText("Search results" if words else "Settings")
+        for s in self._first:
+            s.setVisible(not words)
+        self.more_head.setVisible(not words)
         found = False
-        names = {k: t for k, t, _i in PLACES}
-        for s in self._sections:
-            ok = s.narrow(words)
-            s.setVisible(ok if words else s.place == names[self.place])
-            s.place_label.setVisible(bool(words))
-            found |= ok
+        for key, topic in self.topics.items():
+            hits = False
+            for s in (x for x in self._sections if x.topic == key):
+                ok = s.narrow(words, () if words else self._twice)
+                s.setVisible(ok)
+                s.place_label.setVisible(bool(words))
+                hits |= ok
+            topic.show_as(key == self.place and not words, bool(words))
+            topic.setVisible(hits or not words)
+            found |= hits
+        self.more.setVisible(found or not words)
         self.no_match.setVisible(bool(words) and not found)
 
     def _filter(self, _text: str) -> None:
         self._show_view()
-        self.advanced_view.verticalScrollBar().setValue(0)
+        self.view.verticalScrollBar().setValue(0)
 
     # -------------------------------------------------------------- saving
     def _save(self, key: str, value) -> None:
@@ -250,14 +230,16 @@ class SettingsPage(QWidget):
 
     # ---------------------------------------------------------- building rows
     def _section(self, place: str, title: str, text: str = "") -> Section:
-        s = Section(title, text, dict((k, t) for k, t, _i in PLACES)[place])
-        self.lay.addWidget(s)
+        s = Section(title, text, dict((k, t) for k, t, _i in PLACES)[place], framed=False)
+        s.topic = place
+        self.topics[place].lay.addWidget(s)
         self._sections.append(s)
         return s
 
-    def _simple_section(self, title: str, column: int, text: str = "") -> Section:
-        s = Section(title, text)
-        self.columns[column].addWidget(s)
+    def _simple_section(self, title: str) -> Section:
+        s = Section(title)
+        self.lay.addWidget(s)
+        self._first.append(s)
         return s
 
     def _calm(self, w: QWidget) -> QWidget:
@@ -374,7 +356,7 @@ class SettingsPage(QWidget):
 
     # ------------------------------------------------------------ the short page
     def _build_simple(self) -> None:
-        s = self._simple_section("Downloads", 0)
+        s = self._simple_section("Downloads")
         self._folder(s, "install_dir", "Where games are saved", " ", simple=True)
         self.folder_info = s.rows[-1]
         self._combo(s, "max_concurrent_downloads", "Downloads at the same time",
@@ -397,7 +379,7 @@ class SettingsPage(QWidget):
             self.night_from, label("to", "muted"), self.night_to, self.night)))
         self._check(s, "delete_archive_after_extract", "Delete the download once the game is unpacked",
                     "Saves space. Your game is not affected.", simple=True)
-        s = self._simple_section("Games", 1)
+        s = self._simple_section("Games")
         self.updates = self._choice([("auto", "Install them for me"), ("tell", "Just tell me"), ("off", "Don't check")],
                                     self._updates_picked)
         s.add(SettingRow("When a game has an update", "Your saves are backed up first." if not IS_WINDOWS else "",
@@ -406,7 +388,7 @@ class SettingsPage(QWidget):
             self._check(s, "auto_backup_saves", "Back up my saves", "After playing, and before a game is updated or "
                         "removed.", simple=True)
         self._check(s, "confirm_before_launch", "Ask before starting a game", simple=True)
-        s = self._simple_section("App", 1)
+        s = self._simple_section("App")
         self.accent_group_simple = QButtonGroup(self)
         s.add(SettingRow("Colour", "", self._accents(self.accent_group_simple)))
         self._check(s, "notifications_enabled", "Desktop notifications", "When a download finishes or needs you.",
@@ -415,19 +397,8 @@ class SettingsPage(QWidget):
                     "downloads.", simple=True)
         self.version_btn = button("Check for updates", "refresh", on_click=self._version_clicked)
         self.version_row = s.add(SettingRow("App version", "", self.version_btn))
-        s = self._simple_section("Something not working?", 1)
         self.system_row = s.add(SettingRow("System check", "Checking…",
                                            button("Open…", "check", on_click=self._system_check)))
-        s = self._simple_section("Advanced settings", 0, "Everything else, one topic at a time")
-        topics = FlowLayout(spacing=8)
-        for key, text, _ic in PLACES:
-            topics.addWidget(button(text.replace("&", "&&"), on_click=lambda k=key: self.show_advanced(k)))
-        s.lay.addSpacing(8)
-        s.lay.addLayout(topics)
-        s.lay.addSpacing(12)
-        for col in self.columns:
-            col.addStretch(1)
-        self.more_btn = topics.itemAt(0).widget()
 
     def _speed_picked(self, kbps) -> None:
         """One limit for everything: direct downloads and torrents."""
@@ -465,6 +436,8 @@ class SettingsPage(QWidget):
         self._build_look()
         self._build_couch()
         self._build_app()
+        # already on the page above: not shown a second time in the topics (Find a setting does find them there)
+        self._twice = {self.rows[k] for k in self.simple if k in self.rows} | {self.colour_row, self.system_line}
 
     def _build_downloads(self) -> None:
         s = self._section("downloads", "Folders")
@@ -661,7 +634,7 @@ class SettingsPage(QWidget):
     def _build_look(self) -> None:
         s = self._section("look", "Look")
         self.accent_group = QButtonGroup(self)
-        s.add(SettingRow("Colour", "", self._accents(self.accent_group), extra="accent color theme"))
+        self.colour_row = s.add(SettingRow("Colour", "", self._accents(self.accent_group), extra="accent color theme"))
         self._combo(s, "theme_contrast", "Background", [("dark", "Dark"), ("midnight", "Midnight (darker)")])
         self._combo(s, "card_size", "Size of game pictures", [("compact", "Small"), ("comfortable", "Medium"),
                                                               ("large", "Large")], tip="Game cards")
@@ -737,7 +710,7 @@ class SettingsPage(QWidget):
 
         s = self._section("app", "System check", "Tools for unpacking archives and running Windows games.")
         self.system_label = label("Checking…", "small", wrap=True)
-        self._line(s, self.system_label, button("Open system check…", "check", on_click=self._system_check))
+        self.system_line = self._line(s, self.system_label, button("Open system check…", "check", on_click=self._system_check))
 
         s = self._section("app", "Database", "Your settings, downloads and library. Backed up by itself every time "
                                              "the app closes.")

@@ -8,6 +8,7 @@ from ezgd.core.fsutil import format_bytes, format_speed
 
 ACTIVE = {"metadata", "checking", "downloading", "verifying"}
 FINISHED = {"completed", "failed", "cancelled"}
+CLEARED = {"completed", "cancelled"}               # what "Clear finished" takes away (a failed one can be tried again)
 LIVE_BROWSER = {"downloading", "queued", "paused"}
 
 

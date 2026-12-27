@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QHBoxLayout, QMessageB
 from ezgd.core.fsutil import format_bytes
 from ezgd.ui import theme
 from ezgd.ui.dialogs.misc import open_folder
-from ezgd.ui.download_text import ACTIVE, FINISHED, main_download, month_line, short_speed
+from ezgd.ui.download_text import ACTIVE, CLEARED, FINISHED, LIVE_BROWSER, main_download, month_line, short_speed
 from ezgd.ui.icons import icon
 from ezgd.ui.widgets.common import EmptyState, button, card, label
 from ezgd.ui.widgets.download_row import BrowserRow, DownloadRow, FinishedRow
@@ -54,6 +54,7 @@ class DownloadsPage(QWidget):
         self.head = PageHead("Downloads")
         self.summary = self.head.note()
         self.all_btn = self.head.add(button("Pause all", "pause", on_click=self._all))
+        self.cancel_btn = self.head.add(button("Cancel all", "close", on_click=self._cancel_all))
         self.head.add(button("Add download", "plus", "primary", on_click=lambda: self.actions.add_download_dialog(self)))
         outer.addWidget(self.head)
 
@@ -90,6 +91,9 @@ class DownloadsPage(QWidget):
         bar.addStretch(1)
         self.month = label("", "small")
         bar.addWidget(self.month)
+        self.clear_btn = button("Clear finished", variant="ghost", on_click=self._clear_finished,
+                                tooltip="Finished and cancelled downloads leave this list. Your files and games stay.")
+        bar.addWidget(self.clear_btn)
         lay.addLayout(bar)
 
         self.browser_box = QVBoxLayout()           # transfers of the in-app browser: running, or just done
@@ -137,6 +141,7 @@ class DownloadsPage(QWidget):
             else:
                 row.update_snap(s)
         self._show_wanted()
+        self._head_text()
         self.changed.emit()
 
     # -------------------------------------------------------------- settings
@@ -245,7 +250,7 @@ class DownloadsPage(QWidget):
     def _head_text(self) -> None:
         s = self.summary_now
         waiting = [r.snap for r in self.rows.values() if r.snap["status"] not in FINISHED]
-        n = len(waiting) + sum(1 for r in self.browser_rows.values() if r.snap["state"] in ("downloading", "queued", "paused"))
+        n = self._on_the_way()
         parts = [f"{n} on the way" if n else "Nothing on the way"]
         if self.free is not None:
             parts.append(f"{format_bytes(self.free)} free")
@@ -257,10 +262,36 @@ class DownloadsPage(QWidget):
         if self.summary.full_text() != text:
             self.summary.setText(text)
         self.all_btn.setVisible(bool(waiting))
+        self.cancel_btn.setVisible(bool(n))
         resume = bool(waiting) and all(x["status"] == "paused" for x in waiting)
         if self.all_btn.text() != ("Resume all" if resume else "Pause all"):
             self.all_btn.setText("Resume all" if resume else "Pause all")
             self.all_btn.setIcon(icon("play" if resume else "pause", theme.CURRENT.text))
+
+    def _on_the_way(self) -> int:
+        return (sum(1 for r in self.rows.values() if r.snap["status"] not in FINISHED)
+                + sum(1 for r in self.browser_rows.values() if r.snap["state"] in LIVE_BROWSER))
+
+    def _cancel_all(self) -> None:
+        n = self._on_the_way()
+        if not n:
+            return
+        r = QMessageBox.question(self, "Cancel all downloads",
+                                 f"Cancel {'the download' if n == 1 else f'all {n} downloads'}? What was downloaded so far "
+                                 "is deleted. Finished downloads and your games stay.",
+                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return
+        if (m := self.browser()) is not None:
+            m.cancel_running()
+        self.bridge.call(self.bridge.core.download_list.cancel_all(), None,
+                         lambda e: self.actions.fail("Could not cancel them all", e), owner=self)
+
+    def _clear_finished(self) -> None:
+        if (m := self.browser()) is not None:
+            m.clear_finished()
+        self.bridge.call(self.bridge.core.download_list.clear_finished(), None,
+                         lambda e: self.actions.fail("Could not clear the list", e), owner=self)
 
     def _all(self) -> None:
         core = self.bridge.core
@@ -319,6 +350,8 @@ class DownloadsPage(QWidget):
         for n, row in enumerate(done):
             show(row, self._all_finished or n < FINISHED_SHOWN)
         show(self.finished_card, finished)
+        show(self.clear_btn, any(r.snap["status"] in CLEARED for r in self.rows.values())
+             or any(r.snap["state"] in CLEARED for r in self.browser_rows.values()))
         show(self.more_btn, len(done) > FINISHED_SHOWN and not self._all_finished)
         self.more_btn.setText(f"Show all {len(done)}")
         show(self.empty, not any_shown and not finished)

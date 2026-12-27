@@ -216,11 +216,16 @@ class SettingRow(QFrame):
 
 
 class Section(QFrame):
-    """A card of rows under one heading. ``place``: the page it is on, named while search results are shown."""
+    """Rows under one heading, in a card of their own (``framed``) or inside another one. ``place``: the topic it is in,
+    named while search results are shown."""
 
-    def __init__(self, title: str, text: str = "", place: str = ""):
+    topic = ""
+
+    def __init__(self, title: str, text: str = "", place: str = "", framed: bool = True):
         super().__init__()
-        frame, self.lay = card(margins=(20, 16, 20, 8), spacing=0)
+        frame, self.lay = card(margins=(20, 16, 20, 8) if framed else (0, 0, 0, 0), spacing=0)
+        if not framed:
+            frame.setObjectName("plain")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
@@ -231,7 +236,7 @@ class Section(QFrame):
         self.place_label = label(place, "small")
         self.place_label.hide()
         self.lay.addWidget(self.place_label)
-        self.lay.addWidget(label(title, "h2"))
+        self.lay.addWidget(label(title, "h2" if framed else "h3"))
         if text:
             self.lay.addSpacing(3)
             self.lay.addWidget(label(text, "small", wrap=True))
@@ -243,18 +248,18 @@ class Section(QFrame):
         self._lines()
         return row
 
-    def narrow(self, words: list[str]) -> bool:
+    def narrow(self, words: list[str], without=()) -> bool:
         """Show the rows that say these words (the heading's count too, but one must be the row's own); all rows
-        when only the heading says them, or without words. False when nothing is left."""
+        when only the heading says them, or without words. ``without``: rows left out. False when nothing is left."""
         hits = []
         for r in self.rows:
             said = r.says()
             hits.append(any(w in said for w in words) and all(w in said or w in self.head for w in words))
         whole = not any(hits) and all(w in self.head for w in words)
         for r, hit in zip(self.rows, hits):
-            r.setVisible(whole or hit)
+            r.setVisible((whole or hit) and r not in without)
         self._lines()
-        return whole or any(hits)
+        return any(not r.isHidden() for r in self.rows)
 
     def _lines(self) -> None:
         """A thin line between the rows that are shown."""

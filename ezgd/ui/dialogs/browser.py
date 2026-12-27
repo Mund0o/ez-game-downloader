@@ -459,6 +459,10 @@ def _plain_name(name: str) -> str:
     return re.sub(r"\s*\(\d{1,2}\)(?=\.[^.]+$|$)", "", name or "").casefold()
 
 
+def clearable(snap: dict) -> bool:
+    return snap["state"] in ("completed", "cancelled") and snap["library"] not in ("adding", "starting the torrent")
+
+
 class BrowserDownloads(QObject):
     """Owns every in-app browser transfer for the app's lifetime (pop-ups come and go)."""
 
@@ -780,6 +784,16 @@ class BrowserDownloads(QObject):
         if d is not None and d.final is not None:
             del self.items[did]
             self.changed.emit()
+
+    def cancel_running(self) -> None:
+        """The user's "Cancel all": the held ones first, so none starts when another makes room."""
+        for d in sorted((d for d in self.items.values() if d.final is None), key=lambda d: not d.queued):
+            self.cancel(d.id)
+
+    def clear_finished(self) -> None:
+        """Finished and cancelled ones leave the list; the files stay. Not one on its way into the Library."""
+        for did in [i for i, d in self.items.items() if clearable(d.snapshot())]:
+            self.remove(did)
 
     def snapshots(self) -> list[dict]:
         return [d.snapshot() for d in self.items.values()]
