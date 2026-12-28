@@ -123,7 +123,8 @@ def _run(args, paths, log_file, previous_crash) -> int:
 
     from ezgd.ui import gpu
     gpu_start = gpu.apply_at_startup(paths.data, paths.database)    # (before Qt and Chromium start)
-    gpu.configure_browser()
+    gpu.drop_unsafe_flag()
+    browser_gpu = gpu.start_browser(paths.data, paths.database)
     from PySide6.QtCore import QCoreApplication, Qt, QTimer
     from PySide6.QtWidgets import QApplication, QMessageBox
     QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)   # required by QWebEngineView / Wayland GPU sharing
@@ -186,6 +187,10 @@ def _run(args, paths, log_file, previous_crash) -> int:
         QTimer.singleShot(1500, lambda: win.actions.toasts.show(
             "Started without GPU acceleration", "The last start with it did not finish. It is tried again next "
             "time; switch it off in Settings → Advanced settings → Look & window if this repeats.", "warning"))
+    if browser_gpu == "skipped":
+        QTimer.singleShot(1500, lambda: win.actions.toasts.show(
+            "Websites are drawn without the graphics card", "The app did not end well the last time it was used for "
+            "them. It is tried again next time; if this repeats, switch it off in Settings → Look & window.", "warning"))
     from ezgd.core import instance
 
     def bring_to_front() -> None:
@@ -262,6 +267,7 @@ def _run(args, paths, log_file, previous_crash) -> int:
     try:
         from ezgd.ui.dialogs import browser
         browser.shutdown()
+        gpu.browser_ended()
     except Exception:
         log.exception("in-app browser did not shut down cleanly")
     from ezgd.ui import artwork

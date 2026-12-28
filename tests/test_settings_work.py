@@ -398,6 +398,7 @@ def test_limits_on_the_downloads_page_are_saved_once(ui, qtbot):  # noqa: F811
     page = win.pages["downloads"]
     page.concurrency.setCurrentIndex(page.concurrency.findData(5))
     qtbot.waitUntil(lambda: core.settings.get("max_concurrent_downloads") == 5, timeout=5000)
+    qtbot.waitUntil(lambda: bool(seen), timeout=5000)              # (told to the others a moment after it is saved)
     assert seen == [("max_concurrent_downloads", 5)]
     page.limit.setCurrentIndex(page.limit.findData(5120))
     qtbot.waitUntil(lambda: core.settings.get("torrent_download_limit_kbps") == 5120, timeout=5000)

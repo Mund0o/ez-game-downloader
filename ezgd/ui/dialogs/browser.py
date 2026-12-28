@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLineEdit, QMessa
 
 from ezgd.core.fsutil import format_bytes
 from ezgd.net import adblock, filterlists
+from ezgd.ui import gpu
 from ezgd.ui.widgets.common import Banner, button, label
 from ezgd.ui.window_control import OwnAppId
 
@@ -149,6 +150,7 @@ def profile():
     """One in-memory profile per app run: a check passed once is not repeated for every download."""
     global _PROFILE, _PAGES, _INTERCEPTOR
     if _PROFILE is None:
+        gpu.browser_opened()
         _PROFILE = QWebEngineProfile()              # no storage name → off-the-record (memory only)
         _PROFILE.setHttpCacheType(QWebEngineProfile.MemoryHttpCache)
         _PROFILE.setPersistentCookiesPolicy(QWebEngineProfile.NoPersistentCookies)
@@ -826,6 +828,7 @@ class BrowserDownloadDialog(OwnAppId, QDialog):
     """Only for the user's part: the check and the click. Hides itself as soon as a download starts."""
 
     went_away = Signal()            # hidden (a download started) or closed — couch mode comes back then
+    embedded = False                # shown inside the game's window instead of one of its own (see embed)
 
     def __init__(self, actions, game, url: str, host_label: str, parent=None, method_url: str | None = None):
         super().__init__(parent)
@@ -884,7 +887,8 @@ class BrowserDownloadDialog(OwnAppId, QDialog):
         bar.addWidget(self.shield)
         self.shield_count = label("", "small")
         bar.addWidget(self.shield_count)
-        bar.addWidget(button("Cancel", variant="ghost", on_click=self.close))
+        self.cancel_btn = button("Cancel", variant="ghost", on_click=self.close)
+        bar.addWidget(self.cancel_btn)
         lay.addWidget(self._bar_widget)
         self._shield_timer = QTimer(self)
         self._shield_timer.setInterval(1000)
@@ -1384,6 +1388,16 @@ class BrowserDownloadDialog(OwnAppId, QDialog):
             finished = getattr(page, "download_started", None) if self.all_started else None
             QTimer.singleShot(0, page, finished or (lambda: (page.raise_(), page.activateWindow())))
 
+    def embed(self) -> None:
+        """A part of the game's window: that one has the way back, and there is no second window to end up in front."""
+        self.embedded = True
+        self.setWindowFlags(Qt.Widget)
+        self.setAttribute(Qt.WA_Moved)               # (or QDialog would centre itself, away from its place)
+        self.cancel_btn.hide()
+        self.layout().setContentsMargins(20, 8, 20, 14)
+        self._banner.set_text("Do the “I'm not a robot” check if there is one, then click the site's own download button. "
+                              "The app takes over from there.", "info")
+
     def couch_mode(self, zoom: float) -> None:
         """Opened from couch mode: no desktop toolbar (the controller does all of it), pages zoomed for the TV."""
         self._banner.hide()
@@ -1524,6 +1538,13 @@ def open_browser_download(actions, game, url: str, host_label: str, parent, app_
                                 "The in-app browser component (Qt WebEngine) is not part of this build. Use “Open "
                                 "in browser” and then “Import downloaded file…”.")
         return None
+    show_inside = getattr(parent, "show_browser", None)
+    if show_inside is not None:                      # the game's window: hidden, not deleted, when it is closed
+        dlg = BrowserDownloadDialog(actions, game, url, host_label, parent, method_url=method_url)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, False)
+        dlg.embed()
+        show_inside(dlg)
+        return dlg
     # owned by the main window, not the game page: closing the game page must not stop the download
     dlg = BrowserDownloadDialog(actions, game, url, host_label, actions.parent() or parent, method_url=method_url)
     dlg.setAttribute(Qt.WA_DeleteOnClose, False)     # disposed explicitly once its downloads are done

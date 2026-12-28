@@ -116,6 +116,7 @@ class Settings:
     couch_steady_frames: bool = True             # one steady frame rate (no flicker on VRR screens)
     mangohud_live: bool = True                   # MangoHud loaded (hidden) in every game: on/off live from the menu
     gpu_acceleration: bool = False               # couch mode drawn by the GPU; GPU help for the in-app browser
+    browser_gpu: bool = False                    # Linux: websites drawn by the graphics card (see ui/gpu.py)
     couch_gpu: bool = True                       # (no longer used: part of gpu_acceleration since 0.5.3)
     couch_controller_only: bool = True           # couch Store: only games with (full or partial) controller support
     couch_library_sort: str = "title"            # couch Library order: title | recent | added | playtime

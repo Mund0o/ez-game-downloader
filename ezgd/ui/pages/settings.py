@@ -641,9 +641,14 @@ class SettingsPage(QWidget):
         self._check(s, "reduce_motion", "Fewer animations")
         s = self._section("look", "Window and system")
         self._check(s, "gpu_acceleration", "GPU acceleration", "Recommended. Couch mode uses it the next time it "
-                    "opens, the in-app browser after a restart of the app.",
+                    "opens" + (", the in-app browser after a restart of the app." if IS_WINDOWS else "."),
                     "The graphics card draws instead of the processor: smoother, especially at 4K. If the driver has "
                     "a problem with it, the app goes back to the processor by itself.")
+        if not IS_WINDOWS:
+            self._check(s, "browser_gpu", "Use the graphics card for websites", "Smoother pages when a download site "
+                        "opens in the app. Counts from the next start of the app.",
+                        "Off by default: with some graphics drivers it has crashed the app. After a crash the app "
+                        "starts once without it.", extra="gpu browser lag")
         self._check(s, "notifications_enabled", "Desktop notifications", "When a download finishes or fails.")
         self._check(s, "start_with_session", "Start with the computer", "As an icon in the tray.", extra="autostart")
 

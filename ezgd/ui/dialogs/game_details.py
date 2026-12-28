@@ -1,12 +1,12 @@
 """A game's window: one Download button that takes the best link there is. The other links and the small print are
-folded away below it."""
+folded away below it. A site that needs a click opens in here too, below the sites one can always go back to."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QMenu, QScrollArea, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QMenu, QScrollArea, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 from ezgd.catalog import english
 from ezgd.catalog.models import Game, GameGroup
@@ -42,6 +42,10 @@ class GameDetailsDialog(QDialog):
         self.top.setObjectName("plain")
         top = QHBoxLayout(self.top)
         top.setContentsMargins(20, 14, 16, 2)
+        self.back_btn = button("Pick another site", "back", on_click=self.leave_browser)
+        self.back_btn.setAutoDefault(False)
+        self.back_btn.hide()
+        top.addWidget(self.back_btn)
         self.tabs_box = QHBoxLayout()
         self.tabs_box.setSpacing(6)
         top.addLayout(self.tabs_box)
@@ -61,7 +65,10 @@ class GameDetailsDialog(QDialog):
         self.body_lay.setContentsMargins(20, 10, 20, 18)
         self.body_lay.setSpacing(12)
         self.scroll.setWidget(self.body)
-        outer.addWidget(self.scroll, 1)
+        self.pages = QStackedWidget()            # the game, or the site it is downloaded from
+        self.pages.addWidget(self.scroll)
+        outer.addWidget(self.pages, 1)
+        self.web = None                          # the in-app browser while it is shown
         self._linux_info: dict = {}
         self.ways_box: WaysBox | None = None
         self.folds: list[Fold] = []
@@ -81,10 +88,57 @@ class GameDetailsDialog(QDialog):
             b = SourcePill(g.source, theme.source_name(g.source) + (f" {same.index(g) + 1}" if len(same) > 1 else ""), True)
             b.setToolTip(" ".join(x for x in (g.title, g.version) if x))
             b.setChecked(self.current is None or g.id == self.current.id)
-            if len(self.entries) > 1:
-                b.clicked.connect(lambda _=False, g=g: self.load(g))
+            b.clicked.connect(lambda _=False, g=g: self._pick(g))
             self.tab_group.addButton(b)
             self.tabs_box.addWidget(b)
+
+    def _pick(self, g: Game) -> None:
+        """A site's button: back from the browser if that is open, and to that site's links."""
+        self.leave_browser()
+        if self.current is None or g.id != self.current.id:
+            self.load(g)
+
+    # ---------------------------------------------------------------- the site itself
+    def show_browser(self, web) -> None:
+        """The in-app browser, in this window (see browser.open_browser_download)."""
+        self.leave_browser()
+        self.web = web
+        # (isHidden: hidden itself, not just out of sight because this window was minimised)
+        web.went_away.connect(lambda: self.web is web and web.isHidden()
+                              and QTimer.singleShot(0, self, lambda: self._browser_left(web)))
+        self.pages.addWidget(web)
+        self.back_btn.setText("Pick another site" if len(self.entries) > 1 else "Back to the game")
+        self.back_btn.show()
+        self.more_btn.hide()
+        over = self.parentWidget().window() if self.parentWidget() is not None else None
+        most = max(540, over.height() - 40) if over is not None else 860
+        self.resize(max(self.width(), 1100), max(self.height(), min(860, most)))
+        self.pages.setCurrentWidget(web)
+        web.view.setFocus()
+
+    def leave_browser(self) -> None:
+        if self.web is not None:
+            web = self.web
+            web.close()                          # (its downloads go on: then it is only hidden)
+            self._browser_left(web)
+
+    def _browser_left(self, web) -> None:
+        """Closed, or done: its download is on its way."""
+        if self.web is not web:
+            return
+        self.web = None
+        self.pages.setCurrentWidget(self.scroll)
+        self.pages.removeWidget(web)
+        self.back_btn.hide()
+        self.more_btn.show()
+        if web.all_started:
+            self.download_started()
+
+    def done(self, result: int) -> None:
+        web, self.web = self.web, None
+        if web is not None:
+            web.close()
+        super().done(result)
 
     def _add_related(self, related: list[Game]) -> None:
         known = {g.id for g in self.entries}

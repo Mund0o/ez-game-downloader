@@ -27,6 +27,27 @@ CHROMIUM_FLAGS = ("--enable-features=VaapiVideoDecoder",)
 # while leaving Couch Mode's hardware OpenGL window (CouchGLWindow) untouched.
 LINUX_BROWSER_FLAGS = ("--disable-gpu", "--disable-gpu-compositing", "--disable-features=Vulkan")
 MARKER = "gpu-start"                  # in the data folder while a GPU start is under way
+BROWSER_MARKER = "gpu-browser"        # … from the first website drawn by the graphics card until the app has ended well
+_browser_marker: Path | None = None   # where that goes, while websites are drawn by the graphics card
+
+
+# Not ours: KDE's "Wallpaper Engine" plugin sets it inside the desktop shell, and every app started from the menu inherits
+# it. It lets a page read other sites' data, and Cloudflare's "Verify you are human" check fails with it (AnkerGames).
+UNSAFE_FLAG = "--disable-web-security"
+
+
+def drop_unsafe_flag(env=os.environ) -> bool:
+    """Before the web engine starts: the in-app browser keeps its site security whatever the environment says."""
+    flags = env.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
+    kept = [f for f in flags if f.split("=", 1)[0] != UNSAFE_FLAG]
+    if len(kept) == len(flags):
+        return False
+    if kept:
+        env["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(kept)
+    else:
+        del env["QTWEBENGINE_CHROMIUM_FLAGS"]
+    log.info("in-app browser: ignored %s, set outside the app", UNSAFE_FLAG)
+    return True
 
 
 def configure_browser(env=os.environ, platform: str | None = None) -> None:
@@ -45,14 +66,63 @@ def configure_browser(env=os.environ, platform: str | None = None) -> None:
     env["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
 
 
-def stored_setting(database: Path) -> bool:
-    """The saved "gpu_acceleration" value (False when unset or unreadable)."""
+def start_browser(data: Path, database: Path, env=os.environ) -> str:
+    """How websites are drawn on Linux, chosen before Qt starts: "off" (by the processor, the default), "on" (Settings →
+    Use the graphics card for websites) or "skipped": the app did not end well the last time it did that, so it is
+    left out this once."""
+    global _browser_marker
+    _browser_marker = None
+    if not sys.platform.startswith("linux") or not stored_setting(database, "browser_gpu"):
+        configure_browser(env)
+        return "off"
+    marker = data / BROWSER_MARKER
+    if marker.exists():
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+        configure_browser(env)
+        log.warning("in-app browser: the app did not end well with the graphics card; without it this time")
+        return "skipped"
+    # (what configure_browser set in the run this one was restarted from is inherited)
+    flags = [f for f in env.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split() if f not in LINUX_BROWSER_FLAGS]
+    env.pop("QTWEBENGINE_CHROMIUM_FLAGS", None)
+    if flags:
+        env["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
+    for key, ours in (("QT_QUICK_BACKEND", "software"), ("QTWEBENGINE_FORCE_USE_GBM", "0")):
+        if env.get(key) == ours:
+            del env[key]
+    _browser_marker = marker
+    log.info("in-app browser: websites are drawn by the graphics card")
+    return "on"
+
+
+def browser_opened() -> None:
+    """The first website of this run is about to be drawn."""
+    if _browser_marker is not None:
+        try:
+            _browser_marker.write_text(str(os.getpid()))
+        except OSError:
+            pass
+
+
+def browser_ended() -> None:
+    """The browser is shut down and the app still runs: nothing went wrong."""
+    if _browser_marker is not None:
+        try:
+            _browser_marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def stored_setting(database: Path, key: str = "gpu_acceleration") -> bool:
+    """A saved on/off value (False when unset or unreadable)."""
     if not database.exists():
         return False
     try:
         db = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=2)
         try:
-            row = db.execute("SELECT value FROM settings WHERE key = 'gpu_acceleration'").fetchone()
+            row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         finally:
             db.close()
         return bool(row) and json.loads(row[0]) is True
@@ -86,7 +156,7 @@ def apply_at_startup(data: Path, database: Path, env=os.environ) -> str:
         log.info("GPU acceleration on: couch mode and the in-app browser use the graphics card")
     else:
         configure_browser(env)
-        log.info("GPU acceleration on: couch mode uses OpenGL; in-app browser uses software rendering on Linux")
+        log.info("GPU acceleration on: couch mode uses OpenGL")
     return "on"
 
 
