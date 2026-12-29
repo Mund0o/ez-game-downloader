@@ -11,7 +11,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 
 from ezgd.ui import theme
-from ezgd.ui.couch_pages import Page
+from ezgd.ui.couch.page import Page
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +78,7 @@ def invite_game(data: dict | None, playing: str = "") -> str:
 def playing_title(w) -> str:
     """The title of the app's game being played now (not a suspended one), "" when none. ``w`` is couch mode."""
     ids = [i for i in getattr(w, "running", ()) if i not in getattr(w, "suspended", ())]
-    last = getattr(w, "_last_game", None)
+    last = w.in_front.last_game
     pick = last if last in ids else (ids[0] if ids else None)
     e = next((x for x in getattr(w, "entries", []) if x.id == pick), None) if pick is not None else None
     return e.title if e is not None else ""
@@ -165,7 +165,7 @@ class FriendsPage(Page):
         return matching((self.data or {}).get("friends") or [], self.query)
 
     def open_search(self, first: str = "") -> None:
-        from ezgd.ui.couch_pages import Keyboard
+        from ezgd.ui.couch.keyboard import Keyboard
         self.w.keyboard = Keyboard(self.w, "Find a friend", self.search, text=(self.query + first) if first else
                                    self.query, done_label="Find", symbols=True, limit=40)
 
@@ -249,18 +249,18 @@ class FriendsPage(Page):
             elif bridged and action == "invite":
                 note = "One press — Steam sends it"
             rows.append((label, lambda a=action: self._do(a, f), "primary" if action == "chat" else "ghost", note))
-        rows.append(("Close", self.w.close_overlay, "ghost", ""))
-        self.w.menu(f.get("name", ""), rows, text=f.get("status") or "")
+        rows.append(("Close", self.w.menus.close, "ghost", ""))
+        self.w.menus.menu(f.get("name", ""), rows, text=f.get("status") or "")
 
     def _do(self, action: str, f: dict) -> None:
-        self.w.close_overlay()
+        self.w.menus.close()
         if self.w.actions.settings.get("own_overlay", False) and action in ("chat", "invite", "join", "launch"):
             self._bridged(action, f)                     # our overlay: through the Steam client, no Steam window
             return
 
         def done() -> None:
             if action in ("chat", "invite", "profile"):
-                self.w.step_away("steam")                # Steam's window needs the screen (the guide button
+                self.w.in_front.step_away("steam")                # Steam's window needs the screen (the guide button
         open_action(self.w, action, f, done)             # brings couch mode back)
 
     def _bridged(self, action: str, f: dict) -> None:
@@ -275,8 +275,8 @@ class FriendsPage(Page):
         else:
             url = steamfriends.join_url(f) if action == "join" else steamfriends.launch_url(f)
             if url:
-                b.call(b.core.friends.open_url(url), lambda _r: w.toasts.show("Steam is starting it", f.get("game") or "",
-                                                                       "info"),
+                b.call(b.core.friends.open_url(url),
+                       lambda _r: w.toasts.show("Steam is starting it", f.get("game") or "", "info"),
                        lambda e: w.toasts.show("Could not join", str(e), "warning"), owner=w)
             else:
                 w.toasts.show("Nothing to join right now", f"{f.get('name', 'They')} are not in a joinable game.")
@@ -284,7 +284,7 @@ class FriendsPage(Page):
     def _chat(self, f: dict) -> None:
         """The last messages with a friend, and Write (the on-screen keyboard) — all through the Steam client."""
         from ezgd.platform import steamfriends
-        from ezgd.ui.couch_pages import Keyboard
+        from ezgd.ui.couch.keyboard import Keyboard
         w, b = self.w, self.w.bridge
         acct = steamfriends.to_account_id(f["steamid"])
         name = f.get("name", "")
@@ -295,7 +295,7 @@ class FriendsPage(Page):
                        lambda e: w.toasts.show("Not sent", str(e), "warning"), owner=w)
 
         def write() -> None:
-            w.close_overlay()
+            w.menus.close()
             w.keyboard = Keyboard(w, f"Message {name}", send, done_label="Send", symbols=True, limit=400)
             w.update()
 
@@ -307,12 +307,12 @@ class FriendsPage(Page):
             buttons = [("Write", write, "primary")]
             if invite is not None and joinable(invite["invite"]):      # (an empty invite: nothing Steam can join)
                 url = join_url(invite["invite"], f["steamid"])
-                buttons.append(("Join their game", lambda: (w.close_overlay(), b.call(
+                buttons.append(("Join their game", lambda: (w.menus.close(), b.call(
                     b.core.friends.open_url(url), lambda _r: None, lambda e: w.toasts.show("Could not join", str(e),
                                                                                     "warning"), owner=w)), "play"))
-            buttons.append(("Close", w.close_overlay, "ghost"))
-            w.show_overlay(name, "" if lines else "No messages yet — say hi.", buttons, lines=lines)
-        b.call(b.core.friends.history(acct, 20), show, lambda e: w.message("Steam chat", str(e)), owner=w)
+            buttons.append(("Close", w.menus.close, "ghost"))
+            w.menus.show(name, "" if lines else "No messages yet — say hi.", buttons, lines=lines)
+        b.call(b.core.friends.history(acct, 20), show, lambda e: w.menus.message("Steam chat", str(e)), owner=w)
 
     def paint(self, p: QPainter) -> None:
         w = self.w

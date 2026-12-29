@@ -1,7 +1,7 @@
 """Couch mode can do what the desktop does: finish setup step by step, every fix and setting of a game, its
 findings, collections, rename, library-wide checks — and stop a running Fix my game test."""
 
-from test_couch_ui import _open_couch
+from test_couch_ui import _open_couch, _setting
 from test_ui import ui  # noqa: F401 — the shared main-window fixture
 
 
@@ -15,18 +15,18 @@ def _extracted(win, core, tmp_path, name="Setup Game"):
 
 
 def test_finish_setup_walks_to_play(ui, qtbot, tmp_path):
-    from ezgd.ui.couch_pages import GameSetupPage
+    from ezgd.ui.couch.game_setup import GameSetupPage
     win, core, _ = ui
     e = _extracted(win, core, tmp_path)
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: any(x.id == e.id for x in couch.entries), timeout=5000)
     entry = next(x for x in couch.entries if x.id == e.id)
     assert not couch.ready(entry)
-    couch.primary(entry)                                         # A on a game that is not ready: the checklist
+    couch.playing.primary(entry)                                         # A on a game that is not ready: the checklist
     page = couch.current_page()
     assert isinstance(page, GameSetupPage)
     steps, nxt = page.steps()
-    assert [st[0] for st in steps][-2:] == ["Choose the game's program", "Play"] and nxt is not None
+    assert [st.name for st in steps][-2:] == ["Choose the game's program", "Play"] and nxt is not None
     couch.grab()
     assert not couch._paint_failed
     page.focus = 0
@@ -35,7 +35,7 @@ def test_finish_setup_walks_to_play(ui, qtbot, tmp_path):
     win._reload_library()
     qtbot.waitUntil(lambda: couch.ready(next(x for x in couch.entries if x.id == e.id)), timeout=5000)
     steps, nxt = page.steps()
-    assert steps[-1][1] == "now" and nxt[0].endswith("Play")
+    assert steps[-1].state == "now" and nxt[0].endswith("Play")
     couch.grab()
     couch.force_close()
 
@@ -47,12 +47,12 @@ def test_manage_game_settings_and_library_tools(ui, qtbot, tmp_path):
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: any(x.id == e.id for x in couch.entries), timeout=5000)
     entry = next(x for x in couch.entries if x.id == e.id)
-    couch.manage(entry)
+    couch.game_menu.open(entry)
     labels = [b[0] for b in couch.overlay.buttons]
     for want in ("Finish setup", "Game settings", "Collections…", "Rename…", "Remove from the Library…"):
         assert want in labels
     couch.grab()
-    couch._close_overlay()
+    couch.menus.close()
     couch.open_game_settings(entry)
     page = couch.current_page()
     qtbot.waitUntil(lambda: page.loaded, timeout=5000)
@@ -61,18 +61,18 @@ def test_manage_game_settings_and_library_tools(ui, qtbot, tmp_path):
     couch.grab()
     assert not couch._paint_failed
     couch.pop_page()
-    couch._collections(entry)                                    # a new collection, from the on-screen keyboard
+    couch.game_menu._collections(entry)  # a new collection, from the on-screen keyboard
     qtbot.waitUntil(lambda: couch.overlay is not None and couch.overlay.tag == "menu", timeout=5000)
-    couch._new_collection(entry)
+    couch.game_menu._new_collection(entry)
     couch.keyboard.text = "Couch faves"
     couch.keyboard.done()
     qtbot.waitUntil(lambda: core.library.get(e.id).collections == ["Couch faves"], timeout=5000)
-    couch._close_overlay()
+    couch.menus.close()
     # library-wide: import a game folder that is not in the Library yet
     (tmp_path / "games" / "Loose Game").mkdir(parents=True)
     couch._switch_tab(C.T_SETTINGS, force=True)
     sp = couch.current_page()
-    sp.show(True)
+    _setting(sp, "Storage")
     assert {"Check every game for updates", "Storage", "Clean up leftovers", "Import a game"} <= \
         {it.label for it in sp.items}
     sp._import()
@@ -91,10 +91,10 @@ def test_fix_my_game_testing_can_be_stopped(ui, qtbot, tmp_path, monkeypatch):
     async def cancel():
         stopped.append(1)
     monkeypatch.setattr(core.fixing, "cancel_trials", cancel)
-    from ezgd.ui.couch import Overlay
+    from ezgd.ui.couch.overlay import Overlay
     couch.overlay = Overlay("Fixing…", "", busy=True, tag=f"fixing:{e.id}", progress=0.3,
-                            cancel=lambda: couch._stop_fix(entry), buttons=[("■  Stop testing",
-                                                                             lambda: couch._stop_fix(entry), "ghost")])
+                            cancel=lambda: couch.repairing._stop_fix(entry),
+                            buttons=[("■  Stop testing", lambda: couch.repairing._stop_fix(entry), "ghost")])
     couch.grab()
     couch.command("b")                                           # B (or A on "Stop testing") ends the test
     qtbot.waitUntil(lambda: stopped == [1], timeout=5000)
@@ -119,7 +119,7 @@ def test_controller_diagnosis_menu_and_report(ui, qtbot, tmp_path, monkeypatch):
 
     monkeypatch.setattr(core.fixing, "fix_my_game", repair)
     monkeypatch.setattr(core.fixing, "game_repair_history", history)
-    couch.fix_game(entry)
+    couch.repairing.fix_game(entry)
     couch.overlay.focus = next(i for i, row in enumerate(couch.overlay.buttons) if "gamepad" in row[0])
     couch.command("a")
     assert couch.overlay.title == "Diagnosis depth"
@@ -128,7 +128,7 @@ def test_controller_diagnosis_menu_and_report(ui, qtbot, tmp_path, monkeypatch):
     couch.command("a")
     qtbot.waitUntil(lambda: calls == [(entry.id, "controller", "deep")])
     qtbot.waitUntil(lambda: couch.overlay.title == "Repairs applied")
-    couch._repair_history(entry)
+    couch.repairing._repair_history(entry)
     qtbot.waitUntil(lambda: couch.overlay.title == "Repair history")
     couch.overlay.focus = 2
     couch.command("a")

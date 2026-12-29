@@ -42,11 +42,11 @@ def test_two_screens_inner(ui, qtbot):
     couch.showFullScreen()
     qtbot.wait(100)
     assert couch.geometry() == big.geometry()
-    couch._fit_screen()
+    couch.placing.fit()
     qtbot.wait(100)
     assert couch.screen() is big and couch.geometry() == big.geometry()     # the first monitor's size is not forced
     couch.actions.settings["couch_screen"] = "LEFT"            # a screen chosen in Settings: it goes there
-    couch._fit_screen()
+    couch.placing.fit()
     qtbot.wait(100)
     assert couch.screen().name() == "LEFT" and couch.isFullScreen()
     couch.actions.settings["couch_screen"] = ""

@@ -57,7 +57,7 @@ class GL:
     def draw(self, couch, rect=None) -> QImage:
         self.ctx.makeCurrent(self.surf)
         self.fbo.bind()
-        couch._dirty = True
+        couch.frames.dirty = True
         couch.gpu_paint = True
         try:
             couch._render(rect or couch.rect(), self.dev)
@@ -80,7 +80,7 @@ def test_couch_drawn_by_opengl_looks_like_the_cpu_picture(ui, qtbot):
         assert _diff(cpu, gl.draw(couch)) < 2.0, TABS[tab]
     couch._switch_tab(0)
     couch.toasts.show("A message", "Fading in over couch mode", "success")      # see-through layers
-    couch.show_overlay("A question", "On top of a dimmed page", [("OK", lambda: None, "primary")])
+    couch.menus.show("A question", "On top of a dimmed page", [("OK", lambda: None, "primary")])
     qtbot.wait(400)
     assert couch.overlay is not None
     cpu = couch.grab().toImage()

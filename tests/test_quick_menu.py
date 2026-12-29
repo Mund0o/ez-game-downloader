@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QSlider
 
-from test_couch_ui import _open_couch
+from test_couch_ui import _open_couch, _setting
 from test_features_v2 import core  # noqa: F401 — the core fixture
 from test_ui import ui  # noqa: F401 — the shared main-window fixture
 
@@ -135,11 +135,11 @@ def _running(win, core, tmp_path, qtbot, name):
 def test_quick_menu_is_only_for_games_the_app_runs(ui, qtbot, tmp_path, monkeypatch):
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
-    couch._home_held()                                    # nothing running (a game started in Steam itself is
+    couch.in_front.home_held()                                    # nothing running (a game started in Steam itself is
     assert couch.quick is None                            # not the app's): no menu
     e = _running(win, core, tmp_path, qtbot, "Desk Game")          # started from the desktop: still the app's
     qtbot.waitUntil(lambda: e.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick.isVisible(), timeout=5000)
     q = couch.quick
     assert q.game.id == e.id
@@ -157,10 +157,10 @@ def test_quick_menu_is_only_for_games_the_app_runs(ui, qtbot, tmp_path, monkeypa
     q.command("b")                                        # back to the game
     qtbot.waitUntil(lambda: not q.isVisible(), timeout=3000)
     qtbot.waitUntil(lambda: couch.isMinimized(), timeout=3000)
-    couch._home_held()                                    # and again
+    couch.in_front.home_held()                                    # and again
     qtbot.waitUntil(lambda: q.isVisible(), timeout=3000)
     q.opened_at -= 2                                      # (a moment later — not the hold that opened it)
-    couch._home_held()                                    # held once more: back to the game
+    couch.in_front.home_held()                                    # held once more: back to the game
     qtbot.waitUntil(lambda: not q.isVisible(), timeout=3000)
     win.bridge.run_sync(core.library_call("stop_completely", e.id, 3))
     couch.force_close()
@@ -175,7 +175,7 @@ def test_switching_games_suspends_the_one_being_played(ui, qtbot, tmp_path):
     qtbot.waitUntil(lambda: b.id in win.pages["library"].entries, timeout=5000)
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running and len(couch.entries) == 2, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.command("down")                                     # Switch game
@@ -191,13 +191,13 @@ def test_switching_games_suspends_the_one_being_played(ui, qtbot, tmp_path):
     qtbot.waitUntil(lambda: core.library.is_running(b.id), timeout=10000)
     qtbot.waitUntil(lambda: not q.isVisible(), timeout=10000)         # it is up: the menu gets out of the way
     assert couch.overlay is None                          # couch mode never came forward to ask
-    assert a.id in couch.suspended and b.id in couch.launched
+    assert a.id in couch.suspended and b.id in couch.playing.launched
     win.bridge.run_sync(core.library_call("stop_completely", b.id, 3))
     # the suspended game waits in couch mode: A on it continues it
     tile = next(e for e in couch.entries if e.id == a.id)
     assert couch.state_text(tile) == "Suspended"
     couch.grab()
-    couch.primary(tile)
+    couch.playing.primary(tile)
     qtbot.waitUntil(lambda: not core.library.is_suspended(a.id), timeout=5000)
     qtbot.waitUntil(lambda: a.id not in couch.suspended, timeout=5000)
     win.bridge.run_sync(core.library_call("stop_completely", a.id, 3))
@@ -210,14 +210,14 @@ def test_go_to_couch_mode_then_leaving_couch_mode_resumes_the_game(ui, qtbot, tm
     a = _running(win, core, tmp_path, qtbot, "Couch Break")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.focus = next(k for k, r in enumerate(q.rows) if r.key == "couch")
     q.command("a")
     qtbot.waitUntil(lambda: core.library.is_suspended(a.id), timeout=5000)
     qtbot.waitUntil(lambda: not q.isVisible() and couch.isVisible() and not couch.isMinimized(), timeout=5000)
-    couch._home_held()                                    # held in couch mode: the menu lists the suspended game
+    couch.in_front.home_held()  # held in couch mode: the menu lists the suspended game
     qtbot.waitUntil(lambda: q.isVisible() and q._shown >= 1.0, timeout=5000)
     assert q.game is None and any(r.key == f"game-{a.id}" for r in q.rows)
     q.command("b")                                        # (closed again: stays suspended)
@@ -234,7 +234,7 @@ def test_quit_from_the_quick_menu_asks_twice(ui, qtbot, tmp_path):
     a = _running(win, core, tmp_path, qtbot, "Quit Me")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.focus = next(k for k, r in enumerate(q.rows) if r.key == "quit")
@@ -291,8 +291,7 @@ def test_sound_volume_settings(ui, qtbot):
     from ezgd.ui.couch import T_SETTINGS
     couch._switch_tab(T_SETTINGS, force=True)
     page = couch.current_page()
-    page.show(True)
-    page.focus = next(k for k, it in enumerate(page.items) if it.label == "Sound volume")
+    _setting(page, "Sound volume")
     assert page.items[page.focus].value == "15 %"
     couch.zone = "main"
     couch.command("right")
@@ -311,13 +310,13 @@ def test_a_tap_of_the_guide_button_opens_and_closes_the_quick_menu(ui, qtbot, tm
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
     monkeypatch.setattr(couch, "isActiveWindow", lambda: False)      # the game has the screen
-    couch._pad("home")                                               # a tap (like the PS button on a PS5)
+    couch.pad_input.pressed("home")                                               # a tap (like the PS button on a PS5)
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick.isVisible(), timeout=5000)
     q = couch.quick
-    couch._home_held()                                               # the same press, held: not "close it again"
+    couch.in_front.home_held()  # the same press, held: not "close it again"
     assert q.isVisible()
     q.opened_at -= 2
-    couch._pad("home")                                               # tapped again: back to the game
+    couch.pad_input.pressed("home")                                               # tapped again: back to the game
     qtbot.waitUntil(lambda: not q.isVisible(), timeout=3000)
     monkeypatch.undo()
     win.bridge.run_sync(core.library_call("stop_completely", a.id, 3))
@@ -363,8 +362,8 @@ def test_quitting_a_desktop_game_from_the_quick_menu_never_opens_couch_mode(ui, 
     win._quick_menu_from_desktop()
     couch = win.couch
     opened = []
-    real = couch._promote
-    couch._promote = lambda: (opened.append(1), real())
+    real = couch.in_front.promote
+    couch.in_front.promote = lambda: (opened.append(1), real())
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.focus = next(k for k, r in enumerate(q.rows) if r.key == "quit")
@@ -389,10 +388,10 @@ def test_game_settings_from_a_desktop_games_quick_menu_is_only_a_visit(ui, qtbot
     q.focus = next(k for k, r in enumerate(q.rows) if r.key == "settings")
     q.command("a")
     qtbot.waitUntil(lambda: couch.isVisible() and bool(couch.stack), timeout=5000)
-    assert couch._visiting
+    assert couch.in_front.visiting
     couch.command("b")                                               # B: back to the game
     qtbot.waitUntil(lambda: not couch.isVisible(), timeout=5000)
-    assert couch.background and not couch._visiting
+    assert couch.background and not couch.in_front.visiting
     qtbot.waitUntil(lambda: win.couch is None and win.isVisible(), timeout=5000)
     win.bridge.run_sync(core.library_call("stop_completely", a.id, 3))
 
@@ -402,12 +401,12 @@ def test_a_game_that_ran_is_never_closed_when_started_again(ui, qtbot):
     starting it again a minute later closed it after two seconds."""
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
-    couch._launch_at[42] = __import__("time").monotonic()            # started from couch mode …
-    couch.launched.add(42)
-    couch.game_state({"id": 42, "running": True})                    # … it runs …
-    assert 42 not in couch._launch_at
-    couch.game_state({"id": 42, "running": False})                   # … and ends
-    assert 42 not in couch._starting_ids() and not couch.pending_kill
+    couch.playing.launch_at[42] = __import__("time").monotonic()            # started from couch mode …
+    couch.playing.launched.add(42)
+    couch.playing.game_state({"id": 42, "running": True})                    # … it runs …
+    assert 42 not in couch.playing.launch_at
+    couch.playing.game_state({"id": 42, "running": False})                   # … and ends
+    assert 42 not in couch.playing.starting_ids() and not couch.playing.pending_kill
     couch.force_close()
     qtbot.waitUntil(lambda: win.couch is None, timeout=5000)
     win._kill_on_start = {7: __import__("time").monotonic() + 90}   # really left while it was starting
@@ -423,7 +422,7 @@ def test_back_from_game_settings_goes_into_the_game(ui, qtbot, tmp_path, monkeyp
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
     entry = next(e for e in couch.entries if e.id == a.id) if any(e.id == a.id for e in couch.entries) else a
     went = []
-    monkeypatch.setattr(couch, "go_to_game", lambda e: went.append(e.id))
+    monkeypatch.setattr(couch.in_front, "go_to_game", lambda e: went.append(e.id))
     couch.open_game_settings(entry, back_to_game=True)              # (what the quick menu opens)
     page = couch.current_page()
     assert page.items[0].label == "▶  Back to the game"
@@ -446,21 +445,21 @@ def test_the_ps_button_still_opens_the_menu_when_running_came_before_started(ui,
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
     qtbot.wait(600)                                                    # (opening: activated, size checked)
     couch.running.discard(a.id)
-    couch._launching = True                                        # Play pressed in couch mode …
-    couch._launch_at[a.id] = __import__("time").monotonic()
-    couch.game_state({"id": a.id, "running": True})                # … "running" arrives before "started"
-    assert not couch._launching and a.id in couch.launched
+    couch.playing.launching = True                                        # Play pressed in couch mode …
+    couch.playing.launch_at[a.id] = __import__("time").monotonic()
+    couch.playing.game_state({"id": a.id, "running": True})                # … "running" arrives before "started"
+    assert not couch.playing.launching and a.id in couch.playing.launched
     monkeypatch.setattr(couch, "isActiveWindow", lambda: False)    # the game has the screen
     monkeypatch.setattr(steam_bpm, "steam_running", lambda: True)
     monkeypatch.setattr(window_control, "hide_steam_windows", lambda only_active=True: True)
     pulled = []
     monkeypatch.setattr(couch.wc, "activate", lambda: pulled.append(1))
-    couch._pad("home")                                             # a tap: the quick menu
+    couch.pad_input.pressed("home")                                             # a tap: the quick menu
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick.isVisible(), timeout=5000)
     couch.quick.command("b")                                       # back to the game
     qtbot.waitUntil(lambda: not couch.quick.isVisible(), timeout=3000)
-    couch._front = "game"
-    couch._regain_screen()                                         # (after Steam was put away)
+    couch.pad_input._front = "game"
+    couch.in_front.regain_screen()                                         # (after Steam was put away)
     assert not pulled                                              # couch mode never comes over the game
     monkeypatch.undo()
     win.bridge.run_sync(core.library_call("stop_completely", a.id, 3))
@@ -507,7 +506,7 @@ def test_mangohud_switch_in_the_quick_menu(ui, qtbot, tmp_path, monkeypatch):
     a = _running(win, core, tmp_path, qtbot, "Hud Menu")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     row = next(r for r in q.rows if r.key == "mangohud")
@@ -530,7 +529,7 @@ def test_the_wheel_moves_through_the_quick_menu(ui, qtbot, tmp_path):
     a = _running(win, core, tmp_path, qtbot, "Wheel Menu")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
 
@@ -571,16 +570,16 @@ def test_with_our_overlay_off_the_quick_menu_never_shows(ui, qtbot, tmp_path, mo
     assert no_menu()
     couch.pads._steam_guide(True)                                    # a hold
     assert no_menu()
-    couch._pad("home")                                               # a DualSense's PS button, read directly
+    couch.pad_input.pressed("home")  # a DualSense's PS button, read directly
     couch.pads.home_held.emit()                                      # … and held
     assert no_menu() and guarded == []                               # (Steam's windows: Steam's)
     couch.suspended.add(a.id)                                        # only a suspended game
-    couch._home_held()
+    couch.in_front.home_held()
     assert no_menu()
     couch.suspended.discard(a.id)
-    assert "quick menu" not in couch._starting_text()
-    couch._bpm_tick()                                                # Steam's Big Picture over the game: Steam's
-    assert not couch._bpm_timer.isActive()
+    assert "quick menu" not in couch.playing.starting_text()
+    couch.in_front.steam_tick()  # Steam's Big Picture over the game: Steam's
+    assert not couch.in_front.bpm_timer.isActive()
     monkeypatch.undo()
     win.bridge.run_sync(core.library_call("stop_completely", a.id, 3))
     couch.force_close()
@@ -639,7 +638,7 @@ def test_with_our_overlay_a_steam_tap_is_the_quick_menu(ui, qtbot, tmp_path, mon
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     assert q.rows[0].key == "resume"
-    assert "friends, chat and invites" in couch._starting_text()
+    assert "friends, chat and invites" in couch.playing.starting_text()
     # the game stays live behind the menu — no picture of it laid over the screen (it looked frozen, 2026-11-05)
     assert q._still is None and not q._game_hidden()
     left = q.grab().toImage()
@@ -697,11 +696,11 @@ def test_steams_overlay_from_the_quick_menu_and_its_steam_button(ui, qtbot, tmp_
         return "opened"
     monkeypatch.setattr(core, "steam_overlay_busy", steam_overlay_busy)
     monkeypatch.setattr(core, "steam_overlay_show", steam_overlay_show)
-    couch._home_held()                                               # Steam's overlay is up: the press is Steam's
+    couch.in_front.home_held()  # Steam's overlay is up: the press is Steam's
     qtbot.wait(400)
     assert couch.quick is None or not couch.quick.isVisible()
     busy[0] = False
-    couch._home_held()                                               # it is gone: the quick menu
+    couch.in_front.home_held()                                               # it is gone: the quick menu
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick.isVisible(), timeout=5000)
     q = couch.quick
     row = next(r for r in q.rows if r.key == "steamoverlay")
@@ -776,7 +775,7 @@ def test_the_wheel_moves_the_quick_menu_and_couch_mode_once_per_notch(ui, qtbot,
     a = _running(win, core, tmp_path, qtbot, "Notch Menu")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     start = q.focus
@@ -807,19 +806,19 @@ def test_a_key_still_held_as_the_menu_closes_is_let_go_before_the_game_gets_it(u
     a = _running(win, core, tmp_path, qtbot, "Held Key")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     monkeypatch.setattr(q, "isActiveWindow", lambda: True)
     went = []
-    monkeypatch.setattr(couch, "go_to_game", lambda e: went.append(e.id))
+    monkeypatch.setattr(couch.in_front, "go_to_game", lambda e: went.append(e.id))
     qtbot.keyPress(q, Qt.Key_Escape)                                    # pressed … and held
     qtbot.waitUntil(lambda: q._release_wait, timeout=3000)              # slid out: waiting for the key
     qtbot.wait(300)
     assert q.isVisible() and went == []                                 # the game does not have the focus yet
     qtbot.keyRelease(q, Qt.Key_Escape)
     qtbot.waitUntil(lambda: not q.isVisible() and went == [a.id], timeout=2000)
-    couch._home_held()                                                  # held and never let go: not forever
+    couch.in_front.home_held()                                                  # held and never let go: not forever
     qtbot.waitUntil(lambda: q.isVisible() and q._shown >= 1.0, timeout=5000)
     monkeypatch.setattr(couch_quick, "RELEASE_WAIT", 300)
     qtbot.keyPress(q, Qt.Key_Escape)
@@ -839,13 +838,13 @@ def test_keyboard_and_mouse_in_the_quick_menu(ui, qtbot, tmp_path, monkeypatch):
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
     couch.pad_family = "xbox"                                           # (a controller was used last)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     keys = [r.key for r in q.rows]
     qtbot.keyClick(q, Qt.Key_End)
     assert q.rows[q.focus].key == "quit" and couch.pad_family == ""     # the keyboard's keys as the prompts now
-    assert couch._pad_labels()["a"] == "Enter"
+    assert couch.prompts.labels()["a"] == "Enter"
     qtbot.keyClick(q, Qt.Key_Home)
     assert q.rows[q.focus].key == "resume"
     qtbot.keyClick(q, Qt.Key_PageDown)
@@ -897,8 +896,8 @@ def test_shift_tab_shows_the_keyboards_keys_and_steam_is_not_guarded(ui, qtbot, 
     win.show()
     a = _running(win, core, tmp_path, qtbot, "Shift Tab Game")
     guarded = []
-    from ezgd.ui import couch as couch_mod
-    monkeypatch.setattr(couch_mod._Couch, "guide_pressed", lambda self: guarded.append(1))
+    from ezgd.ui.couch.pad_input import PadInput
+    monkeypatch.setattr(PadInput, "guide_pressed", lambda self: guarded.append(1))
     win._quick_menu_by_key()
     couch = win.couch
     qtbot.waitUntil(lambda: couch is not None and couch.quick is not None and couch.quick._shown >= 1.0,
@@ -929,7 +928,7 @@ def test_the_game_grid_is_laid_out_once_as_the_panel_widens(ui, qtbot, tmp_path)
     win._reload_library()
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running and len(couch.entries) == 4, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.open_switch()
@@ -970,7 +969,8 @@ def test_kwin_reports_when_the_game_window_goes():
 
     def run(pids):
         r = eng.evaluate(wc.GAME_WATCH_SCRIPT % {"pids": json.dumps(pids), "token": 5, "svc": '":1.9"',
-                                                 "path": json.dumps(wc.WATCH_PATH), "iface": json.dumps(wc.WATCH_IFACE)})
+                                                 "path": json.dumps(wc.WATCH_PATH),
+                                                 "iface": json.dumps(wc.WATCH_IFACE)})
         assert not r.isError(), r.toString()
 
     def sent():
@@ -1014,7 +1014,7 @@ def test_waiting_for_pictures_redraws_only_the_panel_and_not_forever(ui, qtbot, 
     a = _running(win, core, tmp_path, qtbot, "No Art Game")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.grab()
@@ -1045,7 +1045,7 @@ def test_volume_slider_drag_wheel_and_mute_in_the_quick_menu(ui, qtbot, tmp_path
     a = _running(win, core, tmp_path, qtbot, "Slider Vol Game")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held(by_key=True)
+    couch.in_front.home_held(by_key=True)
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.resize(1920, 1080)
@@ -1143,7 +1143,7 @@ def test_header_buttons_grid_navigation_chat_scroll_and_direct_typing(ui, qtbot,
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)
     qtbot.waitUntil(lambda: a.id in couch.running and len(couch.entries) == 6, timeout=5000)
     couch.pad_family = ""
-    couch._home_held(by_key=True)
+    couch.in_front.home_held(by_key=True)
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.resize(1600, 900)

@@ -2,6 +2,7 @@
 handed over (chat makes room for Steam's window)."""
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,7 +44,7 @@ def test_friends_in_the_quick_menu(ui, qtbot, tmp_path, monkeypatch):
     a = _running(win, core, tmp_path, qtbot, "Friendly Game")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     qtbot.waitUntil(lambda: q.friends is not None, timeout=3000)
@@ -69,7 +70,7 @@ def test_friends_in_the_quick_menu(ui, qtbot, tmp_path, monkeypatch):
     qtbot.waitUntil(lambda: opened == [("chat", "Alice")], timeout=3000)
     qtbot.waitUntil(lambda: not q.isVisible(), timeout=3000)
     assert not core.library.is_suspended(a.id)
-    couch._home_held()                                               # again: Back goes friends → menu
+    couch.in_front.home_held()                                               # again: Back goes friends → menu
     qtbot.waitUntil(lambda: q.isVisible() and q._shown >= 1.0, timeout=5000)
     assert q.view == "main"
     q.focus = next(k for k, r in enumerate(q.rows) if r.key == "friends")
@@ -100,8 +101,8 @@ def test_couch_friends_tab(ui, qtbot, monkeypatch):
                                                      "Play Deep Rock Galactic", "Steam profile", "Close"]
     page._do("chat", page.friends[0])
     qtbot.waitUntil(lambda: opened == [("chat", "Alice")], timeout=3000)
-    qtbot.waitUntil(lambda: couch._away == "steam", timeout=3000)    # makes room for Steam's chat window
-    couch.come_back_from("steam")
+    qtbot.waitUntil(lambda: couch.in_front.away == "steam", timeout=3000)    # makes room for Steam's chat window
+    couch.in_front.come_back_from("steam")
     couch.force_close()
 
 
@@ -138,7 +139,7 @@ def test_finding_a_friend(ui, qtbot, tmp_path, monkeypatch):
     couch.grab()
     page.search("")
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()                                                # the quick menu's Friends
+    couch.in_front.home_held()                                                # the quick menu's Friends
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     q.open_friends()
@@ -200,7 +201,7 @@ def test_invite_from_the_quick_menu(ui, qtbot, tmp_path, monkeypatch):
     a = _running(win, core, tmp_path, qtbot, "Invite Game")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     qtbot.waitUntil(lambda: q.friends is not None, timeout=3000)
@@ -255,7 +256,7 @@ def test_our_overlay_chats_invites_and_joins_without_steam_windows(ui, qtbot, tm
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     qtbot.waitUntil(lambda: q.chats is not None and q.friends is not None, timeout=3000)
@@ -335,10 +336,10 @@ def test_steam_controller_types_in_the_chat_and_a_held_button_invites_once(ui, q
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)
     keys = {Qt.Key_Return: "a", Qt.Key_Escape: "b", Qt.Key_Space: "x", Qt.Key_Tab: "start"}
-    monkeypatch.setattr(couch, "key_action", lambda k: keys.get(int(k)))
+    monkeypatch.setattr(couch.pad_input, "key_action", lambda k: keys.get(int(k)))
     monkeypatch.setattr(couch.pads, "steam_hw", True)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     qtbot.waitUntil(lambda: q.chats is not None and q.friends is not None, timeout=3000)
@@ -437,7 +438,7 @@ def test_an_invite_steam_cannot_join_has_no_join(ui, qtbot, tmp_path, monkeypatc
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "own_overlay", True)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     qtbot.waitUntil(lambda: q.chats is not None, timeout=3000)
@@ -467,7 +468,7 @@ def test_joining_a_friend_in_the_same_game_keeps_it_running(ui, qtbot, tmp_path,
     a = _running(win, core, tmp_path, qtbot, "Same Game")
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     qtbot.waitUntil(lambda: q.friends is not None, timeout=3000)
@@ -482,3 +483,13 @@ def test_joining_a_friend_in_the_same_game_keeps_it_running(ui, qtbot, tmp_path,
 
 async def _async(v):
     return v
+
+
+def test_the_game_played_last_is_the_one_friends_are_invited_to():
+    """Two games running: the invitation is for the one that had the screen last; a suspended one never is."""
+    from ezgd.ui.couch_friends import playing_title
+    games = [SimpleNamespace(id=1, title="First"), SimpleNamespace(id=2, title="Second")]
+    w = SimpleNamespace(running={1, 2}, suspended=set(), entries=games, in_front=SimpleNamespace(last_game=2))
+    assert playing_title(w) == "Second"
+    w.suspended = {2}
+    assert playing_title(w) == "First"

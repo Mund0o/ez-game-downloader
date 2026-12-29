@@ -132,7 +132,7 @@ def test_one_page_with_the_everyday_settings_first(page, qtbot):
     assert len(everyday) == 3 and len(page.simple) + 4 <= 12          # (short enough to take in at a glance)
     assert not any(s.isVisibleTo(page) for s in page._sections)       # every topic closed
     seen = []
-    for key, title, _ic in PLACES:                                    # one topic at a time, in place, every setting in one
+    for key, title, _ic in PLACES:  # one topic at a time, in place, every setting in one
         page.nav_buttons[key].click()
         shown = [s for s in page._sections if s.isVisibleTo(page)]
         assert shown and {s.place for s in shown} == {title} and everyday[0].isVisibleTo(page)
@@ -150,7 +150,8 @@ def test_an_opened_topic_comes_into_view(page, qtbot):
 
 
 def test_find_reaches_settings_from_the_short_page(page):
-    for words, key in (("retries", "http_max_retries"), ("upnp", "torrent_enable_upnp"), ("speed", "play_speed_limit_kbps"), ("18", "hide_adult_games"),
+    for words, key in (("retries", "http_max_retries"), ("upnp", "torrent_enable_upnp"),
+                       ("speed", "play_speed_limit_kbps"), ("18", "hide_adult_games"),
                        ("intro volume", "couch_intro_volume")):
         page.find.setText(words)
         assert page.rows[key].isVisibleTo(page), words
@@ -214,7 +215,8 @@ def test_a_folder_games_cannot_be_saved_in_is_said(page, qtbot, tmp_path):
 def test_values_from_elsewhere_are_shown_as_they_are(page, qtbot):
     """Set in couch mode or by config.toml, and not one of the choices here: shown, and not changed by looking."""
     for key, value, text in (("download_from", "01:15", "01:15"), ("couch_resolution", "1366x768", "1366 × 768"),
-                             ("couch_screen", "HDMI-A-9", "HDMI-A-9 (not connected)"), ("couch_ui_scale", 130, "130 %")):
+                             ("couch_screen", "HDMI-A-9", "HDMI-A-9 (not connected)"),
+                             ("couch_ui_scale", 130, "130 %")):
         put(page, key, value)
         qtbot.waitUntil(lambda k=key, t=text: page.widgets[k].currentText() == t, timeout=5000)
         assert page.core.settings.get(key) == value
@@ -425,38 +427,77 @@ def test_night_and_playing_speed_on_the_short_page(page, qtbot):
     qtbot.waitUntil(lambda: core.settings.get("play_speed_limit_kbps") == 2048, timeout=5000)
 
 
-def test_couch_mode_settings_are_short_too(ui, qtbot):  # noqa: F811
-    from ezgd.ui.couch import T_SETTINGS, T_STORE
-    from ezgd.ui.couch_pages import ADVANCED, TOGGLES
+def test_couch_mode_settings_have_topics(ui, qtbot):  # noqa: F811
+    """Topics on the left, the picked one's settings on the right: a few everyday ones, the rest under Advanced."""
+    from ezgd.ui.couch import T_SETTINGS
     from test_couch_ui import _open_couch
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
     couch._switch_tab(T_SETTINGS, force=True)
     page = couch.current_page()
     couch.zone = "main"
-    assert sum(it.focusable for it in page.items) <= 12
+    titles = [t.title for t in page.topics]
+    assert titles == ["Downloads", "Games", "App", "Advanced settings"] and page.side == "topics"
+    assert page.items[0].label == "Games folder"
+    couch.command("down")                                             # the next topic: its settings show right away
+    assert page.items[0].label == "When a game has an update" and page.side == "topics"
     couch.grab()
-    page.focus = next(k for k, it in enumerate(page.items) if it.label == "When a game has an update")
-    before = page.items[page.focus].value
-    couch.command("right")
-    assert page.items[page.focus].value != before
-    page.focus = next(k for k, it in enumerate(page.items) if it.label == ADVANCED)
+    before = page.items[0].value
+    couch.command("right")                                            # into them
+    assert page.side == "rows" and page.items[0].value == before      # (nothing changed by going there)
+    couch.command("right")                                            # a choice: ◂ ▸ change it
+    assert page.items[0].value != before
+    couch.command("down")
+    couch.command("left")                                             # a switch: ◂ goes back to the topics
+    assert page.side == "topics" and page.topic == 1
+    couch.command("down")
+    couch.command("down")
     couch.command("a")
-    assert page.advanced
+    couch.command("down")
+    couch.command("a")                                                # Advanced settings → its second topic
+    assert page.advanced and page.topic == 1 and page.side == "rows"
     couch.grab()
-    labels = [it.label for it in page.items]
-    for _section, keys in TOGGLES:                                    # every switch there works
-        for key, text in keys:
-            if key == "own_overlay" or text not in labels:
-                continue
-            page.focus = next(k for k, it in enumerate(page.items) if it.label == text)
-            old = core.settings.get(key)
-            couch.command("a")
-            qtbot.waitUntil(lambda k=key, o=old: core.settings.get(k) is (not o), timeout=5000)
-    qtbot.wait(300)
-    store = couch.pages[T_STORE]
-    assert not store.loaded                                           # (18+ games were switched: read again)
-    couch.command("b")                                                # back to the short list, on the same row
-    assert not page.advanced and page.items[page.focus].label == ADVANCED
+    couch.command("b")                                                # rows → topics → the everyday ones
+    couch.command("b")
+    assert not page.advanced and page.topics[page.topic].title == "Advanced settings"
     assert couch.current_page() is page and couch.zone == "main"
+    couch.command("b")
+    assert couch.zone == "top"
+    couch.grab()                                                      # with the mouse: a topic, then a switch
+    from ezgd.ui.couch.settings import TOPIC_HIT
+    assert {i for _r, kind, i in couch._hit if kind == "page" and i >= TOPIC_HIT} == {TOPIC_HIT + k for k in range(4)}
+    page.hit(TOPIC_HIT + 1, True)
+    row = next(k for k, it in enumerate(page.items) if it.label == "Ask before starting a game")
+    old = core.settings.get("confirm_before_launch")
+    page.hit(row, True)
+    qtbot.waitUntil(lambda: core.settings.get("confirm_before_launch") is (not old), timeout=5000)
+    couch.force_close()
+
+
+def test_every_couch_setting_has_one_place_and_works(ui, qtbot):  # noqa: F811
+    from ezgd.ui.couch import T_SETTINGS, T_STORE
+    from ezgd.ui.couch.settings_topics import ADVANCED_TOPICS, EVERYDAY_TOPICS, switches
+    from test_couch_ui import _open_couch
+    win, core, _ = ui
+    couch = _open_couch(win, qtbot)
+    couch._switch_tab(T_SETTINGS, force=True)
+    page = couch.current_page()
+    couch.zone = "main"
+    seen = []
+    for advanced, topics in ((False, EVERYDAY_TOPICS), (True, ADVANCED_TOPICS)):
+        for n, topic in enumerate(topics):
+            page.show(advanced, n, "rows")
+            couch.grab()
+            assert not couch._paint_failed and any(it.focusable for it in page.items)
+            seen += [it.label for it in page.items]
+            for key, text in switches(topic):                         # every switch there works
+                if key == "own_overlay":
+                    continue
+                page.focus = next(k for k, it in enumerate(page.items) if it.label == text)
+                old = core.settings.get(key)
+                couch.command("a")
+                qtbot.waitUntil(lambda k=key, o=old: core.settings.get(k) is (not o), timeout=5000)
+    assert len(seen) == len(set(seen))
+    qtbot.wait(300)
+    assert not couch.pages[T_STORE].loaded                            # (18+ games were switched: read again)
     couch.force_close()

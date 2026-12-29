@@ -83,18 +83,18 @@ def test_couch_fills_the_screen_when_full_screen_kept_the_old_size(ui, qtbot, mo
     monkeypatch.setattr(couch, "width", lambda: 1000)              # what the window manager left it at
     monkeypatch.setattr(couch, "height", lambda: 600)
     monkeypatch.setattr(couch, "setGeometry", lambda g: asked.append(g))
-    couch._size_tries = 0
-    couch._fit_screen()
+    couch.placing.size_tries = 0
+    couch.placing.fit()
     assert asked and asked[0] == couch.screen().geometry()          # sized to the monitor, full screen again
-    couch._fit_screen()
-    couch._fit_screen()
+    couch.placing.fit()
+    couch.placing.fit()
     assert len(asked) == 2                                          # tried twice at most: never a loop
     monkeypatch.undo()
     couch.force_close()
 
 
 def test_a_setting_changed_in_couch_mode_shows_on_the_desktop(ui, qtbot):
-    from test_couch_ui import _open_couch
+    from test_couch_ui import _open_couch, _setting
     from ezgd.ui.couch import T_SETTINGS
     win, core, _ = ui
     win.navigate("settings")
@@ -103,8 +103,7 @@ def test_a_setting_changed_in_couch_mode_shows_on_the_desktop(ui, qtbot):
     couch = _open_couch(win, qtbot)
     couch._switch_tab(T_SETTINGS, force=True)
     page = couch.current_page()
-    page.show(True)
-    page.focus = next(k for k, it in enumerate(page.items) if it.label.startswith("Sounds ("))
+    _setting(page, "Menu sounds")
     couch.zone = "main"
     couch.command("a")                                             # switched off in couch mode …
     qtbot.waitUntil(lambda: not box.isChecked(), timeout=5000)     # … and off on the desktop's Settings page

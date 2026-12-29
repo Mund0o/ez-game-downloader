@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPath
 from PySide6.QtWidgets import QApplication, QWidget
 
 from ezgd.ui import theme
-from ezgd.ui.couch_pages import Keyboard
+from ezgd.ui.couch.keyboard import Keyboard
 from ezgd.ui.window_control import WindowControl
 
 log = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ class CouchBrowser:
         self.dlg.layout().setContentsMargins(0, 0, 0, bar)
         # couch mode stays where it is, underneath: whichever way the browser closes, couch mode is right there
         self.couch.wc.keep_above(False)
-        self.couch.place_window(self.dlg, self.wc)      # full screen (or the display settings' choice)
+        self.couch.placing.place(self.dlg, self.wc)      # full screen (or the display settings' choice)
         self.dlg.raise_()
         self.dlg.activateWindow()
         self.overlay.setGeometry(self.dlg.rect())
@@ -177,8 +177,8 @@ class CouchBrowser:
         self.couch.pads.cancel_repeat()
         self.couch.pads.pointer_mode = False
         self.couch.browser = None
-        self.couch._away = None
-        self.couch._come_back()                          # in front again (and filling its screen)
+        self.couch.in_front.away = None
+        self.couch.in_front.come_back()                          # in front again (and filling its screen)
         if any(d.state in ("downloading", "queued", "paused", "completed") for d in getattr(self.dlg, "started", [])):
             self.couch.toasts.show("Download started", "It continues on the Downloads tab and goes into your "
                                                        "Library when it is done.", "success")
@@ -442,11 +442,11 @@ class CouchBrowser:
                 hints += [("lb", ""), ("rb", "Tabs")]
             hints += [("start", "Menu")]
         for action, text in hints:
-            x = couch._glyph(p, x, y, action, text)
+            x = couch.prompts.glyph(p, x, y, action, text)
         p.setFont(couch._font(16 * s, 600))
         p.setPen(QColor(255, 255, 255, 150))
         if couch.pad_family == "" and self.overlay.keyboard is None and self.menu is None:
-            x = couch._glyph(p, x, y, "Esc", "Close")
+            x = couch.prompts.glyph(p, x, y, "Esc", "Close")
         url = self.dlg.current.url().host() if self.dlg.current is not None else ""
         room = W - x - 40 * s - (self.close_button.width() + 30 * s if getattr(self, "close_button", None) else 0)
         p.drawText(QRectF(x, H - bar, max(0.0, room), bar), Qt.AlignVCenter | Qt.AlignRight,

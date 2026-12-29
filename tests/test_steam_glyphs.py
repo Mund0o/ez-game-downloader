@@ -120,7 +120,7 @@ def test_the_store_keyboard_types_with_a_controller_that_sends_keys(ui, qtbot):
 
 def test_the_clock_is_12_hour():
     import time
-    from ezgd.ui.couch import clock_text
+    from ezgd.ui.couch.words import clock_text
     t = time.mktime((2026, 10, 15, 15, 7, 0, 0, 0, -1))
     assert clock_text(t) == "3:07 PM"
     assert clock_text(time.mktime((2026, 10, 15, 0, 5, 0, 0, 0, -1))) == "12:05 AM"
@@ -150,12 +150,12 @@ def test_couch_closes_big_picture_and_goes_home(ui, qtbot, monkeypatch):
     monkeypatch.setattr(steam_bpm, "big_picture_in_front", lambda: True)
     monkeypatch.setattr(steam_bpm, "close_big_picture", lambda: closed.append(1) or True)
     monkeypatch.setattr(couch, "isActiveWindow", lambda: False)     # Big Picture took the focus
-    couch._check_big_picture()
+    couch.in_front.check_big_picture()
     assert closed == [1] and couch.tab == C.T_HOME
-    couch._launching = True                                         # a game is starting (Steam may show things)
-    couch._check_big_picture()
+    couch.playing.launching = True                                         # a game is starting (Steam may show things)
+    couch.in_front.check_big_picture()
     assert closed == [1]
-    couch._launching = False
+    couch.playing.launching = False
     monkeypatch.undo()
     couch.force_close()
 
@@ -364,13 +364,13 @@ def test_prompts_only_for_buttons_that_send_something(ui, qtbot):
     _use(couch, NEPTUNE_V3, "neptune")
     couch.pad_family = "steam"
     hints = [("a", "Open"), ("x", "Search"), ("lt", ""), ("rt", "Filter"), ("lb", ""), ("rb", "Tabs")]
-    assert couch.usable_hints(hints) == [("a", "Open"), ("x", "Search"), ("lb", ""), ("rb", "Tabs")]
-    assert couch._pad_labels()["lb"] == "L1" and couch._pad_labels()["x"] == "Y"
+    assert couch.prompts.usable_hints(hints) == [("a", "Open"), ("x", "Search"), ("lb", ""), ("rb", "Tabs")]
+    assert couch.prompts.labels()["lb"] == "L1" and couch.prompts.labels()["x"] == "Y"
     _use(couch, GORDON_V2, "gordon")
-    assert couch._pad_labels()["lb"] == "LB" and couch._pad_labels()["start"] == "▶"
+    assert couch.prompts.labels()["lb"] == "LB" and couch.prompts.labels()["start"] == "▶"
     couch.pads.steam_hw = False
     couch.pad_family = "xbox"
-    assert couch.usable_hints(hints) == hints                       # any other controller: all of them
+    assert couch.prompts.usable_hints(hints) == hints                       # any other controller: all of them
     couch.force_close()
 
 
@@ -385,7 +385,7 @@ def test_steam_is_put_away_after_the_guide_button(ui, qtbot, monkeypatch):
     monkeypatch.setattr(window_control, "hide_steam_windows", lambda only_active=True: hidden.append(only_active)
                         or True)
     monkeypatch.setattr(couch.wc, "activate", lambda: activated.append(1))
-    couch._pad("home")                                               # a tap of the PS button in couch mode
+    couch.pad_input.pressed("home")                                               # a tap of the PS button in couch mode
     qtbot.waitUntil(lambda: len(hidden) >= 2, timeout=3000)
     assert hidden == [True, True] and activated                      # only Steam's active window; couch is back
     monkeypatch.undo()
@@ -416,7 +416,7 @@ def test_the_ps_button_arms_an_instant_steam_guard(ui, qtbot, monkeypatch):
     monkeypatch.setattr(steam_bpm, "steam_running", lambda: True)
     monkeypatch.setattr(window_control, "guard_steam", lambda ms=3000: armed.append(ms) or True)
     monkeypatch.setattr(window_control, "hide_steam_windows", lambda only_active=True: polled.append(1) or True)
-    couch._pad("home")
+    couch.pad_input.pressed("home")
     qtbot.wait(1500)
     assert armed == [3000] and not polled                           # the guard, not the slower timed checks
     script = window_control.STEAM_GUARD_SCRIPT % {"ms": 3000}
@@ -459,31 +459,31 @@ def test_steams_virtual_pad_coming_and_going_is_not_announced(ui, qtbot, monkeyp
     shown = []
     monkeypatch.setattr(couch.toasts, "show", lambda title, text="", *a, **k: shown.append(text))
     couch._opened = True
-    couch._known_pads = set()
+    couch.pad_input._known_pads = set()
     pads = couch.pads
     monkeypatch.setattr(pads, "steam_hw", True)
     xbox = "Microsoft X-Box 360 pad 0"
     monkeypatch.setattr(pads, "devices", {"/dev/input/event258": SimpleNamespace(name=xbox, virtual=False)})
-    couch._pads_changed([xbox])                                      # Steam's pad for its controller (Microsoft ids)
-    couch._pads_changed([])
-    couch._pads_changed([xbox])
+    couch.pad_input.changed([xbox])  # Steam's pad for its controller (Microsoft ids)
+    couch.pad_input.changed([])
+    couch.pad_input.changed([xbox])
     assert shown == []
     monkeypatch.setattr(pads, "steam_hw", False)
     monkeypatch.setattr(pads, "devices", {"/dev/input/event30": SimpleNamespace(name="Steam Virtual Gamepad",
                                                                                virtual=True)})
-    couch._pads_changed(["Steam Virtual Gamepad"])                   # 28DE:11FF
+    couch.pad_input.changed(["Steam Virtual Gamepad"])                   # 28DE:11FF
     assert shown == []
     pad = "Wireless Controller"
     monkeypatch.setattr(pads, "devices", {"/dev/input/event40": SimpleNamespace(name=pad, virtual=False)})
-    couch._pads_changed([pad])                                       # a real controller: news
+    couch.pad_input.changed([pad])                                       # a real controller: news
     assert shown == [pad]
-    couch._pads_changed([])
-    couch._pads_changed([pad])                                       # back a moment later (Bluetooth): quiet
+    couch.pad_input.changed([])
+    couch.pad_input.changed([pad])                                       # back a moment later (Bluetooth): quiet
     assert shown == [pad]
-    couch._pad_gone[pad] -= couch.PAD_QUIET_S + 1
-    couch._pads_changed([])
-    couch._pad_gone[pad] -= couch.PAD_QUIET_S + 1
-    couch._pads_changed([pad])                                       # back after a long while: news again
+    couch.pad_input._pad_gone[pad] -= couch.pad_input.PAD_QUIET_S + 1
+    couch.pad_input.changed([])
+    couch.pad_input._pad_gone[pad] -= couch.pad_input.PAD_QUIET_S + 1
+    couch.pad_input.changed([pad])                                       # back after a long while: news again
     assert shown == [pad, pad]
     monkeypatch.undo()
     couch.force_close()

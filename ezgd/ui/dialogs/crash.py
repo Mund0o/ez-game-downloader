@@ -134,7 +134,7 @@ class CrashNotifier(QObject):
             # couch mode covers the screen and stays on top: a desktop window would open hidden behind it (and,
             # being modal, take the controller with it — it looked frozen, 2026-10-14). Shown in couch mode instead.
             try:
-                couch.show_crash(report)
+                couch.menus.show_crash(report)
                 return
             except Exception:
                 pass

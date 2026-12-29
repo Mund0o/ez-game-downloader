@@ -65,7 +65,7 @@ def test_leaving_during_the_intro_stops_it(intro_on, qtbot):
     intro = couch.intro
     assert intro is not None
     with qtbot.waitSignal(couch.closed, timeout=5000):
-        couch.request_exit()                    # the ✕ flow (no game running: closes at once)
+        couch.playing.request_exit()                    # the ✕ flow (no game running: closes at once)
     assert intro.state == "done" and intro._player is None
     qtbot.waitUntil(lambda: win.isVisible(), timeout=3000)
 
@@ -77,7 +77,7 @@ def test_intro_switched_off_or_missing_opens_couch_mode_directly(intro_on, qtbot
     assert couch.intro is None
     assert any(t["title"] == "Couch mode" for t in couch.toasts.items)
     with qtbot.waitSignal(couch.closed, timeout=5000):
-        couch.request_exit()
+        couch.playing.request_exit()
     qtbot.waitUntil(lambda: win.couch is None, timeout=3000)
     win.actions.settings["couch_intro"] = True
     monkeypatch.setattr(couch_intro, "VIDEO", tmp_path / "missing.webm")
@@ -99,7 +99,7 @@ def test_a_broken_video_is_skipped(intro_on, qtbot, monkeypatch, tmp_path):
 
 
 def test_wrap_lines_is_fast_and_ends_with_an_ellipsis(qapp):
-    from ezgd.ui.couch_pages import wrap_lines
+    from ezgd.ui.couch.text import wrap_lines
     f = QFont()
     f.setPixelSize(18)
     text = " ".join(["word"] * 20000)                # a very long description
@@ -113,13 +113,13 @@ def test_wrap_lines_is_fast_and_ends_with_an_ellipsis(qapp):
 def test_layer_cache_keeps_to_its_byte_budget(ui, qtbot):  # noqa: F811
     win, _core, _ = ui
     couch = _open(win, qtbot)
-    couch.LAYER_BYTES = 8 << 20
+    couch.frames.LAYER_BYTES = 8 << 20
     for k in range(40):
-        couch._layer(("test", k), 800, 400, lambda p: None)
-    assert couch._layer_bytes <= couch.LAYER_BYTES
-    assert couch._layer_bytes == sum(v[0].sizeInBytes() for v in couch._layers.values())
-    couch.drop_layers("test")
-    assert not any(k[0][0] == "test" for k in couch._layers)
+        couch.frames.layer(("test", k), 800, 400, lambda p: None)
+    assert couch.frames.layer_bytes <= couch.frames.LAYER_BYTES
+    assert couch.frames.layer_bytes == sum(v[0].sizeInBytes() for v in couch.frames.layers.values())
+    couch.frames.drop_layers("test")
+    assert not any(k[0][0] == "test" for k in couch.frames.layers)
     couch.force_close()
 
 
@@ -153,14 +153,14 @@ def test_in_app_browser_downloads_show_in_couch_downloads(ui, qtbot, monkeypatch
     win, _core, _ = ui
     couch = _open(win, qtbot)
     fake = _FakeBrowserDownloads()
-    monkeypatch.setattr(couch, "_browser_manager", lambda start=True: fake)
+    monkeypatch.setattr(couch.downloads_tab, "_browser_manager", lambda start=True: fake)
     from ezgd.ui.couch import T_DOWNLOADS
     couch._switch_tab(T_DOWNLOADS, force=True)
-    couch._poll_browser()
-    rows = couch._download_rows()
+    couch.downloads_tab._poll_browser()
+    rows = couch.downloads_tab.rows()
     assert [k for k, _d in rows] == ["browser", "browser"]                 # running first, finished last
     assert rows[0][1]["game"] == "Browser Game"
-    assert couch._top_status().startswith("↓")                             # the speed shows in the top bar
+    assert couch.top_bar.status().startswith("↓")                             # the speed shows in the top bar
     couch.grab()
     assert not couch._paint_failed
     couch.zone = "main"
@@ -241,8 +241,8 @@ def test_couch_mode_survives_its_screen_being_recreated(ui, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: win.couch is not None and win.couch.isVisible(), timeout=5000)
     couch = win.couch
     real = QApplication.primaryScreen()
-    couch._target_name = real.name()
-    monkeypatch.setattr(shiboken6, "isValid", lambda o: o is not couch._target_screen and True)
-    assert couch._live_target() is real                           # found again by its name
-    couch.display_target()                                         # (no "already deleted")
+    couch.placing.target_name = real.name()
+    monkeypatch.setattr(shiboken6, "isValid", lambda o: o is not couch.placing.target_screen and True)
+    assert couch.placing.live_target() is real                           # found again by its name
+    couch.placing.display_target()                                         # (no "already deleted")
     couch.force_close()

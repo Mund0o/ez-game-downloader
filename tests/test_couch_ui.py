@@ -28,6 +28,19 @@ def _game(win, core, tmp_path, name="Couch Game", seconds=300, exe_name="game.sh
     return core.library.get(e.id)
 
 
+def _setting(page, label):
+    """Couch mode's Settings: go to the row that starts with ``label``, under whichever topic it is."""
+    from ezgd.ui.couch.settings_topics import ADVANCED_TOPICS, EVERYDAY_TOPICS
+    for advanced, topics in ((False, EVERYDAY_TOPICS), (True, ADVANCED_TOPICS)):
+        for k in range(len(topics)):
+            page.show(advanced, k, "rows")
+            row = next((i for i, it in enumerate(page.items) if it.label.startswith(label)), None)
+            if row is not None:
+                page.focus = row
+                return page.items[row]
+    raise AssertionError(f"no setting {label!r}")
+
+
 def _open_couch(win, qtbot):
     win._reload_library()
     qtbot.waitUntil(lambda: bool(win.pages["library"].entries) or True, timeout=3000)
@@ -77,17 +90,17 @@ def test_couch_x_quits_the_game_it_started_then_closes(ui, qtbot, tmp_path):
     qtbot.waitUntil(lambda: couch.overlay is not None and couch.overlay.title.startswith("Play"), timeout=5000)
     couch.grab()
     couch.command("a")                                         # ▶ PLAY
-    qtbot.waitUntil(lambda: e.id in couch.running and e.id in couch.launched, timeout=10000)
+    qtbot.waitUntil(lambda: e.id in couch.running and e.id in couch.playing.launched, timeout=10000)
     assert core.library.is_running(e.id)
     proc = core.library._processes[e.id][0]
-    couch._minimize_timer.stop()
+    couch.in_front.minimize_timer.stop()
     # the window manager's close (Alt+F4) is the ✕ too: it asks first, nothing closes yet
     couch.close()
     assert couch.isVisible() and couch.overlay is not None and couch.overlay.tag == "exit"
     assert couch.overlay.focus == 1                            # "Cancel" is preselected
     couch.command("b")                                         # B = cancel: still playing
     assert couch.overlay is None and core.library.is_running(e.id)
-    couch.request_exit()
+    couch.playing.request_exit()
     couch.command("left")
     couch.grab()
     with qtbot.waitSignal(couch.closed, timeout=30000):
@@ -105,10 +118,10 @@ def test_couch_reports_a_game_that_would_not_close(ui, qtbot, tmp_path, monkeypa
     qtbot.waitUntil(lambda: len(win.pages["library"].entries) == 1, timeout=5000)
     couch = _open_couch(win, qtbot)
     win.bridge.run_sync(core.library_call("launch", e.id, True))
-    couch.launched.add(e.id)
+    couch.playing.launched.add(e.id)
     couch.running.add(e.id)
     monkeypatch.setattr(core.library, "stop_completely", lambda i, grace=10.0: {"stopped": False, "left": [4242]})
-    couch.request_exit()
+    couch.playing.request_exit()
     couch.command("left")
     couch.command("a")
     qtbot.waitUntil(lambda: couch.overlay is not None and "could not be closed" in couch.overlay.title, timeout=10000)
@@ -128,7 +141,7 @@ def test_couch_input_is_ignored_while_a_game_is_played(ui, qtbot, tmp_path):
     couch = _open_couch(win, qtbot)
     couch.running.add(999)
     couch.showMinimized()
-    assert not couch._accepts_input()
+    assert not couch.pad_input.accepts()
     couch.showFullScreen()
     couch.force_close()
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)
@@ -137,7 +150,8 @@ def test_couch_input_is_ignored_while_a_game_is_played(ui, qtbot, tmp_path):
 def test_wishlist_page_search_add_and_remove(ui, qtbot, routes):
     win, core, _ = ui
     routes.add("https://store.steampowered.com/api/storesearch/*", json.dumps({"items": [
-        {"type": "app", "id": 4242, "name": "Silk Song", "tiny_image": None, "price": {"final": 1999, "currency": "USD"},
+        {"type": "app", "id": 4242, "name": "Silk Song", "tiny_image": None,
+         "price": {"final": 1999, "currency": "USD"},
          "platforms": {"windows": True}}]}), content_type="application/json")
     routes.add("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/*", json.dumps({"response": {
         "store_items": [{"appid": 4242, "success": 1, "name": "Silk Song", "assets": {}, "release": {
@@ -211,9 +225,9 @@ def test_couch_cancel_at_play_then_x_closes_right_away(ui, qtbot, tmp_path):
     couch.command("a")
     qtbot.waitUntil(lambda: couch.overlay is not None and couch.overlay.title.startswith("Play"), timeout=5000)
     couch.command("b")                                         # cancel: nothing starts
-    assert couch.overlay is None and not couch._starting_ids()
+    assert couch.overlay is None and not couch.playing.starting_ids()
     with qtbot.waitSignal(couch.closed, timeout=5000):
-        couch.request_exit()                                   # nothing running: no question
+        couch.playing.request_exit()                                   # nothing running: no question
 
 
 @posix_only
@@ -224,8 +238,8 @@ def test_couch_left_while_a_game_starts_closes_it_when_it_appears(ui, qtbot, tmp
     qtbot.waitUntil(lambda: len(win.pages["library"].entries) == 1, timeout=5000)
     couch = _open_couch(win, qtbot)
     import time
-    couch._launch_at[e.id] = time.monotonic()                  # e.g. Steam is still starting it
-    couch.request_exit()
+    couch.playing.launch_at[e.id] = time.monotonic()                  # e.g. Steam is still starting it
+    couch.playing.request_exit()
     assert couch.overlay is not None and "still starting" in couch.overlay.text
     couch.command("left")
     with qtbot.waitSignal(couch.closed, timeout=5000):
@@ -319,7 +333,7 @@ def test_couch_store_search_game_page_download_and_downloads_menu(ui, qtbot):
     assert [s["title"] for s in snaps] == ["PEAK"] and snaps[0]["kind"] == "torrent"
     # Downloads tab: A on the row → Pause, then Cancel (asks first)
     couch._switch_tab(T_DOWNLOADS)
-    qtbot.waitUntil(lambda: bool(couch.downloads), timeout=5000)
+    qtbot.waitUntil(lambda: bool(couch.downloads_tab.downloads), timeout=5000)
     couch.grab()
     tid = snaps[0]["id"]
     couch.command("a")
@@ -330,7 +344,8 @@ def test_couch_store_search_game_page_download_and_downloads_menu(ui, qtbot):
         qtbot.waitUntil(lambda: win.bridge.run_sync(core.downloads_snapshot())[0]["status"] == "paused",
                         timeout=10000)
         qtbot.waitUntil(lambda: couch.overlay is None, timeout=5000)
-        qtbot.waitUntil(lambda: bool(couch.downloads) and couch.downloads[0]["status"] == "paused", timeout=5000)
+        qtbot.waitUntil(lambda: bool(couch.downloads_tab.downloads)
+                        and couch.downloads_tab.downloads[0]["status"] == "paused", timeout=5000)
         couch.command("a")
         labels = [b[0] for b in couch.overlay.buttons]
     couch.overlay.focus = labels.index("Cancel download")
@@ -348,7 +363,8 @@ def test_couch_settings_wishlist_and_manage(ui, qtbot, tmp_path, routes):
     win, core, _ = ui
     from ezgd.ui.couch import T_LIBRARY, T_SETTINGS, T_WISHLIST
     routes.add("https://store.steampowered.com/api/storesearch/*", json.dumps({"items": [
-        {"type": "app", "id": 4242, "name": "Silk Song", "tiny_image": None, "price": {"final": 1999, "currency": "USD"},
+        {"type": "app", "id": 4242, "name": "Silk Song", "tiny_image": None,
+         "price": {"final": 1999, "currency": "USD"},
          "platforms": {"windows": True}}]}), content_type="application/json")
     routes.add("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/*", json.dumps({"response": {
         "store_items": [{"appid": 4242, "success": 1, "name": "Silk Song", "assets": {}, "release": {
@@ -360,15 +376,14 @@ def test_couch_settings_wishlist_and_manage(ui, qtbot, tmp_path, routes):
     # Settings: A flips a switch for real
     couch._switch_tab(T_SETTINGS)
     page = couch.pages[T_SETTINGS]
-    k = next(i for i, it in enumerate(page.items) if it.label.startswith("Ask before starting"))
+    _setting(page, "Ask before starting")
     before = bool(core.settings.settings.confirm_before_launch)
-    page.focus = k
     couch.command("a")
     qtbot.waitUntil(lambda: core.settings.settings.confirm_before_launch is (not before), timeout=5000)
     couch.command("a")
     qtbot.waitUntil(lambda: core.settings.settings.confirm_before_launch is before, timeout=5000)
     n = int(core.settings.settings.max_concurrent_downloads)
-    page.focus = next(i for i, it in enumerate(page.items) if it.label == "Downloads at the same time")
+    _setting(page, "Downloads at the same time")
     couch.command("right")
     qtbot.waitUntil(lambda: core.settings.settings.max_concurrent_downloads == min(16, n + 1), timeout=5000)
     couch.grab()
@@ -432,23 +447,23 @@ def test_couch_keyboard_and_x_while_typing(ui, qtbot):
     assert kb.text == "q "
     couch.grab()
     with qtbot.waitSignal(couch.closed, timeout=5000):         # the ✕ always works, even while typing
-        couch.request_exit()
+        couch.playing.request_exit()
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)
 
 
 def test_store_tiles_name_every_site(ui, qtbot):
     win, core, _ = ui
     from ezgd.catalog.models import Game, GameGroup
-    from ezgd.ui.couch_pages import source_tags
+    from ezgd.ui.couch.text import source_tags
     games = [Game(src, "1", "Hades", f"https://{src}.example/hades") for src in
              ("steamrip", "crackedgames", "fitgirl", "ankergames", "onlinefix")]
     tags = source_tags(GameGroup("hades", games + [games[0]]))
     assert [t for t, _c in tags] == ["SteamRIP", "Cracked-Games", "FitGirl", "AnkerGames", "OnlineFix"]
     couch = _open_couch(win, qtbot)
-    rows = couch._tag_rows(tags)
+    rows = couch.tiles._tag_rows(tags)
     assert [t for t, _c in rows] == ["SteamRIP", "Cracked-Games", "FitGirl", "+2 more"]
-    assert [t for t, _c in couch._tag_rows(tags[:2])] == ["SteamRIP", "Cracked-Games"]
-    pm = couch._render_tags(tags, 240, 1.0)
+    assert [t for t, _c in couch.tiles._tag_rows(tags[:2])] == ["SteamRIP", "Cracked-Games"]
+    pm = couch.tiles._render_tags(tags, 240, 1.0)
     assert not pm.isNull() and pm.height() > 0
     couch.force_close()
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)
@@ -462,12 +477,12 @@ def test_couch_fills_the_screen_and_keeps_a_steady_frame_rate(ui, qtbot):
     couch.showNormal()
     couch.resize(900, 600)                                     # e.g. taken out of full screen by the desktop
     assert not couch.isFullScreen()
-    couch._fit_screen()
+    couch.placing.fit()
     assert couch.isFullScreen()
-    assert couch._pump.isActive() and 8 <= couch._pump.interval() <= 34    # one steady rate (≤ 75 Hz)
-    couch._dirty = False
+    assert couch.frames.pump.isActive() and 8 <= couch.frames.pump.interval() <= 34    # one steady rate (≤ 75 Hz)
+    couch.frames.dirty = False
     couch.update()
-    assert couch._dirty                                        # repaints wait for the next steady frame
+    assert couch.frames.dirty                                        # repaints wait for the next steady frame
     couch.force_close()
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)
 
@@ -482,18 +497,18 @@ def test_couch_holds_the_screen_while_a_game_starts(ui, qtbot, tmp_path, monkeyp
     monkeypatch.setattr(couch.wc, "keep_above", lambda on: calls.append(("above", on)))
     monkeypatch.setattr(couch.wc, "activate", lambda: calls.append(("activate",)))
     monkeypatch.setattr(couch, "isActiveWindow", lambda: False)
-    couch._launching = True                                    # Play was pressed, the game is not up yet
-    couch.launched.add(e.id)
-    couch._take_focus_back()                                   # a Steam window took the focus: take it back
+    couch.playing.launching = True                                    # Play was pressed, the game is not up yet
+    couch.playing.launched.add(e.id)
+    couch.in_front._take_focus_back()                                   # a Steam window took the focus: take it back
     assert ("activate",) in calls and ("above", True) in calls
     couch.running.add(e.id)                                    # the game is running and its window took the focus
-    couch._launching = False
-    couch._step_aside()
+    couch.playing.launching = False
+    couch.in_front.step_aside()
     assert couch.isMinimized() and ("above", False) in calls
     couch.running.discard(e.id)
-    couch.launched.discard(e.id)
+    couch.playing.launched.discard(e.id)
     calls.clear()
-    couch._user_left()                                         # idle and the user picked another window
+    couch.in_front._user_left()                                         # idle and the user picked another window
     assert calls == [("above", False)]
     couch.force_close()
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)
@@ -513,7 +528,7 @@ def test_couch_browser_is_driven_by_the_controller(ui, qtbot, server):
     """The in-app browser from couch mode: full screen, a pointer on the left stick, A clicks (real input
     events), the on-screen keyboard types into the page, the menu and B close it — no mouse or keyboard needed."""
     from ezgd.catalog.models import Game
-    from ezgd.ui import couch_pages
+    from ezgd.ui.couch import start_download
     from ezgd.ui.dialogs import browser
     if not browser.AVAILABLE:
         pytest.skip("Qt WebEngine not installed")
@@ -526,7 +541,7 @@ def test_couch_browser_is_driven_by_the_controller(ui, qtbot, server):
     g = Game("steamrip", "88", "Pad Game", "https://steamrip.com/pad-game/")
     core.games.save(g)
     couch = _open_couch(win, qtbot)
-    couch_pages.open_browser(couch, g, None, server.url("/d/page"))
+    start_download.open_browser(couch, g, None, server.url("/d/page"))
     cb = couch.browser
     assert cb is not None and cb.active and couch.pads.pointer_mode
     dlg = cb.dlg
@@ -556,7 +571,8 @@ def test_couch_browser_is_driven_by_the_controller(ui, qtbot, server):
     cb.command("start")                                        # Start on the keyboard = Enter: it types
     assert cb.overlay.keyboard is None and couch.sounds.played[-1] == "select"
     # (the page works through the keys in its own time: a lost one never comes)
-    qtbot.waitUntil(lambda: ask(qtbot, dlg.current, "'=' + document.getElementById('t').value") == "=hades", timeout=10000)
+    qtbot.waitUntil(lambda: ask(qtbot, dlg.current, "'=' + document.getElementById('t').value") == "=hades",
+                    timeout=10000)
     cb.command("start")                                        # the menu
     assert cb.menu is not None and cb.menu[-1][0] == "Close the browser"
     n = len(couch.sounds.played)
@@ -576,7 +592,7 @@ def test_couch_browser_comes_back_to_couch_when_a_download_starts(ui, qtbot, ser
     import zipfile
     from PySide6.QtCore import QPointF
     from ezgd.catalog.models import Game
-    from ezgd.ui import couch_pages
+    from ezgd.ui.couch import start_download
     from ezgd.ui.dialogs import browser
     if not browser.AVAILABLE:
         pytest.skip("Qt WebEngine not installed")
@@ -591,7 +607,7 @@ def test_couch_browser_comes_back_to_couch_when_a_download_starts(ui, qtbot, ser
     g = Game("steamrip", "89", "Dl Game", "https://steamrip.com/dl-game/")
     core.games.save(g)
     couch = _open_couch(win, qtbot)
-    couch_pages.open_browser(couch, g, None, server.url("/d/dl"))
+    start_download.open_browser(couch, g, None, server.url("/d/dl"))
     cb = couch.browser
     qtbot.waitUntil(lambda: cb.dlg.current.url().path() == "/d/dl", timeout=20000)
     page_ready(qtbot, cb.dlg.view, cb.dlg.current)
@@ -678,9 +694,9 @@ def test_couch_never_overrules_the_full_screen_size(ui, qtbot, monkeypatch):
             return screen.name()
     wrong = Wrong()
     monkeypatch.setattr(couch, "screen", lambda: wrong)
-    monkeypatch.setattr(couch, "display_target", lambda: (wrong, QRect(0, 0, 640, 480), "fullscreen"))
-    couch._fit_screen()                                        # Qt "thinks" the screen is 640×480
-    couch._come_back()
+    monkeypatch.setattr(couch.placing, "display_target", lambda: (wrong, QRect(0, 0, 640, 480), "fullscreen"))
+    couch.placing.fit()                                        # Qt "thinks" the screen is 640×480
+    couch.in_front.come_back()
     qtbot.wait(300)
     assert couch.isFullScreen() and couch.geometry() == given
     couch.force_close()
@@ -690,17 +706,17 @@ def test_couch_never_overrules_the_full_screen_size(ui, qtbot, monkeypatch):
 def test_couch_custom_size_uses_the_real_scale(ui, qtbot, monkeypatch):
     """A custom resolution is in real pixels: at 150 % (where Qt's screen may claim 2×) 1200×600 real pixels are
     800×400 of the window's own pixels."""
-    from ezgd.ui import couch as couch_module
+    from ezgd.ui.couch import placing
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
-    monkeypatch.setattr(couch_module, "real_scale", lambda screen, first=None: 1.5)
+    monkeypatch.setattr(placing, "real_scale", lambda screen, first=None: 1.5)
     couch.actions.settings["couch_window"] = "custom"
     couch.actions.settings["couch_resolution"] = "1200x600"
     try:
-        _screen, geo, mode = couch.display_target()
+        _screen, geo, mode = couch.placing.display_target()
         assert mode == "custom" and (geo.width(), geo.height()) == (800, 400)
         couch.actions.settings["couch_resolution"] = "7680x4320"
-        _screen, geo, _mode = couch.display_target()        # never bigger than the screen
+        _screen, geo, _mode = couch.placing.display_target()        # never bigger than the screen
         assert (geo.width(), geo.height()) == (couch.screen().geometry().width(), couch.screen().geometry().height())
     finally:
         couch.actions.settings["couch_window"] = "fullscreen"
@@ -749,7 +765,7 @@ def test_store_shows_only_games_that_work_with_a_controller(ui, qtbot, routes):
     store = couch.pages[T_STORE]
     store.set_filter("all")
     qtbot.waitUntil(lambda: {g.title for g in store._grid_items()} >= {"Pad Game", "Couch Party"}
-                    and not couch.checking_controllers(), timeout=15000)
+                    and not couch.pad_games.checking_controllers(), timeout=15000)
     shown = {g.title for g in store._grid_items()}
     assert shown & {"Pad Game", "Couch Party", "Mouse Game", "Not On Steam"} == {"Pad Game", "Couch Party"}
     assert "Mouse Game" not in searched                       # its App ID came from the site
@@ -771,9 +787,7 @@ def test_couch_display_settings_ask_and_go_back(ui, qtbot):
     couch = _open_couch(win, qtbot)
     couch._switch_tab(T_SETTINGS)
     page = couch.pages[T_SETTINGS]
-    page.show(True)
-    k = next(i for i, it in enumerate(page.items) if it.label == "Window")
-    page.focus = k
+    _setting(page, "Window")
     couch.command("right")                                     # Full screen → Borderless window
     assert couch.actions.settings["couch_window"] == "borderless"
     assert couch.overlay is not None and couch.overlay.tag == "display"
@@ -784,7 +798,7 @@ def test_couch_display_settings_ask_and_go_back(ui, qtbot):
     assert couch.actions.settings["couch_window"] == "fullscreen" and couch.overlay is None
     qtbot.waitUntil(lambda: core.settings.settings.couch_window == "fullscreen", timeout=5000)
     s = couch._s()
-    page.focus = next(i for i, it in enumerate(page.items) if it.label == "Interface size")
+    _setting(page, "Interface size")
     couch.command("right")                                     # 100 % → 110 %
     assert abs(couch._s() - s * 1.1) < 1e-6
     couch.force_close()
@@ -798,7 +812,7 @@ def test_couch_browser_every_way_out_lands_in_couch_mode(ui, qtbot, server, how)
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from ezgd.catalog.models import Game
-    from ezgd.ui import couch_pages
+    from ezgd.ui.couch import start_download
     from ezgd.ui.dialogs import browser
     if not browser.AVAILABLE:
         pytest.skip("Qt WebEngine not installed")
@@ -807,7 +821,7 @@ def test_couch_browser_every_way_out_lands_in_couch_mode(ui, qtbot, server, how)
     g = Game("steamrip", "95", "Way Out", "https://steamrip.com/way-out/")
     core.games.save(g)
     couch = _open_couch(win, qtbot)
-    couch_pages.open_browser(couch, g, None, server.url("/d/w"))
+    start_download.open_browser(couch, g, None, server.url("/d/w"))
     cb = couch.browser
     qtbot.waitUntil(lambda: cb.dlg.current.url().path() == "/d/w", timeout=20000)
     assert couch.isVisible() and not couch.isMinimized()       # couch mode stays underneath
@@ -823,21 +837,21 @@ def test_couch_browser_every_way_out_lands_in_couch_mode(ui, qtbot, server, how)
         cb.dlg.close()                                         # the window manager's close (Alt+F4)
     qtbot.waitUntil(lambda: couch.browser is None, timeout=5000)
     assert not couch.pads.pointer_mode and couch.isVisible() and not couch.isMinimized()
-    assert couch._accepts_input()
+    assert couch.pad_input.accepts()
     couch.command("rb")                                        # the controller drives couch mode again
     couch.force_close()
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)
 
 
 def test_fix_my_game_shows_a_progress_bar_in_couch_mode(ui, qtbot):
-    from ezgd.ui.couch import Overlay
+    from ezgd.ui.couch.overlay import Overlay
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
     couch.overlay = Overlay("Fixing G…", "", busy=True, tag="fixing:7", progress=0.0)
     win._on_event("fixmygame", {"id": 7, "step": "Testing", "status": "running", "detail": "did that fix it?",
                                 "progress": 0.55})               # the core's report reaches couch mode
     assert couch.overlay.progress == 0.55 and "did that fix it?" in couch.overlay.text
-    couch.fix_progress({"id": 8, "step": "x", "progress": 0.9})          # another game's: ignored
+    couch.repairing.fix_progress({"id": 8, "step": "x", "progress": 0.9})          # another game's: ignored
     assert couch.overlay.progress == 0.55
     couch.grab()
     assert not couch._paint_failed
@@ -869,7 +883,7 @@ def test_a_torrent_from_the_couch_browser_shows_once_on_the_desktop(ui, qtbot, s
     and the row added while the desktop was hidden came back squashed."""
     from PySide6.QtCore import QPointF
     from ezgd.catalog.models import Game
-    from ezgd.ui import couch_pages
+    from ezgd.ui.couch import start_download
     from ezgd.ui.dialogs import browser
     from test_torrent import make_torrent
     if not browser.AVAILABLE:
@@ -883,7 +897,7 @@ def test_a_torrent_from_the_couch_browser_shows_once_on_the_desktop(ui, qtbot, s
     g = Game("onlinefix", "555", "T Game", "https://online-fix.me/games/x/555-t.html")
     core.games.save(g)
     couch = _open_couch(win, qtbot)
-    couch_pages.open_browser(couch, g, None, server.url("/d/t"))
+    start_download.open_browser(couch, g, None, server.url("/d/t"))
     cb = couch.browser
     qtbot.waitUntil(lambda: cb.dlg.current.url().path() == "/d/t", timeout=20000)
     qtbot.wait(500)
@@ -911,9 +925,9 @@ def test_couch_mode_never_starts_the_web_engine_to_look_for_browser_downloads(ui
     made = []
     monkeypatch.setattr(browser, "BrowserDownloads", lambda actions: made.append(actions))
     couch = _open_couch(win, qtbot)
-    couch._poll_downloads()
-    couch._poll_browser()
-    assert made == [] and browser._MANAGER is None and couch.browser_downloads == []
+    couch.downloads_tab._poll_downloads()
+    couch.downloads_tab._poll_browser()
+    assert made == [] and browser._MANAGER is None and couch.downloads_tab.browser_downloads == []
     couch.force_close()
 
 
@@ -922,7 +936,7 @@ def test_couch_browser_stops_stepping_when_couch_mode_closes_under_it(ui, qtbot,
     couch mode for its downloads) kept stepping the pointer and reached the deleted couch window."""
     import shiboken6
     from ezgd.catalog.models import Game
-    from ezgd.ui import couch_pages
+    from ezgd.ui.couch import start_download
     from ezgd.ui.dialogs import browser
     if not browser.AVAILABLE:
         pytest.skip("Qt WebEngine not installed")
@@ -931,7 +945,7 @@ def test_couch_browser_stops_stepping_when_couch_mode_closes_under_it(ui, qtbot,
     g = Game("steamrip", "96", "Gone Under", "https://steamrip.com/gone-under/")
     core.games.save(g)
     couch = _open_couch(win, qtbot)
-    couch_pages.open_browser(couch, g, None, server.url("/d/gone"))
+    start_download.open_browser(couch, g, None, server.url("/d/gone"))
     cb = couch.browser
     qtbot.waitUntil(lambda: cb.dlg.isVisible(), timeout=5000)
     couch.force_close()
@@ -950,18 +964,19 @@ def test_super_deep_controller_preview(ui, qtbot, monkeypatch):
     monkeypatch.setattr(script_repair, "SUPER_DEEP_READY", False)
     win, _, _ = ui
     couch = _open_couch(win, qtbot)
-    couch._repair_mode(None, "no_start")
+    couch.repairing.choose_mode(None, "no_start")
     mode = couch.overlay
     index = next(i for i, row in enumerate(mode.buttons) if row[0] == "Super Deep")
     mode.focus = index
-    couch._overlay_command("a")
+    couch.menus.command("a")
     assert couch.overlay.tag == "super-deep" and couch.overlay.text == "Work in progress"
-    assert [title for title, _ in couch.overlay.lines] == ["Read the logs", "Test repairs", "Check gameplay", "The Brain"]
+    assert [title for title, _ in couch.overlay.lines] == ["Read the logs", "Test repairs", "Check gameplay",
+                                                           "The Brain"]
     assert "20 minutes" in couch.overlay.lines[2][1]
     assert [button[0] for button in couch.overlay.buttons] == ["Back"]
     couch.grab()
     assert not couch._paint_failed
-    couch._overlay_command("b")
+    couch.menus.command("b")
     assert couch.overlay.title == "Diagnosis depth" and couch.overlay.focus == index
     couch.force_close()
     qtbot.waitUntil(lambda: win.isVisible(), timeout=5000)

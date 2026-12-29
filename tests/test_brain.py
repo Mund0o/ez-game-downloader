@@ -294,28 +294,28 @@ def test_controller_setup(ui, qtbot, monkeypatch):
     win, core, _ = ui
     calls, _ = downloads(core, monkeypatch)
     couch = _open_couch(win, qtbot)
-    couch._repair_mode(SimpleNamespace(id=101, title="Example"), "no_start")
+    couch.repairing.choose_mode(SimpleNamespace(id=101, title="Example"), "no_start")
     couch.overlay.focus = 3
-    couch._overlay_command("a")
+    couch.menus.command("a")
     qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Install what is needed for The Brain")
     assert not calls
     assert_no_component_names([couch.overlay.text, couch.overlay.lines])
     # Older status payloads may contain a component name. Never render it.
     couch.overlay.tag = "brain"
-    couch.brain_progress(dict(installing=True, activity="Installing runtime", done=1, total=2))
+    couch.repairing.brain_progress(dict(installing=True, activity="Installing runtime", done=1, total=2))
     assert "50%" in couch.overlay.text
     assert_no_component_names(couch.overlay.text)
-    couch._overlay_command("a")
+    couch.menus.command("a")
     qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Run Super Deep")
     assert len(calls) == 3
-    couch._overlay_command("a")
+    couch.menus.command("a")
     assert "backs up scripts" in couch.overlay.text
-    couch._overlay_command("b")
+    couch.menus.command("b")
     qtbot.waitUntil(lambda: couch.overlay.buttons[0][0] == "Run Super Deep")
-    couch._overlay_command("down")
-    couch._overlay_command("a")
+    couch.menus.command("down")
+    couch.menus.command("a")
     qtbot.waitUntil(lambda: not core.settings.settings.brain_enabled and couch.overlay.title == "Super Deep")
-    couch._overlay_command("b")
+    couch.menus.command("b")
     assert couch.overlay.title == "Diagnosis depth" and couch.overlay.buttons[couch.overlay.focus][0] == "Super Deep"
     couch.force_close()
     qtbot.waitUntil(win.isVisible)

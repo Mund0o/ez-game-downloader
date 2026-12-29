@@ -7,7 +7,7 @@ import types
 
 from PySide6.QtCore import Qt
 
-from ezgd.ui.couch_pages import Keyboard
+from ezgd.ui.couch.keyboard import Keyboard
 
 
 def _kb(text: str = ""):

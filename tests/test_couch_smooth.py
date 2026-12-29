@@ -11,16 +11,16 @@ def test_a_later_frame_never_swallows_the_next_one(ui, qtbot):
     that one swallow every glide's next frame: the Store's shelves moved one jump per press and stood still."""
     win, _core, _ = ui
     couch = _open_couch(win, qtbot)
-    couch._pump.stop()                                   # (no frame pump: requests become timers)
-    couch._schedule_frame(255)
-    couch._schedule_frame(20)
-    assert couch._frame_timer.isActive() and couch._frame_timer.remainingTime() <= 20
-    couch._schedule_frame(255)                           # a later one does not push it back
-    assert couch._frame_timer.remainingTime() <= 20
-    couch._pump.start()
-    couch._dirty = False
-    couch._schedule_frame()                              # with the pump: the very next frame
-    assert couch._dirty
+    couch.frames.pump.stop()                                   # (no frame pump: requests become timers)
+    couch.frames.schedule(255)
+    couch.frames.schedule(20)
+    assert couch.frames.frame_timer.isActive() and couch.frames.frame_timer.remainingTime() <= 20
+    couch.frames.schedule(255)                           # a later one does not push it back
+    assert couch.frames.frame_timer.remainingTime() <= 20
+    couch.frames.pump.start()
+    couch.frames.dirty = False
+    couch.frames.schedule()                              # with the pump: the very next frame
+    assert couch.frames.dirty
     couch.force_close()
 
 
@@ -33,11 +33,11 @@ def test_glides_move_by_the_clock_not_per_frame(ui, qtbot):
 
     def glide(fps: float, seconds: float) -> float:
         cur, t = 0.0, 1000.0
-        couch._ease_at.clear()
+        couch.frames._ease_at.clear()
         for _ in range(int(seconds * fps)):
             t += 1 / fps
-            couch.frame_now = t
-            cur = couch.ease("test", cur, 1000.0)
+            couch.frames.frame_now = t
+            cur = couch.frames.ease("test", cur, 1000.0)
         return cur
     slow, fast = glide(60, 0.1), glide(144, 0.1)
     assert 300 < slow < 1000 and abs(slow - fast) < 0.06 * 1000
@@ -46,14 +46,14 @@ def test_glides_move_by_the_clock_not_per_frame(ui, qtbot):
     def held(fps: float, every: float) -> list[float]:
         """A direction held: one tile (300 px) further every ``every`` s — the movement of each frame."""
         cur, target, t, nxt, moves = 0.0, 0.0, 1000.0, 1000.0, []
-        couch._ease_at.clear()
+        couch.frames._ease_at.clear()
         for _ in range(int(1.4 * fps)):
             if t >= nxt:
                 target += 300.0
                 nxt += every
             t += 1 / fps
-            couch.frame_now = t
-            new = couch.ease("held", cur, target)
+            couch.frames.frame_now = t
+            new = couch.frames.ease("held", cur, target)
             moves.append(new - cur)
             cur = new
         return moves[int(0.25 * fps):int(1.2 * fps)]      # (while held: not the start, not the end)
@@ -61,7 +61,7 @@ def test_glides_move_by_the_clock_not_per_frame(ui, qtbot):
     for every in (0.110, 0.055):                         # the controller's repeat, then its fast repeat
         m = held(120, every)
         assert statistics.pstdev(m) / statistics.mean(m) < 0.2       # even (a quarter per frame pulsed ±53 %)
-    couch.frame_now = 0.0
+    couch.frames.frame_now = 0.0
     couch.force_close()
 
 

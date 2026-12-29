@@ -104,11 +104,11 @@ def test_couch_mode_survives_random_presses(ui, qtbot, tmp_path, monkeypatch, se
             couch.keyboard.type(ch)
             trail.append(f"type {ch}")
         elif r < 0.02 and couch.running:
-            couch._home_held()
+            couch.in_front.home_held()
             trail.append("hold")
         elif couch.quick is not None and couch.quick.isVisible():
             name = rnd.choice(CMDS)
-            couch._pad(name)
+            couch.pad_input.pressed(name)
             trail.append(f"quick {name}")
         else:
             name = rnd.choice(CMDS)

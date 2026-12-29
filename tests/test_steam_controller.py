@@ -55,7 +55,7 @@ def test_a_desktop_game_gets_the_screen_back_however_long_its_processes_take(ui,
     mode, which closes 400 ms after the quick menu. When listing the game's processes took longer, the answer was
     dropped and the game never got the focus back — and Steam picks a Steam controller's layout by that focus."""
     from ezgd.library.manager import LibraryManager
-    from ezgd.ui import couch as C
+    from ezgd.ui.couch import in_front
     win, core, _ = ui
     a = _running(win, core, tmp_path, qtbot, "Slow Answer")
     real = LibraryManager.game_processes
@@ -65,9 +65,9 @@ def test_a_desktop_game_gets_the_screen_back_however_long_its_processes_take(ui,
         return real(self, entry_id)
     monkeypatch.setattr(LibraryManager, "game_processes", slow)
     given = []
-    monkeypatch.setattr(C, "bring_game_forward", lambda pids: given.append(list(pids)) or True)
+    monkeypatch.setattr(in_front, "bring_game_forward", lambda pids: given.append(list(pids)) or True)
     focus = []
-    monkeypatch.setattr(C, "_log_x_focus", focus.append)          # (never this computer's real X11 display)
+    monkeypatch.setattr(in_front, "_log_x_focus", focus.append)          # (never this computer's real X11 display)
     caplog.set_level("INFO", logger="ezgd.ui.couch")
     win._quick_menu_from_desktop()
     couch = win.couch
@@ -92,7 +92,7 @@ def test_the_quick_menu_hides_the_pointer_while_the_controller_drives_it(ui, qtb
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
     monkeypatch.setattr(couch, "isActiveWindow", lambda: False)  # the game has the screen
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     q = couch.quick
     assert q.cursor().shape() == Qt.BlankCursor                   # opened by the guide button
@@ -104,7 +104,7 @@ def test_the_quick_menu_hides_the_pointer_while_the_controller_drives_it(ui, qtb
     assert q.cursor().shape() == Qt.BlankCursor                   # keys (a Steam controller's stick): hidden
     q.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, pos, q.mapToGlobal(pos), Qt.NoButton, Qt.NoButton,
                                  Qt.NoModifier))
-    couch._pad("down")                                            # a controller read directly: hidden too
+    couch.pad_input.pressed("down")                                            # a controller read directly: hidden too
     assert q.cursor().shape() == Qt.BlankCursor
     monkeypatch.undo()
     win.bridge.run_sync(core.library_call("stop_completely", a.id, 3))
@@ -299,7 +299,7 @@ def test_the_quick_menu_waits_for_steam_and_releases_after(ui, qtbot, tmp_path, 
     qtbot.waitUntil(lambda: couch.quick is not None, timeout=3000)
     q = couch.quick
     assert not q.isVisible()                              # waiting for Steam
-    couch._home_held()                                    # the same press reported again meanwhile: once
+    couch.in_front.home_held()                                    # the same press reported again meanwhile: once
     qtbot.waitUntil(lambda: q.isVisible(), timeout=3000)
     assert asked == [a.id]
     q.command("b")
@@ -531,7 +531,7 @@ def test_the_quick_menu_holds_the_pads_while_it_is_open(ui, qtbot, tmp_path, mon
     couch = _open_couch(win, qtbot)
     qtbot.waitUntil(lambda: a.id in couch.running, timeout=5000)
     monkeypatch.setattr(couch, "isActiveWindow", lambda: False)  # the game has the screen
-    couch._home_held()
+    couch.in_front.home_held()
     qtbot.waitUntil(lambda: couch.quick is not None and couch.quick._shown >= 1.0, timeout=5000)
     assert holds == [True]
     couch.quick.command("b")

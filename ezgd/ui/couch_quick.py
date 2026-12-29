@@ -338,7 +338,7 @@ class QuickMenu(OwnAppId, QWidget):
         self._load_chats()
         if self._own_overlay():
             self._chat_tick.start()
-        screen = self.couch._target_screen or self.couch.screen() or QApplication.primaryScreen()
+        screen = self.couch.placing.target_screen or self.couch.screen() or QApplication.primaryScreen()
         if not self.isVisible():
             self._wheel.reset()
             self._keys_down.clear()
@@ -695,7 +695,7 @@ class QuickMenu(OwnAppId, QWidget):
                                 action=lambda e=e: self.switch_to(e), entry=e))
         if g is None:
             rows.append(Row("couch", "Back to couch mode", "", "primary" if not others else "row",
-                            action=lambda: self.close_menu(self.couch._come_back)))
+                            action=lambda: self.close_menu(self.couch.in_front.come_back)))
             rows.append(self._friends_row())
         self.rows = rows
         self.focus = min(self.focus, max(0, len(rows) - 1))
@@ -776,7 +776,7 @@ class QuickMenu(OwnAppId, QWidget):
             name = self._name_of(c["accountid"])
             from ezgd.platform.steamfriends import to_steamid64
             url = steambridge.join_url(inv, to_steamid64(c["accountid"]))
-            act = "Enter or click" if self._key_mode() else self.couch._pad_labels().get("a", "A")
+            act = "Enter or click" if self._key_mode() else self.couch.prompts.labels().get("a", "A")
             out.append(Row(f"inv-{c['accountid']}", f"Join {name}", f"{name} invited you to play — {act} joins",
                            "primary", action=lambda u=url, n=name, a=inv["appid"]: self._join(u, n, a)))
         return out
@@ -788,7 +788,8 @@ class QuickMenu(OwnAppId, QWidget):
         b = self.couch.bridge
         g = self.game
         if not url:
-            self._flash_note(f"Nothing to join — {name or 'your friend'}'s game gave Steam no lobby. Join from the game.")
+            self._flash_note(f"Nothing to join — {name or 'your friend'}'s game gave Steam no lobby. "
+                             "Join from the game.")
             return
         playing = g is not None and g.id in self.couch.running and not self._suspended(g)
         if str(appid) == SPACEWAR and not playing:
@@ -806,7 +807,7 @@ class QuickMenu(OwnAppId, QWidget):
         if playing and other:
             self._then_suspend(lambda: self.close_menu(go))
         elif playing:
-            self.close_menu(lambda: (self.couch.go_to_game(g), go()))
+            self.close_menu(lambda: (self.couch.in_front.go_to_game(g), go()))
         else:
             self.close_menu(go)
 
@@ -869,7 +870,7 @@ class QuickMenu(OwnAppId, QWidget):
         return rows
 
     def _write(self) -> None:
-        from ezgd.ui.couch_pages import Keyboard
+        from ezgd.ui.couch.keyboard import Keyboard
         f = self.friend or {}
         self.keyboard = Keyboard(self, f"Message {f.get('name', '')}", self._send, done_label="Send", symbols=True,
                                  limit=400)
@@ -971,7 +972,7 @@ class QuickMenu(OwnAppId, QWidget):
         return rows
 
     def find_friend(self) -> None:
-        from ezgd.ui.couch_pages import Keyboard
+        from ezgd.ui.couch.keyboard import Keyboard
         self.keyboard = Keyboard(self, "Find a friend", self._found, text=self.friend_query, done_label="Find",
                                  symbols=True, limit=40)
         self.update()
@@ -1042,7 +1043,7 @@ class QuickMenu(OwnAppId, QWidget):
             # their game is the one being played: Steam hands it the lobby, so it must keep running (0.5.7 fixed
             # this for our overlay only — suspending froze Slay the Spire 2 on the invite)
             g = self.game
-            self.close_menu(lambda: (self.couch.go_to_game(g), open_action(self.couch, action, f)))
+            self.close_menu(lambda: (self.couch.in_front.go_to_game(g), open_action(self.couch, action, f)))
         else:
             self.close_menu(lambda: open_action(self.couch, action, f))
 
@@ -1105,7 +1106,7 @@ class QuickMenu(OwnAppId, QWidget):
             self.close_menu()
             return
         self.couch.sounds.play("select")
-        self.close_menu(lambda: self.couch.go_to_game(g))
+        self.close_menu(lambda: self.couch.in_front.go_to_game(g))
 
     def open_switch(self) -> None:
         self.grid = self._switch_games()
@@ -1160,7 +1161,7 @@ class QuickMenu(OwnAppId, QWidget):
             return
         self.couch.sounds.play("select")
         if e.id in self.couch.running:
-            self._then_suspend(lambda: self.close_menu(lambda: self.couch.go_to_game(e)))
+            self._then_suspend(lambda: self.close_menu(lambda: self.couch.in_front.go_to_game(e)))
             return
         self.target = e
         self.start_error = ""
@@ -1180,25 +1181,25 @@ class QuickMenu(OwnAppId, QWidget):
         self.update()
 
         def started(entry) -> None:
-            c.launched.add(entry.id)
-            c._launch_at[entry.id] = time.monotonic()
+            c.playing.launched.add(entry.id)
+            c.playing.launch_at[entry.id] = time.monotonic()
 
         def failed(err) -> None:
-            c._launch_at.pop(e.id, None)
+            c.playing.launch_at.pop(e.id, None)
             if self.view == "starting" and self.target is e:
                 self.start_error = str(err) or "It did not start."
                 self._build()
                 self.update()
 
         def launch() -> None:
-            c._launch_at[e.id] = time.monotonic()        # (the ✕ treats it as on its way)
+            c.playing.launch_at[e.id] = time.monotonic()        # (the ✕ treats it as on its way)
             c.actions.launch(self, e, confirm=lambda _entry, _plan, proceed: proceed(), couch=True,
                              started=started, failed=failed)
             QTimer.singleShot(45_000, self, lambda: self._start_timeout(e))
             from ezgd.ui import steam_bpm
             if steam_bpm.steam_running():               # started through Steam: its window may pop up meanwhile
                 for ms in (1500, 4000, 8000):
-                    QTimer.singleShot(ms, c, c._put_steam_away)
+                    QTimer.singleShot(ms, c, c.in_front.put_steam_away)
         self._then_suspend(launch)
 
     def target_running(self, entry_id: int) -> None:
@@ -1207,7 +1208,7 @@ class QuickMenu(OwnAppId, QWidget):
         if self.view != "starting" or e is None or e.id != entry_id:
             return
         self.game = e
-        self.close_menu(lambda: self.couch.bring_forward_soon(e))
+        self.close_menu(lambda: self.couch.in_front.bring_forward_soon(e))
 
     def _start_timeout(self, e) -> None:
         if self.view == "starting" and self.target is e and self.isVisible() and not self.start_error:
@@ -1228,9 +1229,9 @@ class QuickMenu(OwnAppId, QWidget):
 
         def go() -> None:
             if self.couch.background:                    # asked for: couch mode opens for real
-                self.couch._promote()
+                self.couch.in_front.promote()
             else:
-                self.couch._come_back()
+                self.couch.in_front.come_back()
             if g is not None:
                 how = ("Enter or click on it continues it right where you were — or press Shift+Tab."
                        if self._key_mode() else
@@ -1244,9 +1245,9 @@ class QuickMenu(OwnAppId, QWidget):
 
         def go() -> None:
             if self.couch.background:                    # a desktop start: couch mode only for these settings
-                self.couch.visit_from_desktop()
+                self.couch.in_front.visit_from_desktop()
             else:
-                self.couch._come_back()
+                self.couch.in_front.come_back()
             self.couch.open_game_settings(g, back_to_game=True)
         self.close_menu(go)
 
@@ -1264,8 +1265,8 @@ class QuickMenu(OwnAppId, QWidget):
 
         def go() -> None:
             if not self.couch.background:                # (a desktop start: the desktop app, once the game is gone)
-                self.couch._come_back()
-            self.couch._stop([g.id], then_exit=False)
+                self.couch.in_front.come_back()
+            self.couch.playing.stop([g.id], then_exit=False)
         self.close_menu(go)
 
     def froze(self) -> None:
@@ -1277,7 +1278,7 @@ class QuickMenu(OwnAppId, QWidget):
 
         def go() -> None:
             if not self.couch.background:
-                self.couch._come_back()
+                self.couch.in_front.come_back()
             b.call(b.core.play.report_freeze(g.id),
                    lambda verdict: self.couch.toasts.show(f"{g.title} stopped", f"Kept what it was doing: {verdict}"),
                    lambda err: self.couch.toasts.show("Could not stop the game", str(err), "error"), owner=self.couch)
@@ -1482,7 +1483,7 @@ class QuickMenu(OwnAppId, QWidget):
                     self.couch.sounds.play("select")
                 row.action()
         elif name in ("b", "start"):
-            self.resume() if self.game is not None else self.close_menu(self.couch._come_back)
+            self.resume() if self.game is not None else self.close_menu(self.couch.in_front.come_back)
 
     def _grid_command(self, name: str) -> None:
         n, cols = len(self.grid), self.GRID_COLS
@@ -1515,7 +1516,7 @@ class QuickMenu(OwnAppId, QWidget):
             self._keys_down.add(e.key())                 # (let go before the game gets the focus back)
         self.pointer(False)
         kb = self.keyboard
-        steam = self.couch.key_action(e.key())          # (a Steam controller's buttons, sent as keys by Steam)
+        steam = self.couch.pad_input.key_action(e.key())  # (a Steam controller's buttons, sent as keys by Steam)
         self._prompts_for_keys(e.key(), steam)
         if kb is not None:
             # the same typing as couch mode's keyboard: a Steam controller's A arrives as Enter, which finished
@@ -1747,11 +1748,11 @@ class QuickMenu(OwnAppId, QWidget):
         if h is None:
             if pos.x() < self._panel_rect(1.0).left():
                 # a click on the live game beside the panel: straight back to the game
-                self.resume() if self.game is not None else self.close_menu(self.couch._come_back)
+                self.resume() if self.game is not None else self.close_menu(self.couch.in_front.come_back)
             return
         kind, idx = h
         if kind == "close":
-            self.resume() if self.game is not None else self.close_menu(self.couch._come_back)
+            self.resume() if self.game is not None else self.close_menu(self.couch.in_front.come_back)
         elif kind == "back":
             self.command("b")
         elif kind == "hint":
@@ -1945,7 +1946,7 @@ class QuickMenu(OwnAppId, QWidget):
         if self._still is not None:
             p.drawPixmap(self.rect(), self._still)
         else:
-            url = self.couch.hero_url(g) if g is not None else None
+            url = self.couch.covers.hero_url(g) if g is not None else None
             img = self.couch.images.fill(url, self.width(), self.height()) if url else None
             if img is not None:
                 p.drawImage(QRectF(self.rect()), img, QRectF(img.rect()))
@@ -2058,7 +2059,7 @@ class QuickMenu(OwnAppId, QWidget):
             self.keyboard.paint(p)                      # (over everything, like on couch mode)
 
     def _paint_header(self, p: QPainter, r: QRectF, y: float) -> float:
-        from ezgd.ui.couch import clock_text
+        from ezgd.ui.couch.words import clock_text
         s = self._s()
         p.setFont(self.couch._font(20 * s, 900))
         fm = QFontMetrics(p.font())
@@ -2151,7 +2152,8 @@ class QuickMenu(OwnAppId, QWidget):
         radius = 20 * s
         path = QPainterPath()
         path.addRoundedRect(card, radius, radius)
-        img = self.couch.images.fill(self.couch.hero_url(g), int(card.width()), int(card.height()), radius=radius)
+        img = self.couch.images.fill(self.couch.covers.hero_url(g), int(card.width()), int(card.height()),
+                                     radius=radius)
         if img is not None:
             p.drawImage(card, img, QRectF(img.rect()))
         else:
@@ -2409,7 +2411,7 @@ class QuickMenu(OwnAppId, QWidget):
             th = r.height() - 16 * s
             tw = th * 2 / 3
             tr = QRectF(x - 8 * s, r.top() + 8 * s, tw, th)
-            img, _title, _key = self.couch.images.tile(self.couch.capsule_url(row.entry), row.entry.cover_url,
+            img, _title, _key = self.couch.images.tile(self.couch.covers.capsule_url(row.entry), row.entry.cover_url,
                                                        int(tw), int(th), 8 * s, False)
             if img is not None:
                 p.drawImage(tr, img, QRectF(img.rect()))
@@ -2604,7 +2606,7 @@ class QuickMenu(OwnAppId, QWidget):
                 g = QColor(theme.CURRENT.accent)
                 g.setAlpha(30)
                 p.fillPath(gp, g)
-        img, needs_title, _key = self.couch.images.tile(self.couch.capsule_url(e), e.cover_url, int(r.width()),
+        img, needs_title, _key = self.couch.images.tile(self.couch.covers.capsule_url(e), e.cover_url, int(r.width()),
                                                         int(r.height()), radius, False)
         path = QPainterPath()
         path.addRoundedRect(r, radius, radius)
@@ -2668,7 +2670,7 @@ class QuickMenu(OwnAppId, QWidget):
             if row is not None and row.kind == "choice":
                 hints = [("lr", "Change")] + ([("M", "Mute")] if km and row.key == "volume" else [])
             hints.append(("b", "Back to the game" if self.game is not None else "Close"))
-        usable = self.couch.usable_hints(hints)
+        usable = self.couch.prompts.usable_hints(hints)
         gap = (12 if len(usable) >= 3 else 26) * s
         x = r.left()
         self._hint_actions = []
@@ -2678,7 +2680,7 @@ class QuickMenu(OwnAppId, QWidget):
             if clickable and self._hovered == ("hint", idx):
                 # measure without drawing on screen, highlight, then draw the prompt over it
                 f_lbl = self.couch._font(13.5 * s, 800)
-                lbl = self.couch._pad_labels().get(action, action)
+                lbl = self.couch.prompts.labels().get(action, action)
                 gw = 32 * s if (action in ("a", "b", "x") and self.couch.pad_family != "") else \
                     max(40 * s, QFontMetrics(f_lbl).horizontalAdvance(lbl) + 18 * s)
                 tw = QFontMetrics(self.couch._font(18 * s, 600)).horizontalAdvance(text) if text else 0
@@ -2686,7 +2688,7 @@ class QuickMenu(OwnAppId, QWidget):
                 hp = QPainterPath()
                 hp.addRoundedRect(hr, 10 * s, 10 * s)
                 p.fillPath(hp, QColor(255, 255, 255, 28))
-            x_end = self.couch._glyph(p, x, y, action, text)
+            x_end = self.couch.prompts.glyph(p, x, y, action, text)
             if clickable:
                 span = max(32 * s, x_end - 34 * s - x)
                 self._hits.append((QRectF(x - 6 * s, y - 22 * s, span + 12 * s, 44 * s), "hint", idx))

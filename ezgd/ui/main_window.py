@@ -80,7 +80,8 @@ class MainWindow(QMainWindow):
         ToastHost.history_changed = lambda: QTimer.singleShot(0, self._notifications_changed)
         self._syscheck_timer = QTimer(self)               # Home's "setup is incomplete" banner stays current
         self._syscheck_timer.setInterval(120_000)
-        self._syscheck_timer.timeout.connect(lambda: self.pages["home"].check_system() if hasattr(self, "pages") else None)
+        self._syscheck_timer.timeout.connect(lambda: self.pages["home"].check_system() if hasattr(self, "pages")
+                                             else None)
         self._syscheck_timer.start()
         self.toasts.reduce_motion = bool(settings.get("reduce_motion"))
         self.covers = CoverCache(bridge, self)
@@ -410,7 +411,7 @@ class MainWindow(QMainWindow):
             pages["downloads"].extraction(payload)
             pages["library"].extraction(payload)
             if self.couch is not None:
-                self.couch.extraction_state(payload)
+                self.couch.installing.extraction_state(payload)
         elif name == "sources_changed":
             def apply(sources):
                 theme.register_sources(sources)
@@ -425,15 +426,15 @@ class MainWindow(QMainWindow):
             pages["home"].hide_ids(ids)
         elif name == "brain":
             if self.couch is not None:
-                self.couch.brain_progress(payload)
+                self.couch.repairing.brain_progress(payload)
         elif name == "fixmygame":
             if self.couch is not None:
-                self.couch.fix_progress(payload)
+                self.couch.repairing.fix_progress(payload)
         elif name == "game_state":
             pages["library"].game_state(payload)
             self._close_if_pending(payload)
             if self.couch is not None:
-                self.couch.game_state(payload)
+                self.couch.playing.game_state(payload)
             self._watch_quick_button()
             self._library_note()
         elif name == "library_changed":
@@ -654,7 +655,7 @@ class MainWindow(QMainWindow):
             QApplication.sendEvent(self.couch.quick, QKeyEvent(QEvent.KeyPress, Qt.Key_Backtab, Qt.ShiftModifier))
         elif self.couch is not None:
             self.couch.pad_family = ""                   # opened from the keyboard: its keys as the prompts
-            self.couch._home_held(by_key=True)           # (couch mode, or the menu's own background one)
+            self.couch.in_front.home_held(by_key=True)           # (couch mode, or the menu's own background one)
         elif self.pages["library"].running:
             self._quick_menu_from_desktop(by_key=True)
 
@@ -680,7 +681,7 @@ class MainWindow(QMainWindow):
         """Full-screen couch mode on the screen this window is on; this window comes back when it closes."""
         if self.couch is not None:
             if self.couch.background:
-                self.couch._promote()                   # the quick menu's hidden couch mode: shown for real
+                self.couch.in_front.promote()                   # the quick menu's hidden couch mode: shown for real
             else:
                 self.couch.open(self.couch.screen())
             return
@@ -751,7 +752,8 @@ class MainWindow(QMainWindow):
         if steam_bpm.big_picture_in_front() and steam_bpm.close_big_picture():
             QTimer.singleShot(600, self, self._quick_menu_from_desktop)
             for ms in (1800, 3300):                   # after Steam's desktop window came and went again
-                QTimer.singleShot(ms, self, lambda: self.couch._regain_screen() if self.couch is not None else None)
+                QTimer.singleShot(ms, self, lambda: self.couch.in_front.regain_screen() if self.couch is not None
+                                  else None)
 
     def _quick_menu_from_desktop(self, by_key: bool = False) -> None:
         """The guide button (or Shift+Tab: ``by_key``) over a game started from the desktop (couch mode closed): the
@@ -768,10 +770,10 @@ class MainWindow(QMainWindow):
             return
         couch.background = True
         couch.suspended = set(self.pages["library"].suspended)
-        couch._target_screen = self.screen() or QApplication.primaryScreen()
-        couch.resize(couch._target_screen.geometry().size())   # (never shown: sizes the menu and its prompts)
-        couch.on_promote = self._background_couch_shown
-        couch.on_desktop = self._back_from_quick_menu
+        couch.placing.target_screen = self.screen() or QApplication.primaryScreen()
+        couch.resize(couch.placing.target_screen.geometry().size())   # (never shown: sizes the menu and its prompts)
+        couch.in_front.on_promote = self._background_couch_shown
+        couch.in_front.on_desktop = self._back_from_quick_menu
         self.couch = couch
         couch.closed.connect(self._couch_closed)
         if hasattr(couch, "gpu_failed"):
@@ -783,8 +785,8 @@ class MainWindow(QMainWindow):
         if by_key:
             couch.pad_family = ""                        # opened from the keyboard: its keys as the prompts
         else:
-            couch.guide_pressed()                        # (Steam may answer the same press with its window)
-        couch._home_held(by_key=by_key)
+            couch.pad_input.guide_pressed()                        # (Steam may answer the same press with its window)
+        couch.in_front.home_held(by_key=by_key)
 
     def _background_couch_shown(self) -> None:
         """The quick menu opened couch mode for real: it replaces this window, as when opened from here."""
@@ -810,7 +812,7 @@ class MainWindow(QMainWindow):
         """Couch mode's OpenGL drawing did not start: open it again drawn by the CPU (for the rest of this run)."""
         couch = self.couch
         self._couch_gpu_failed = True
-        if couch is None or couch.launched or couch.pending_kill:
+        if couch is None or couch.playing.launched or couch.playing.pending_kill:
             return                                # games it started (the ✕ closes them): the CPU next time it opens
         couch.closed.disconnect(self._couch_closed)
         couch.force_close()
@@ -830,11 +832,12 @@ class MainWindow(QMainWindow):
             QApplication.instance().setQuitOnLastWindowClosed(getattr(self, "_quit_before_bg", True))
             self._watch_quick_button()
             return
-        if couch is not None and couch.pending_kill:
+        if couch is not None and couch.playing.pending_kill:
             # left couch mode (quitting its games) while one was still starting: close it when it appears
             import time as _t
-            self._kill_on_start = {i: _t.monotonic() + 90 for i in couch.pending_kill}
-            log.info("couch mode closed while %s were starting: they are closed when they appear", couch.pending_kill)
+            self._kill_on_start = {i: _t.monotonic() + 90 for i in couch.playing.pending_kill}
+            log.info("couch mode closed while %s were starting: they are closed when they appear",
+                     couch.playing.pending_kill)
         self.couch = None
         self.actions.toasts = getattr(self, "_main_toasts", self.toasts)
         picked = couch.selected_entry_id() if couch is not None else None

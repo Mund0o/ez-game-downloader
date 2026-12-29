@@ -12,31 +12,32 @@ import socket
 from test_couch_ui import _open_couch
 from test_ui import ui  # noqa: F401 — the shared main-window fixture
 
-from ezgd.ui import couch as C
+from ezgd.ui.couch import placing
+from ezgd.ui.couch.frames import Frames
 
 
 def _calls(couch, monkeypatch, *names):
     got = []
     for n in names:
-        monkeypatch.setattr(couch, n, lambda *a, n=n: got.append(n))
+        monkeypatch.setattr(couch.placing if n == "place" else couch, n, lambda *a, n=n: got.append(n))
     return got
 
 
 def test_wayland_full_screen_is_never_left_to_fix_its_size(ui, qtbot, monkeypatch):
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
-    monkeypatch.setattr(C, "on_wayland", lambda: True)
+    monkeypatch.setattr(placing, "on_wayland", lambda: True)
     monkeypatch.setattr(couch.wc, "kwin", False)
     monkeypatch.setattr(couch, "isFullScreen", lambda: True)
     monkeypatch.setattr(couch, "width", lambda: 800)                # "too small" for the screen
     monkeypatch.setattr(couch, "height", lambda: 500)
     got = _calls(couch, monkeypatch, "showNormal", "setGeometry", "showFullScreen", "hide")
-    couch._size_tries = 0
-    couch._fit_screen()
-    assert got == [] and couch._size_tries == 2                     # left as the compositor made it (and logged)
-    monkeypatch.setattr(C, "on_wayland", lambda: False)             # X11: the window may set its own size
-    couch._size_tries = 0
-    couch._fit_screen()
+    couch.placing.size_tries = 0
+    couch.placing.fit()
+    assert got == [] and couch.placing.size_tries == 2                     # left as the compositor made it (and logged)
+    monkeypatch.setattr(placing, "on_wayland", lambda: False)             # X11: the window may set its own size
+    couch.placing.size_tries = 0
+    couch.placing.fit()
     assert got == ["showNormal", "setGeometry", "showFullScreen"]
     monkeypatch.undo()
     couch.force_close()
@@ -53,29 +54,29 @@ def test_a_borderless_window_kwin_left_small_is_sized_once_it_is_mapped(ui, qtbo
     asked = []
     monkeypatch.setattr(couch.wc, "fill_screen", lambda name="": asked.append(("fill", name)))
     monkeypatch.setattr(couch.wc, "place_pixels", lambda w, h, name="": asked.append(("pixels", w, h)))
-    got = _calls(couch, monkeypatch, "place_window", "showFullScreen")
-    screen, want, mode = couch.display_target()
+    got = _calls(couch, monkeypatch, "place", "showFullScreen")
+    screen, want, mode = couch.placing.display_target()
     assert mode == "borderless"
     monkeypatch.setattr(couch, "width", lambda: int(want.width() * 0.7))
     monkeypatch.setattr(couch, "height", lambda: int(want.height() * 0.75))
-    couch._size_tries = 0
+    couch.placing.size_tries = 0
     for _ in range(4):
-        couch._fit_screen()
+        couch.placing.fit()
     assert asked == [("fill", screen.name())] * 2 and got == []      # asked twice, never left for full screen
     monkeypatch.setitem(couch.actions.settings, "couch_window", "custom")    # a custom size: KWin places the pixels
     monkeypatch.setitem(couch.actions.settings, "couch_resolution", "1280x720")
     monkeypatch.setattr(couch, "width", lambda: 100)
     monkeypatch.setattr(couch, "height", lambda: 100)
     asked.clear()
-    couch._size_tries = 0
-    couch._fit_screen()
+    couch.placing.size_tries = 0
+    couch.placing.fit()
     assert asked == [("pixels", 1280, 720)]
     asked.clear()
     monkeypatch.setitem(couch.actions.settings, "couch_window", "borderless")  # the right size: nothing to do
     monkeypatch.setattr(couch, "width", lambda: want.width())
     monkeypatch.setattr(couch, "height", lambda: want.height())
-    couch._size_tries = 0
-    couch._fit_screen()
+    couch.placing.size_tries = 0
+    couch.placing.fit()
     assert asked == []
     monkeypatch.undo()
     couch.force_close()
@@ -88,19 +89,19 @@ def test_a_shrunk_full_screen_is_left_alone_and_said_in_the_log(ui, qtbot, monke
     left as it is — only logged."""
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
-    monkeypatch.setattr(C, "on_wayland", lambda: True)
+    monkeypatch.setattr(placing, "on_wayland", lambda: True)
     monkeypatch.setattr(couch.wc, "kwin", True)
     monkeypatch.setattr(couch, "isFullScreen", lambda: True)
     asked = []
     monkeypatch.setattr(couch.wc, "force_fullscreen", lambda name="": asked.append(name))
-    got = _calls(couch, monkeypatch, "showNormal", "setGeometry", "showFullScreen", "hide", "place_window")
+    got = _calls(couch, monkeypatch, "showNormal", "setGeometry", "showFullScreen", "hide", "place")
     g = couch.screen().geometry()
     monkeypatch.setattr(couch, "width", lambda: int(g.width() * 0.72))
     monkeypatch.setattr(couch, "height", lambda: int(g.height() * 0.81))
-    couch._size_tries = 0
+    couch.placing.size_tries = 0
     with caplog.at_level(logging.WARNING):
-        couch._fit_screen()
-        couch._fit_screen()
+        couch.placing.fit()
+        couch.placing.fit()
     assert asked == [] and got == []                                # nothing fights the compositor
     assert sum("resized it (left as it is)" in r.message for r in caplog.records) == 1
     assert not hasattr(couch, "_shrunk") and not hasattr(couch, "_refill")
@@ -149,13 +150,14 @@ def test_couch_windows_are_their_own_app_to_the_desktop(ui, qtbot, monkeypatch):
     win.show()
     assert main.ids == [before]                                     # the desktop window: the app's own id
     win.hide()
-    from ezgd.ui import couch_pages
+    from ezgd.ui.couch import start_download
     from ezgd.ui.dialogs import browser
     got = {}
     monkeypatch.setattr(browser, "AVAILABLE", True)
     monkeypatch.setattr(browser, "open_browser_download", lambda *a, **k: got.update(k))
     game = next(iter(couch.entries), None) or type("G", (), {"source": "steamrip", "title": "X", "url": ""})()
-    couch_pages.open_browser(couch, game, type("M", (), {"label": "Site", "url": "https://x.test"})(), "https://x.test")
+    start_download.open_browser(couch, game, type("M", (), {"label": "Site", "url": "https://x.test"})(),
+                                "https://x.test")
     assert got.get("app_id_role") == "couch-browser"
     q.deleteLater()
     monkeypatch.undo()
@@ -196,14 +198,14 @@ def test_the_kwin_scripts_switched_on_are_listed(tmp_path, monkeypatch):
 def test_moving_to_another_screen_on_wayland_reopens_instead_of_leaving_full_screen(ui, qtbot, monkeypatch):
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
-    monkeypatch.setattr(C, "on_wayland", lambda: True)
+    monkeypatch.setattr(placing, "on_wayland", lambda: True)
     for kwin in (True, False):
         monkeypatch.setattr(couch.wc, "kwin", kwin)
         monkeypatch.setattr(couch.wc, "force_fullscreen", lambda *a: None)
         monkeypatch.setattr(couch, "screen", lambda: object())       # on some other screen than the chosen one
         monkeypatch.setattr(couch, "isFullScreen", lambda: True)
         got = _calls(couch, monkeypatch, "showNormal", "hide", "setScreen", "showFullScreen")
-        couch.place_window(couch, couch.wc)
+        couch.placing.place(couch, couch.wc)
         assert got == ["hide", "setScreen", "showFullScreen"], (kwin, got)
     monkeypatch.undo()
     couch.force_close()
@@ -292,9 +294,9 @@ def test_borderless_is_full_screen_on_wayland(ui, qtbot, monkeypatch):
     win, core, _ = ui
     couch = _open_couch(win, qtbot)
     monkeypatch.setitem(couch.actions.settings, "couch_window", "borderless")
-    assert couch.display_target()[2] == "borderless"                   # (X11: a borderless window of its own)
-    monkeypatch.setattr(C, "on_wayland", lambda: True)
-    assert couch.display_target()[2] == "fullscreen"
+    assert couch.placing.display_target()[2] == "borderless"                   # (X11: a borderless window of its own)
+    monkeypatch.setattr(placing, "on_wayland", lambda: True)
+    assert couch.placing.display_target()[2] == "fullscreen"
     monkeypatch.undo()
     couch.force_close()
 
@@ -302,7 +304,7 @@ def test_borderless_is_full_screen_on_wayland(ui, qtbot, monkeypatch):
 def test_the_frame_pump_runs_faster_when_the_gpu_draws():
     """Frames go out at a whole fraction of the screen's rate: at most 75 Hz when the CPU draws, at most 144 Hz when
     the GPU does (a 240 Hz screen: 120 frames — half the wait between a press and the screen)."""
-    pace = C.CouchWindow.pace_ms
+    pace = Frames.pace_ms
     assert pace(240, False) == 17 and pace(240, True) == 8              # 60 / 120 Hz
     assert pace(144, True) == 7 and pace(144, False) == 14              # 144 / 72 Hz
     assert pace(160, True) == 12 and pace(60, True) == 17 and pace(0, True) == 17

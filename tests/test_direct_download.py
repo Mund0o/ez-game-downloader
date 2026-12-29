@@ -149,7 +149,8 @@ def test_a_link_that_needs_a_browser_goes_straight_to_it(page, qtbot, monkeypatc
 
 
 @pytest.mark.parametrize("name,closes", [("Game.zip", True), ("Game.part1.rar", False)])
-def test_the_page_goes_after_a_browser_download_unless_parts_are_left(ui, qtbot, monkeypatch, name, closes):  # noqa: F811
+# noqa: F811
+def test_the_page_goes_after_a_browser_download_unless_parts_are_left(ui, qtbot, monkeypatch, name, closes):
     from types import SimpleNamespace
     from PySide6.QtWidgets import QDialog
     from ezgd.ui.dialogs import browser
@@ -185,7 +186,7 @@ def test_the_page_goes_after_a_browser_download_unless_parts_are_left(ui, qtbot,
 def test_couch_mode_asks_only_when_there_is_something_to_decide(monkeypatch, tmp_path, room, asks, parts):
     """The full-screen version of the same rule (one file, and a set whose parts need the room together)."""
     from types import SimpleNamespace
-    from ezgd.ui import couch_pages
+    from ezgd.ui.couch import download_rules, start_download
     (tmp_path / "games").mkdir()
     size = 1000 // parts
     started, shown = [], []
@@ -193,22 +194,23 @@ def test_couch_mode_asks_only_when_there_is_something_to_decide(monkeypatch, tmp
     def call(result, done, failed=None, owner=None):
         done(result)
     core = SimpleNamespace(
-        prepare_download=lambda gid, i: {"token": str(i), "title": "Couch Game", "name": "f", "size": size, "method": "m",
-                                         "install_size": size, "install_size_guessed": True},
+        prepare_download=lambda gid,
+                           i: {"token": str(i), "title": "Couch Game", "name": "f", "size": size, "method": "m",
+                               "install_size": size, "install_size_guessed": True},
         start_prepared=lambda token, dest, **k: started.append((token, dest)) or {"title": "Couch Game"})
     w = SimpleNamespace(
-        bridge=SimpleNamespace(call=call, core=core), busy=lambda *a: None, close_overlay=lambda: None,
-        message=lambda *a: pytest.fail(str(a)), toasts=SimpleNamespace(show=lambda *a: None),
-        show_overlay=lambda title, text, buttons, lines: shown.append([b[0] for b in buttons]),
+        bridge=SimpleNamespace(call=call, core=core), toasts=SimpleNamespace(show=lambda *a: None),
+        menus=SimpleNamespace(busy=lambda *a: None, close=lambda: None, message=lambda *a: pytest.fail(str(a)),
+                              show=lambda title, text, buttons, lines: shown.append([b[0] for b in buttons])),
         actions=SimpleNamespace(settings={"install_dir": str(tmp_path / "games")},
                                 download_added=SimpleNamespace(emit=lambda s: None)))
-    monkeypatch.setattr(couch_pages, "free_space", lambda p: room)
+    monkeypatch.setattr(download_rules, "free_space", lambda p: room)
     game = SimpleNamespace(id="g", title="Couch Game", source="steamrip",
                            download_methods=[SimpleNamespace(size_bytes=size)] * parts)
     if parts == 1:
-        couch_pages.start_download(w, game, 0)
+        start_download.start_download(w, game, 0)
     else:
-        couch_pages.start_download_set(w, game, list(range(parts)), "Host")
+        start_download.start_download_set(w, game, list(range(parts)), "Host")
     assert bool(shown) is asks and len(started) == (0 if asks else parts)
     if asks:
         assert (len(shown[0]) == 1) is (room == 500)          # no room at all: only Cancel
